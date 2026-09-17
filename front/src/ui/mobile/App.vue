@@ -48,6 +48,26 @@ function updateKeyboard(): void {
     maxH = window.innerHeight;
   } else maxH = Math.max(maxH, window.innerHeight);
   nav.keyboard = editing() && window.innerHeight < maxH * 0.75;
+  const vv = window.visualViewport?.height ?? window.innerHeight;
+  if (editing() && vv < window.innerHeight * 0.75) repairViewport();
+}
+// 키보드 덮기 모드 복구 (사용자 실측 2026-09-18): 폴더블 접기·펼치기 등 화면 크기가 바뀐 뒤 Chrome Android 가 간헐적으로
+// interactive-widget=resizes-content 를 잊고 키보드를 화면 위에 덮어 그린다 — innerHeight 는 그대로고 visualViewport 만 줄어
+// 터미널·키바·탭 바가 키보드 밑에 깔린다 (새로고침하면 돌아온다). 그 상태(편집 요소 포커스 + visualViewport 가 innerHeight 보다
+// 25% 넘게 짧음)를 보면 viewport meta 를 overlays-content 로 바꿨다 되돌려 Chrome 이 모드를 다시 잡게 한다 — 실험 페이지에서
+// 되돌린 직후 resize 로 innerHeight 가 줄어드는 것을 확인했다. 1초 안에 두 번은 하지 않는다 (효과 없을 때 되풀이 방지)
+let repairedAt = 0;
+function repairViewport(): void {
+  const now = Date.now();
+  if (now - repairedAt < 1000) return;
+  repairedAt = now;
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (!meta || !meta.content.includes('resizes-content')) return;
+  const content = meta.content;
+  meta.content = content.replace('resizes-content', 'overlays-content');
+  setTimeout(() => {
+    meta.content = content;
+  }, 50);
 }
 onMounted(() => {
   window.addEventListener('resize', updateKeyboard);
