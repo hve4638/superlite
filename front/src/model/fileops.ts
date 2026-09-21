@@ -3,8 +3,9 @@
  * 성공 즉시 가까운 로드된 조상을 refreshDir — 자기 조작은 감시 이벤트를 기다리지 않는다
  * (VS Code 의 onDidRunOperation 즉시 반영과 동일. 뒤따라오는 fsChanges 는 중복 리프레시일 뿐).
  */
+import { reactive } from '@vue/reactivity';
 import type { ThinBackend } from '../backend/types';
-import { ctx } from './ctx';
+import { ctx, viewOf } from './ctx';
 import { baseName, type createEditors } from './editors';
 import { type createFiles, parentOf } from './files';
 import { errText, notify } from './notifications';
@@ -33,6 +34,27 @@ export function blobToBase64(blob: Blob): Promise<string> {
     r.onerror = () => reject(r.error ?? new Error('failed to read blob'));
     r.readAsDataURL(blob);
   });
+}
+
+/** 이름의 확장자 (마지막 점부터) — 선행 점만 있는 dotfile 은 확장자 없음 (VS Code extname 과 같다) */
+function extOfName(name: string): string {
+  const dot = name.lastIndexOf('.');
+  return dot <= 0 ? '' : name.slice(dot);
+}
+
+/**
+ * 사본 이름 한 단계 (VS Code explorer.incrementalNaming 'simple') —
+ * `a.txt` → `a copy.txt` → `a copy 2.txt` → `a copy 3.txt`. 폴더는 확장자를 떼지 않는다
+ * (`v1.2` 가 `v1 copy.2` 가 되지 않게). 같은 이름이 또 있으면 호출측이 반복한다.
+ * 안전 정수를 넘는 접미(`a copy 9007199254740992`)는 증가가 제자리라 반복이 끝나지 않으므로
+ * 접미가 없는 것처럼 다뤄 `... copy` 를 새로 붙인다
+ */
+function copyName(name: string, isDir: boolean): string {
+  const ext = isDir ? '' : extOfName(name);
+  const stem = name.slice(0, name.length - ext.length);
+  const m = /^(.+ copy)(?: (\d+))?$/.exec(stem);
+  const n = m?.[2] === undefined ? 1 : Number(m[2]);
+  return m && Number.isSafeInteger(n + 1) ? `${m[1]} ${n + 1}${ext}` : `${stem} copy${ext}`;
 }
 
 /** 세션별 파일 조작 모듈 — undo 스택이 세션에 묶인다 */
@@ -64,6 +86,32 @@ export function createFileops(
 
   /** ponytail: 스택 하나, redo 없음, 폴더 삭제는 미등록 — VS Code 파일 조작 undo 의 최소판 */
   const undoStack: Array<() => Promise<void>> = [];
+
+  /**
+   * 탐색기 클립보드 (ticket explorer-standard-shortcuts) — OS 클립보드가 아니라 앱 내부 상태다.
+   * WHY: 웹·원격 환경에서 OS 파일 클립보드에 접근할 수단이 없고, 경로가 세션 root 상대라
+   *      세션 밖으로 나가면 뜻을 잃는다. 그래서 세션별 모듈에 산다 (VS Code explorerService 도 내부 상태).
+   * paths 가 비면 클립보드가 없는 상태 — mode 는 그때 의미가 없다
+   */
+  const clipboard = reactive<{ mode: 'copy' | 'cut'; paths: string[] }>({ mode: 'copy', paths: [] });
+
+  function setExplorerClipboard(paths: string[], mode: 'copy' | 'cut'): void {
+    clipboard.mode = mode;
+    clipboard.paths = [...paths];
+  }
+
+  function clearExplorerClipboard(): void {
+    clipboard.paths = [];
+  }
+
+  /** 클립보드를 dir 에 붙여넣는다 — cut 은 이동 후 클립보드를 비우고, copy 는 남겨 반복 붙여넣기가 된다 (VS Code) */
+  async function pasteClipboard(dir: string, confirmReplace: (name: string) => Promise<boolean>): Promise<string[]> {
+    if (clipboard.paths.length === 0) return [];
+    const cut = clipboard.mode === 'cut';
+    const paths = [...clipboard.paths];
+    if (cut) clearExplorerClipboard(); // 실패해도 비운다 — 흐린 표시가 남아 붙어 있지 않게
+    return transferEntries(paths, dir, cut ? 'move' : 'copy', confirmReplace);
+  }
 
   // raw* 는 undo 를 쌓지 않는다 — undo 실행이 다시 undo 를 쌓으면 Ctrl+Z 가 스택을
   // 내려가는 대신 마지막 조작만 핑퐁한다
@@ -150,8 +198,10 @@ export function createFileops(
    * 다르다, redo 없음). dir 에 같은 이름이 있으면 confirmReplace(name) 로 항목마다 묻고(false = 그 항목
    * 건너뜀), 승인이면 기존 것을 지운 뒤 진행 (rename·copy 는 대상 존재를 거부하므로 덮어쓰기는 여기서
    * 명시 — 그 rawDelete 는 내용을 캡처하지 않으므로 Ctrl+Z 는 옮겨 온 항목만 되돌리고 대체당한 원본은
-   * 복구하지 못한다). 실패한 항목은 notify 하고 다음으로. 자기 자신·자기 하위로의 이동 차단은 호출측(드롭 판정) 몫.
-   * 반환은 새 경로들 — 호출측이 선택을 옮긴다
+   * 복구하지 못한다). 실패한 항목은 notify 하고 다음으로. 자기 자신·자기 하위로의 이동 차단은 호출측(드롭·붙여넣기 판정) 몫.
+   * 반환은 새 경로들 — 호출측이 선택을 옮긴다.
+   * 출발지와 도착지가 같은 폴더면 이동은 무동작이고 복사는 사본 이름을 붙인다 (클립보드 붙여넣기 경로,
+   * ticket explorer-standard-shortcuts) — 드래그 드롭은 같은 부모를 애초에 받지 않아 이 갈래로 오지 않는다
    */
   async function transferEntries(
     paths: string[],
@@ -159,9 +209,14 @@ export function createFileops(
     mode: 'move' | 'copy',
     confirmReplace: (name: string) => Promise<boolean>,
   ): Promise<string[]> {
+    // existing 은 이 루프가 만든 이름까지 누적하는 "도착지에 있는 이름" 집합이고, kindOf 는 나열
+    // 그대로의 종류다 (사본 이름은 원본 종류로만 지어야 해서 새로 만든 이름을 섞지 않는다)
     let existing: Set<string>;
+    let kindOf: Map<string, 'file' | 'directory'>;
     try {
-      existing = new Set((await backend.readDir(dir)).map((e) => e.name));
+      const entries = await backend.readDir(dir);
+      existing = new Set(entries.map((e) => e.name));
+      kindOf = new Map(entries.map((e) => [e.name, e.kind]));
     } catch (e) {
       notify('error', `Failed to read destination folder: ${errText(e)}`);
       return [];
@@ -169,15 +224,26 @@ export function createFileops(
     const out: string[] = [];
     for (const from of paths) {
       const name = baseName(from);
-      const to = dir === '' ? name : `${dir}/${name}`;
-      if (to === from) continue;
+      let to = dir === '' ? name : `${dir}/${name}`;
+      const sameDir = to === from;
+      if (sameDir && mode === 'move') continue; // 제자리 이동은 무동작
       try {
-        if (existing.has(name)) {
+        if (sameDir) {
+          // 같은 폴더 복사 = 사본 이름 (사용자 결정 2026-09-15). 종류는 도착지 나열에서 읽는다 —
+          // 원본이 그 폴더의 항목이라 반드시 있다. 빈 자리를 찾을 때까지 한 단계씩 올린다
+          const isDir = kindOf.get(name) === 'directory';
+          let copy = copyName(name, isDir);
+          while (existing.has(copy)) copy = copyName(copy, isDir);
+          to = dir === '' ? copy : `${dir}/${copy}`;
+        } else if (existing.has(name)) {
           if (!(await confirmReplace(name))) continue;
           await rawDelete(to);
         }
         if (mode === 'move') await renameEntry(from, to);
         else await copyEntry(from, to);
+        // 방금 만든 이름도 도착지에 있는 이름이다 — 다른 폴더의 같은 이름이 뒤따라오면 Replace 를 묻고,
+        // 사본 이름 탐색도 이 자리를 건너뛴다
+        existing.add(baseName(to));
         out.push(to);
       } catch (e) {
         notify('error', `Failed to ${mode} '${name}': ${errText(e)}`);
@@ -236,7 +302,10 @@ export function createFileops(
     }
   }
 
-  return { createFile, createDir, saveClipboardImage, savePasteImages, renameEntry, transferEntries, deleteEntry, undoFileOp };
+  return {
+    createFile, createDir, saveClipboardImage, savePasteImages, renameEntry, transferEntries, deleteEntry, undoFileOp,
+    clipboard, setExplorerClipboard, clearExplorerClipboard, pasteClipboard,
+  };
 }
 
 // ---- 활성 세션 전달 shim
@@ -255,3 +324,11 @@ export const transferEntries = (
 export const deleteEntry = (path: string, kind: 'file' | 'directory'): Promise<void> =>
   ctx().fileops.deleteEntry(path, kind);
 export const undoFileOp = (): Promise<void> => ctx().fileops.undoFileOp();
+
+/** 탐색기 클립보드 (활성 세션) — UI 는 paths 로 cut 표시와 Paste 활성 여부를 읽는다 */
+export const explorerClipboard = viewOf(() => ctx().fileops.clipboard);
+export const setExplorerClipboard = (paths: string[], mode: 'copy' | 'cut'): void =>
+  ctx().fileops.setExplorerClipboard(paths, mode);
+export const clearExplorerClipboard = (): void => ctx().fileops.clearExplorerClipboard();
+export const pasteClipboard = (dir: string, confirmReplace: (name: string) => Promise<boolean>): Promise<string[]> =>
+  ctx().fileops.pasteClipboard(dir, confirmReplace);

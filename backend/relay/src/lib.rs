@@ -400,7 +400,6 @@ fn spawn_daemon() -> Result<(), String> {
     let bin = daemon_bin_path()?;
     let mut cmd = std::process::Command::new(&bin);
     // 프로세스 그룹 분리 — 백엔드 터미널의 Ctrl+C 가 데몬까지 죽이지 않게.
-    // 로그는 상속 — 개발 중 백엔드 터미널에서 같이 보인다.
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
     // CREATE_NO_WINDOW(0x08000000) | CREATE_NEW_PROCESS_GROUP(0x200) — 콘솔 창 없이 뜬다.
@@ -408,16 +407,19 @@ fn spawn_daemon() -> Result<(), String> {
     // 있다", 로그도 창으로) — 지금은 로그가 daemon.log 로 가고 좀비 정리(--clean)도 있어
     // 앱마다 딸려 뜨는 콘솔 창이 마찰일 뿐이라 사용자 결정으로 없앴다 (2026-09-07,
     // daemon-no-console-window). 콘솔이 없으니 Ctrl+C 전파 자체가 없지만 그룹 분리는 남긴다.
-    // 콘솔이 없어 stdio 를 상속할 곳이 없다 — 원격 헬퍼(spawn_self_daemon)와 같게 stdout 은
-    // null, stderr 는 daemon.log (실패면 null).
     #[cfg(windows)]
-    {
-        std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000 | 0x0000_0200);
-        cmd.stdout(std::process::Stdio::null());
-        cmd.stderr(
-            superlite_common::daemon_log_file().map_or_else(std::process::Stdio::null, std::process::Stdio::from),
-        );
-    }
+    std::os::windows::process::CommandExt::creation_flags(&mut cmd, 0x0800_0000 | 0x0000_0200);
+    // stdout 은 null, stderr 는 daemon.log (실패면 null) — 원격 헬퍼(spawn_self_daemon)·Windows 와
+    // 같은 정책이다.
+    // WHY: unix 에서도 상속하지 않는다 — 데몬은 그룹이 분리돼 백엔드보다 오래 사는데, relay 를
+    //      파이프나 터미널로 띄웠다가 그쪽이 닫히면 상속한 stderr 가 죽은 파이프가 된다. 그 뒤
+    //      진단을 eprintln 하는 순간 EPIPE 로 panic 한다 (listTerminals 가 그 자리 — ticket
+    //      relay-daemon-stdio-inherit 2026-09-15). 개발 중 로그는 백엔드 터미널 대신
+    //      `tail -f ~/.cache/<SLUG>/daemon.log` 로 본다.
+    cmd.stdout(std::process::Stdio::null());
+    cmd.stderr(
+        superlite_common::daemon_log_file().map_or_else(std::process::Stdio::null, std::process::Stdio::from),
+    );
     let mut child = cmd.spawn().map_err(|e| format!("데몬 spawn 실패 {}: {e}", bin.display()))?;
     // 좀비 방지 — 이미 데몬이 있어 즉시 물러난 자식도 회수해야 한다
     std::thread::spawn(move || {

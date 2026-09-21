@@ -223,7 +223,7 @@ export type OpenPriority = 'high' | 'low';
 /** 다른 창으로 넘기는 열기 (setRemoteOpener) — 그룹을 지정하지 않은 열기 중 자기 탭을 바꾸는 것(Hex·HTML 프리뷰 전환)을
  *  뺀 전부. 받은 창이 종류별 열기 함수로 되돌린다 (sessions.openHere) */
 export type OpenRequest =
-  | { kind: 'file'; path: string; preview?: boolean; line?: number }
+  | { kind: 'file'; path: string; preview?: boolean; line?: number; focus?: boolean }
   | { kind: 'diff'; path: string; deleted?: boolean; commit?: string; from?: string }
   | { kind: 'url'; url: string }
   | { kind: 'folder'; path: string }
@@ -755,7 +755,7 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
     path: string,
     opts?: { preview?: boolean; groupId?: number; focus?: boolean; source?: boolean },
   ): Promise<boolean> {
-    if (opts?.groupId === undefined && openElsewhere({ kind: 'file', path, preview: opts?.preview })) return true;
+    if (opts?.groupId === undefined && openElsewhere({ kind: 'file', path, preview: opts?.preview, focus: opts?.focus })) return true;
     const group = opts?.groupId !== undefined
       ? editors.groups.find((g) => g.id === opts.groupId) ?? openTarget()
       : openTarget();

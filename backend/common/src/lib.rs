@@ -146,13 +146,24 @@ pub fn cache_dir() -> Option<PathBuf> {
     Some(PathBuf::from(home).join(".cache").join(SLUG))
 }
 
-/// 데몬 로그 파일 `$HOME/.cache/<SLUG>/daemon.log` (append) — 데몬을 띄우는 쪽(relay
-/// spawn_daemon 의 Windows 경로, 원격 헬퍼 spawn_self_daemon)이 stderr 로 물린다. unix 의 relay 는
-/// stderr 를 상속시킨다. 실패면 None (호출측이 null 로)
+/// 회전 상한 — 여는 시점에 daemon.log 가 이보다 크면 daemon.log.1 로 돌린다 (ticket daemon-log-growth)
+pub const DAEMON_LOG_MAX: u64 = 10 * 1024 * 1024;
+
+/// 데몬 로그 파일 `$HOME/.cache/<SLUG>/daemon.log` (append) — 데몬을 띄우는 두 곳(relay
+/// spawn_daemon, 원격 헬퍼 spawn_self_daemon)이 stderr 로 물린다. 실패면 None (호출측이 null 로).
+///
+/// 여는 시점에만 크기를 보고 DAEMON_LOG_MAX 초과면 `daemon.log.1` 로 돌린다 — 회전 파일은 하나다
+/// (이전 .1 은 덮인다). 상주 중에는 돌리지 않는다: 이미 stderr 로 물린 fd 는 rename 뒤에도 옛 파일을
+/// 가리키므로, 기동 때 한 번이 fd 와 파일이 어긋나지 않는 유일한 시점이다. rename 실패(Windows 에서
+/// 다른 데몬이 그 파일을 쥐고 있는 경우)는 무시하고 그대로 append 로 이어간다.
 pub fn daemon_log_file() -> Option<std::fs::File> {
     let dir = cache_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
-    std::fs::OpenOptions::new().append(true).create(true).open(dir.join("daemon.log")).ok()
+    let path = dir.join("daemon.log");
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > DAEMON_LOG_MAX) {
+        let _ = std::fs::rename(&path, dir.join("daemon.log.1"));
+    }
+    std::fs::OpenOptions::new().append(true).create(true).open(&path).ok()
 }
 
 /// 락 보유 데몬의 pid 파일 — 락 파일과 나란히 (`daemon-<build>.pid`). 락을 쥔 쪽만 쓴다.

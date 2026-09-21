@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { parentOf, type createFiles, type TreeNode } from '../../model/files';
 import { activeTab, baseName, editors, openFile } from '../../model/editors';
 import { openFolder } from '../../model/host';
-import { createDir, createFile, deleteEntry, renameEntry, saveClipboardImage, transferEntries, undoFileOp } from '../../model/fileops';
+import { clearExplorerClipboard, createDir, createFile, deleteEntry, explorerClipboard, pasteClipboard, renameEntry, saveClipboardImage, setExplorerClipboard, transferEntries, undoFileOp } from '../../model/fileops';
 import { decorationFor } from '../../model/scm';
 import { DND_FILE, multiWindow, remoteHost, sessionRoot, sessions } from '../../model/sessions';
 import { windowLabel } from '../../model/window';
@@ -188,8 +188,10 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
     { label: 'New File...', run: () => void startCreate('createFile', node) },
     { label: 'New Folder...', run: () => void startCreate('createDir', node) },
     { separator: true },
-    { label: 'Cut', keybinding: 'Ctrl+X', enabled: false },
-    { label: 'Copy', keybinding: 'Ctrl+C', enabled: false },
+    { label: 'Cut', keybinding: 'Ctrl+X', run: () => putOnClipboard(sel, 'cut') },
+    { label: 'Copy', keybinding: 'Ctrl+C', run: () => putOnClipboard(sel, 'copy') },
+    // 붙여넣을 곳은 새 파일과 같은 규칙 — 폴더 행은 그 안, 파일 행은 그 부모
+    { label: 'Paste', keybinding: 'Ctrl+V', enabled: canPaste(dirOf(node)), run: () => void pasteInto(dirOf(node)) },
     { label: 'Copy Path', run: () => void navigator.clipboard.writeText(sel.map((n) => n.path).join('\n')) },
     ...(isRemote.value
       ? [{ separator: true }, { label: 'Download... (D)', key: 'd', run: () => void downloadAll(sel) }]
@@ -204,10 +206,15 @@ async function downloadAll(nodes: TreeNode[]): Promise<void> {
   for (const n of nodes) await downloadEntry(n.path, n.kind);
 }
 
-const BACKGROUND_MENU: ContextMenuItem[] = [
-  { label: 'New File...', run: () => void startCreate('createFile', null) },
-  { label: 'New Folder...', run: () => void startCreate('createDir', null) },
-];
+/** 행 밖(빈 영역) 메뉴 — 대상은 트리 루트 */
+function backgroundMenu(): ContextMenuItem[] {
+  return [
+    { label: 'New File...', run: () => void startCreate('createFile', null) },
+    { label: 'New Folder...', run: () => void startCreate('createDir', null) },
+    { separator: true },
+    { label: 'Paste', keybinding: 'Ctrl+V', enabled: canPaste(base.value), run: () => void pasteInto(base.value) },
+  ];
+}
 
 /** 디렉토리 twistie — 펼침 chevron, 로드가 800ms 를 넘기면 스피너 (VS Code tree-item-loading) */
 function twistieClass(node: TreeNode): string {
@@ -276,7 +283,7 @@ function onRowContextMenu(node: TreeNode, e: MouseEvent): void {
 }
 
 function onTreeContextMenu(e: MouseEvent): void {
-  openContextMenu(e.clientX, e.clientY, BACKGROUND_MENU);
+  openContextMenu(e.clientX, e.clientY, backgroundMenu());
 }
 
 // ---- OS 드롭 업로드 (원격 세션의 트리 = data-upload-zone, osdrop 의 "열기" 처리가 비켜 준다).
@@ -376,16 +383,65 @@ async function dropEntries(paths: string[], dir: string, mode: 'move' | 'copy'):
     `A file or folder with the name '${name}' already exists in the destination folder. Do you want to replace it?`,
     'This action is irreversible!',
   ));
-  // 선택은 옮겨진(복사된) 쪽으로 — 놓은 폴더가 펼쳐져 있어야 보인다 (접혀 있으면 집합에만 남는다)
-  props.tree.select(done[0] ?? null);
+  selectTransferred(done);
+}
+
+// ---- 클립보드 잘라내기·복사·붙여넣기 (ticket explorer-standard-shortcuts). 클립보드는 세션별 앱 상태
+// (fileops.explorerClipboard) 라 메인 트리·추가 탐색기 섹션·원격 세션 트리가 같은 것을 보고, 경로 체계가
+// 같아 트리 사이의 잘라내기·붙여넣기도 성립한다 (사용자 결정 2026-09-15)
+
+/** 선택 집합을 클립보드에 — 조상이 같이 선택된 항목은 뺀다 (조작은 폴더 한 번이면 된다) */
+function putOnClipboard(sel: TreeNode[], mode: 'copy' | 'cut'): void {
+  if (sel.length === 0) return;
+  setExplorerClipboard(topLevel(sel.map((n) => n.path)), mode);
+}
+
+/**
+ * 이 폴더에 붙여넣을 수 있는가 — 빈 클립보드는 안 되고, 클립보드에 담긴 폴더 자신·그 하위로도 안 된다.
+ * WHY: 이동은 백엔드가 거부하고, 복사는 자기 안으로 재귀 복사가 되어 폴더가 끝없이 불어난다
+ *      (드롭 판정 canDropInto 와 같은 규칙 — 드래그는 놓을 수 없음 커서로, 여기서는 무동작·메뉴 비활성으로 보인다)
+ */
+function canPaste(dir: string): boolean {
+  if (explorerClipboard.paths.length === 0) return false;
+  return !explorerClipboard.paths.some((p) => dir === p || dir.startsWith(`${p}/`));
+}
+
+async function pasteInto(dir: string): Promise<void> {
+  if (!canPaste(dir)) return;
+  // 다른 폴더의 이름 충돌은 드래그와 같은 Replace 확인 (사용자 결정 2026-09-15) — 같은 폴더면
+  // 묻지 않고 사본 이름이 붙는다 (fileops.transferEntries)
+  selectTransferred(await pasteClipboard(dir, (name) => askReplace(
+    `A file or folder with the name '${name}' already exists in the destination folder. Do you want to replace it?`,
+    'This action is irreversible!',
+  )));
+}
+
+/** 옮겨진(복사된) 쪽으로 선택 이동 — 놓은 폴더가 펼쳐져 있어야 보인다 (접혀 있으면 집합에만 남는다).
+ *  한 건도 성공하지 못했으면(제자리 잘라내기·전부 실패) 종전 선택을 그대로 둔다 */
+function selectTransferred(done: string[]): void {
+  if (done.length === 0) return;
+  props.tree.select(done[0]);
   for (const p of done.slice(1)) files.value.selected.add(p);
 }
 
-/** 트리 포커스 한정 키 — F2/Delete/Ctrl+Z. 에디터의 같은 키와 충돌하지 않는다 */
+/** 붙여넣을 폴더 — 새 파일 생성과 같은 규칙 (포커스 행이 폴더면 그 안, 파일이면 부모, 없으면 트리 루트) */
+function pasteTargetDir(): string {
+  const sel = selectedNode();
+  return sel === null ? base.value : sel.kind === 'directory' ? sel.path : parentOf(sel.path);
+}
+
+/** 잘라낸 항목 — VS Code 처럼 흐리게 그린다 */
+function isCut(node: TreeNode): boolean {
+  return explorerClipboard.mode === 'cut' && explorerClipboard.paths.includes(node.path);
+}
+
+/** 트리 포커스 한정 키 — F2/Delete/Ctrl+Z/Ctrl+C/Ctrl+X. 에디터의 같은 키와 충돌하지 않는다.
+ *  Ctrl+V 는 여기가 아니라 네이티브 paste 이벤트(onPaste)가 받는다 */
 function onTreeKeydown(e: KeyboardEvent): void {
   // 입력 행이 유실된 채 editing 만 남는 상태(대상 디렉토리 외부 소멸 등)의 탈출구
-  if (e.key === 'Escape' && editing.value) {
-    cancelEdit();
+  if (e.key === 'Escape') {
+    if (editing.value) cancelEdit();
+    else if (!confirming()) clearExplorerClipboard(); // 잘라내기 취소 (VS Code) — 비어 있으면 무동작
     return;
   }
   if (editing.value || confirming()) return;
@@ -410,6 +466,10 @@ function onTreeKeydown(e: KeyboardEvent): void {
   } else if (e.key === 'Delete' && multi.length > 0) {
     e.preventDefault();
     void askDelete(multi);
+  } else if ((e.key === 'c' || e.key === 'x') && e.ctrlKey && !e.shiftKey && !e.altKey) {
+    if (multi.length === 0) return;
+    e.preventDefault();
+    putOnClipboard(multi, e.key === 'x' ? 'cut' : 'copy');
   } else if (e.key === 'z' && e.ctrlKey && !e.shiftKey && !e.altKey) {
     e.preventDefault();
     // 스택 항목의 경로가 이후 조작으로 낡았을 수 있다 — 실패한 항목은 버려진다 (redo 없음)
@@ -477,10 +537,13 @@ function outsideRows(e: Event): boolean {
 }
 
 /**
- * 트리 포커스 한정 붙여넣기 — 클립보드 이미지를 선택 위치에 파일로 저장 (텍스트 등은 무시).
+ * 트리 포커스 한정 붙여넣기 (Ctrl+V) — 클립보드에 이미지가 있으면 선택 위치에 파일로 저장하고,
+ * 없으면 탐색기 클립보드(Ctrl+C·Ctrl+X 로 담은 경로)를 붙여넣는다.
  * WHY: 터미널과 같은 방침으로 navigator.clipboard.read()(권한 프롬프트) 대신 네이티브
  *      paste 이벤트를 쓴다. tabindex div 는 편집 가능 요소가 아니라 paste 가 요소로
  *      배달되지 않으므로 window 에서 받아 activeElement 로 판정한다 — 포커스를 가진 트리 하나만 받는다.
+ *      두 붙여넣기가 한 통로에 있는 것도 이 때문이다 — keydown 에서 Ctrl+V 를 가로채 preventDefault 하면
+ *      paste 이벤트가 오지 않아 이미지 저장이 죽는다 (리뷰 지적 2026-09-15).
  */
 function onPaste(e: ClipboardEvent): void {
   if (editing.value || confirming()) return; // 인라인 입력·다이얼로그의 붙여넣기는 건드리지 않는다
@@ -490,9 +553,9 @@ function onPaste(e: ClipboardEvent): void {
     (i) => i.kind === 'file' && i.type.startsWith('image/'),
   );
   const blob = item?.getAsFile();
-  if (!blob) return;
   e.preventDefault();
-  void pasteImage(blob);
+  if (blob) void pasteImage(blob);
+  else void pasteInto(pasteTargetDir()); // 탐색기 클립보드가 비면 canPaste 가 걸러 무동작
 }
 
 /** 포커스 행(selectedPath)의 TreeNode — 보이는 행에 없으면 null (다중 선택이어도 포커스 하나만) */
@@ -503,10 +566,7 @@ function selectedNode(): TreeNode | null {
 }
 
 async function pasteImage(blob: Blob): Promise<void> {
-  // 대상 디렉토리는 새 파일 생성과 같은 규칙 — 선택이 폴더면 그 안, 파일이면 부모, 없으면 트리 루트
-  const sel = selectedNode();
-  const dir = sel === null ? base.value : sel.kind === 'directory' ? sel.path : parentOf(sel.path);
-  const saved = await saveClipboardImage(dir, blob); // 실패는 model 이 notify 한다
+  const saved = await saveClipboardImage(pasteTargetDir(), blob); // 실패는 model 이 notify 한다
   if (saved !== null) props.tree.select(saved);
 }
 
@@ -585,6 +645,7 @@ defineExpose({
             :class="{
               selected: files.selected.has(row.node.path),
               focused: files.selectedPath === row.node.path,
+              cut: isCut(row.node),
               'drop-target': row.node.kind === 'directory' && dropDir === row.node.path,
               'drop-region': inDropRegion(row.node),
             }"
@@ -676,6 +737,10 @@ defineExpose({
 .tree:focus-within .row.focused {
   outline: 1px solid var(--vscode-list-focusOutline);
   outline-offset: -1px;
+}
+/* 잘라낸 항목 (VS Code .monaco-list-row.cut) — 붙여넣기·Escape 까지 흐리게 */
+.row.cut {
+  opacity: 0.5;
 }
 /* 드롭 대상 강조 (이동·업로드 공통, VS Code 동일 감각) — 대상 폴더 행 + 펼쳐진 서브트리 행은 배경(drop-region),
    폴더 행 자체는 focusBorder 테두리(drop-target), 트리 루트(행 밖·루트 파일 위)는 트리 테두리 */

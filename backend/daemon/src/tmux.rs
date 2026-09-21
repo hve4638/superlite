@@ -267,18 +267,49 @@ fn no_server(e: &str) -> bool {
 /// 살아 있는 세션 목록 — root 를 주면 그 워크스페이스 것만, None 이면 전부 (ENV_ROOT 없는 세션은
 /// 우리 것이 아니라 제외). [{id, name, root, attached, activity, created, command}]
 ///
-/// 걸러진 세션의 사유(필드 깨짐·ENV_ROOT 없음·root 불일치)와 요약 한 줄을 daemon.log 에 남긴다 — 3초
-/// 폴링이라 진단 블록이 직전과 같으면 찍지 않는다 (상태가 바뀔 때만). ticket term-list-diag-logging
+/// 요약 한 줄(받은 줄 수·반환 개수·사유별 개수)을 daemon.log 에 남긴다 — 3초 폴링이라 블록이 직전과
+/// 같으면 찍지 않는다 (상태가 바뀔 때만). ticket term-list-diag-logging
 pub(crate) async fn list(bin: &Path, root: Option<&Path>) -> Result<Vec<Value>, String> {
     static LAST: Mutex<String> = Mutex::new(String::new());
     let (items, diag) = list_diag(bin, root).await?;
-    let block = diag.join("\n");
+    let block = diag_block(&diag, items.is_empty(), diag_verbose());
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if *last != block {
         eprintln!("{block}");
         *last = block;
     }
     Ok(items)
+}
+
+/// 상세 진단 우회 `SUPERLITE_DAEMON_DIAG=1` — 켜면 제외 세션 줄을 전부 찍는다. 데몬당 한 번 판정
+fn diag_verbose() -> bool {
+    static V: OnceLock<bool> = OnceLock::new();
+    *V.get_or_init(|| std::env::var("SUPERLITE_DAEMON_DIAG").is_ok_and(|v| v == "1"))
+}
+
+/// 0개 반환일 때 요약과 함께 찍을 제외 세션 줄의 상한 — 나머지는 줄 수만 알린다
+const DIAG_DETAIL_MAX: usize = 8;
+
+/// list_diag 의 진단 줄(마지막이 요약) 중 실제로 찍을 것만 고른다.
+///
+/// WHY: 제외 세션마다 한 줄은 tmux 세션이 많은 머신에서 daemon.log 를 GB 로 불린다 — 세션 121개·데몬
+///      7개짜리 머신에서 목록이 조금만 바뀌어도 데몬마다 120줄을 다시 쌓아 3.4 GB 가 됐다 (ticket
+///      daemon-log-growth 2026-09-15). 그래서 기본은 요약 한 줄뿐이고, 상세는 (a) 후보가 있었는데 0개
+///      반환이라 원인(로케일·ENV_ROOT·root 불일치)을 갈라야 하는 경우 상한까지, (b) SUPERLITE_DAEMON_DIAG=1
+///      일 때 전부 찍는다. 요약에 사유별 개수가 들어 있어 평시 진단은 그것으로 충분하다
+fn diag_block(diag: &[String], empty: bool, verbose: bool) -> String {
+    let (detail, summary) = diag.split_at(diag.len().saturating_sub(1));
+    let mut out: Vec<String> = Vec::new();
+    if verbose {
+        out.extend_from_slice(detail);
+    } else if empty && !detail.is_empty() {
+        out.extend(detail.iter().take(DIAG_DETAIL_MAX).cloned());
+        if let Some(n) = detail.len().checked_sub(DIAG_DETAIL_MAX).filter(|n| *n > 0) {
+            out.push(format!("superlite-daemon: 제외 {n}줄 더 (SUPERLITE_DAEMON_DIAG=1 로 전부)"));
+        }
+    }
+    out.extend_from_slice(summary);
+    out.join("\n")
 }
 
 /// list 본체 — 진단 줄을 stderr 대신 돌려준다 (테스트가 사유를 검사한다). 마지막 줄이 요약
@@ -577,6 +608,19 @@ show-environment) shift; while [ \"$1\" != -t ]; do shift; done; case \"$2\" in 
         assert!(joined.contains("$1 (stray) 제외: SUPERLITE_TMUX_WORKSPACE_PATH 없음"), "ENV_ROOT 없음: {joined}");
         assert!(joined.contains("$2 (other-1) 제외: root 불일치 want=\"/ws/mine\" got=\"/ws/other\""), "root 불일치: {joined}");
         assert!(joined.ends_with("4줄 → 1개 반환 (필드 깨짐 1, SUPERLITE_TMUX_WORKSPACE_PATH 없음 1, root 불일치 1; want=Some(\"/ws/mine\"))"), "요약: {joined}");
+    }
+
+    /// 기본 출력은 요약 한 줄뿐 — 제외 세션 줄은 0개 반환이거나 verbose 일 때만 (ticket daemon-log-growth)
+    #[test]
+    fn diag_block_keeps_summary_only_by_default() {
+        let diag: Vec<String> = (0..12).map(|i| format!("제외 {i}")).chain(["요약".to_string()]).collect();
+        assert_eq!(diag_block(&diag, false, false), "요약", "반환이 있으면 요약만");
+        assert_eq!(diag_block(&diag, true, true), format!("{}\n요약", diag[..12].join("\n")), "verbose 는 전부");
+        let capped = diag_block(&diag, true, false);
+        assert!(capped.starts_with("제외 0\n") && capped.contains("제외 7\n") && !capped.contains("제외 8"), "{capped}");
+        assert!(capped.contains("제외 4줄 더 (SUPERLITE_DAEMON_DIAG=1 로 전부)"), "{capped}");
+        assert!(capped.ends_with("\n요약"), "{capped}");
+        assert_eq!(diag_block(&["요약만".to_string()], true, false), "요약만", "제외 줄이 없으면 요약만");
     }
 
     /// 진짜 tmux 를 격리 소켓으로 띄워 ENV_ROOT 없는 세션·다른 root 세션이 사유와 함께 걸러지는지 확인.

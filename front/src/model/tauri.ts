@@ -18,6 +18,7 @@ type TauriWindow = {
   isMaximized(): Promise<boolean>;
   onResized(handler: () => void): Promise<() => void>;
   setFocus(): Promise<void>;
+  setAlwaysOnTop(on: boolean): Promise<void>;
 };
 
 export type Tauri = {

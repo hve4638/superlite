@@ -967,7 +967,7 @@ function openHere(ctx: SessionCtx, req: OpenRequest): unknown {
   receivingOpen = true;
   try {
     switch (req.kind) {
-      case 'file': return req.line !== undefined ? e.openFileAt(req.path, req.line) : e.openFile(req.path, { preview: req.preview });
+      case 'file': return req.line !== undefined ? e.openFileAt(req.path, req.line) : e.openFile(req.path, { preview: req.preview, focus: req.focus });
       case 'diff': return e.openDiff(req.path, { deleted: req.deleted, commit: req.commit, from: req.from });
       case 'url': return e.openUrl(req.url);
       case 'folder': return e.openFolderTab(req.path);
@@ -979,14 +979,21 @@ function openHere(ctx: SessionCtx, req: OpenRequest): unknown {
   }
 }
 
-/** 다른 창이 넘긴 열기 — 같은 세션 키의 이 창 컨텍스트(서브면 미러 컨텍스트)에서 열고 창을 앞으로 */
+/** 다른 창이 넘긴 열기 — 같은 세션 키의 이 창 컨텍스트(서브면 미러 컨텍스트)에서 열고 창을 앞으로.
+ *  focus:false 로 넘어온 열기(탐색기 싱글클릭 — 한 창 안에서도 편집기로 포커스를 옮기지 않는 경로)는 포커스를 두던 창에
+ *  남긴다 — 탐색기에서 고른 파일에 F2·Delete 를 쓰는 흐름 (ticket open-priority-focus-steal, 사용자 결정 2026-09-15).
+ *  그래도 가려진 창에서 열린 게 보여야 하므로 always-on-top 을 켰다 꺼서 Z 순서만 올린다 — tao 가 Windows 에서
+ *  SetWindowPos 를 SWP_NOACTIVATE 로 부르므로 활성화 없이 앞으로 온다 (Tauri 에 '포커스 없이 앞으로' 직접 API 는 없다) */
 function onOpenFileRequest(p: OpenFileRequest): void {
   const tab = sessions.list.find((t) => t.id === p.session);
   const ctx = tab && ctxs.get(tab.id);
   if (!tab || !ctx) return;
   void openHere(ctx, p);
   activateSession(tab.id);
-  void tauri?.window.getCurrentWindow().setFocus();
+  const win = tauri?.window.getCurrentWindow();
+  if (!win) return;
+  if (p.kind === 'file' && p.focus === false) void win.setAlwaysOnTop(true).then(() => win.setAlwaysOnTop(false));
+  else void win.setFocus();
 }
 
 /** 모든 세션의 미저장 문서 여부 — beforeunload 안전망 (배경 탭의 dirty 도 지켜야 한다) */
