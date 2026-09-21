@@ -277,6 +277,31 @@ pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<V
             std::fs::write(&path, &bytes).map_err(err)?;
             Ok(json!({"etag": file_etag(&std::fs::metadata(&path).map_err(err)?)}))
         }
+        // 터미널 붙여넣기용 클립보드 이미지 (와이어 v27, ticket terminal-image-paste) — 이 머신의
+        // 임시 폴더에 쓰고 절대 경로를 돌려준다. writeFile 로 대신하지 못하는 이유는 둘이다:
+        // 절대 경로의 상위 폴더를 만들어 주지 않고, createDir 는 절대 경로를 거부한다.
+        // 경로가 이 머신의 것이어야 하는 이유는 에이전트(claude·codex)가 터미널 안, 즉 이 데몬에서
+        // 돌기 때문이다 — 원격 세션이면 원격 파일이 된다. 워크스페이스 밖에 두는 것은 의도다
+        // (git 오염 없음, orca·cmux 와 같은 방침). 오래된 파일 정리는 데몬 기동 때 (clean.rs)
+        "pasteImage" => {
+            let content = p["content"].as_str().ok_or("content 필요")?;
+            let name = p["name"].as_str().ok_or("name 필요")?;
+            // 이름은 프론트가 짓지만(clipboard_<타임스탬프>.<확장자>) 경로 조작은 여기서 막는다 —
+            // 구분자·'..' 가 섞이면 임시 폴더 밖에 쓰게 된다
+            if name.is_empty()
+                || name.starts_with('.')
+                || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
+            {
+                return Err(format!("붙여넣기 파일명이 올바르지 않다: {name}"));
+            }
+            use base64::Engine as _;
+            let bytes = base64::engine::general_purpose::STANDARD.decode(content).map_err(err)?;
+            let dir = crate::clean::paste_dir();
+            std::fs::create_dir_all(&dir).map_err(err)?;
+            let path = dir.join(name);
+            std::fs::write(&path, &bytes).map_err(err)?;
+            Ok(json!({"path": path.to_string_lossy()}))
+        }
         "createFile" => {
             let path = safe_join(root, req_path(p)?)?;
             let _g = FS_LOCK.lock().await;

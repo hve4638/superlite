@@ -529,6 +529,10 @@ export class WsBackend implements ThinBackend {
   async sendTerminal(id: string, text: string, enter: boolean): Promise<void> {
     await this.call('tmuxSend', { id, text, enter });
   }
+  async pasteImage(name: string, content: string): Promise<string> {
+    const r = await this.call<{ path: string }>('pasteImage', { name, content });
+    return r.path;
+  }
   killTerminal(id: string): Promise<void> {
     return this.call('killTerminal', { id });
   }

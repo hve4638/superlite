@@ -238,6 +238,11 @@ async fn main() {
     if n > 0 {
         log_line(&format!("superlite-daemon: 헬퍼 캐시의 다른 빌드 {n}개 삭제"));
     }
+    // 터미널 붙여넣기 이미지의 보관 기한 정리 (와이어 v27) — 기동 때 한 번
+    let n = clean::clean_paste_dir();
+    if n > 0 {
+        log_line(&format!("superlite-daemon: 붙여넣기 이미지 {n}개 삭제(30일 경과)"));
+    }
     // 살아 있던 tmux 서버에 이 빌드의 base.conf 를 다시 적용 (서버는 데몬보다 오래 산다)
     if let tmux::Mode::Tmux { bin } = tmux::mode() {
         tmux::resource_base(bin);

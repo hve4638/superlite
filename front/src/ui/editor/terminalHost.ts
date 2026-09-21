@@ -9,6 +9,7 @@ import '@xterm/xterm/css/xterm.css';
 import { pushImeDiag, setTerminalSerializer, setTerminalZoom, stepTerminalZoom, terminalView } from '../../model/terminal';
 import type { TerminalInstance } from '../../model/terminal';
 import { allSessionCtxs, allTerminals } from '../../model/sessions';
+import { savePasteImages } from '../../model/fileops';
 import { isShellSkippingChord } from '../../model/commands';
 import { imeProbe, openUrl } from '../../model/window';
 import { registerPathLinks } from './terminalPathLinks';
@@ -92,6 +93,10 @@ watch(
           b.pending.push([chunk, done]);
         }
       });
+      // 이미지 붙여넣기 (ticket terminal-image-paste) — 캡처 단계라 xterm 이 helper textarea 에 건
+      // paste 리스너보다 먼저 본다. 클립보드에 텍스트가 있으면 손대지 않아 종전 경로(텍스트 붙여넣기)가
+      // 그대로 흐른다. 바인딩당 한 번만 등록된다 (el 은 remount 를 넘어 산다)
+      b.el.addEventListener('paste', (e) => void pasteImages(inst, e), true);
       bindings.set(inst.id, b);
     }
     for (const [id, b] of bindings) {
@@ -103,6 +108,40 @@ watch(
   },
   { flush: 'sync', immediate: true },
 );
+
+/**
+ * 터미널에 붙여넣어진 클립보드 이미지 (ticket terminal-image-paste) — 데몬 머신의 임시 폴더에
+ * 저장하고 그 경로를 bracketed paste 로 셸에 넣는다. 텍스트가 함께 있으면 아무것도 하지 않는다
+ * (텍스트 우선 — 사용자 결정 2026-09-15, orca·cmux 와 같다).
+ *
+ * WHY: 이미지 자체를 PTY 로 보낼 수단이 없다 — claude·codex 모두 터미널 이미지 프로토콜을 입력으로
+ *      받지 않고, 이미지를 받는 입구는 파일 경로뿐이다. 그리고 둘 다 bracketed paste 로 들어온
+ *      문자열만 경로로 판정한다 (2026-09-15 실측: 같은 경로를 타이핑해 넣으면 입력창에 그냥 텍스트로
+ *      남고, claude 도 codex 와 같다). 파일을 데몬 머신에 두는 것은 에이전트가 거기서 돌기 때문이고,
+ *      원격 세션이면 자연히 원격 파일이 된다. 셸 이스케이프는 하지 않는다 — TUI 가 붙여넣은 문자열
+ *      그대로 파일 실존을 확인하므로 백슬래시가 섞이면 깨진다 (orca 주석). 임시 파일명에는 공백·
+ *      특수문자가 없어 이스케이프할 것도 없다. 여기서 셸 프롬프트인지 TUI 인지는 가리지 않는다 —
+ *      레퍼런스 둘 다 가리지 않고, 프롬프트에 경로가 찍혀도 해가 없다
+ */
+async function pasteImages(inst: TerminalInstance, e: ClipboardEvent): Promise<void> {
+  const data = e.clipboardData;
+  if (!data || data.types.includes('text/plain')) return;
+  // getAsFile 은 동기 — await 전에 걷어야 items 가 유효하다
+  const blobs = [...data.items]
+    .filter((i) => i.kind === 'file' && i.type.startsWith('image/'))
+    .map((i) => i.getAsFile())
+    .filter((f): f is File => f !== null);
+  if (blobs.length === 0) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const paths = await savePasteImages(blobs); // 실패는 model 이 notify 한다
+  if (paths.length === 0) return;
+  // 여러 장은 공백으로 이어 한 번에 (사용자 결정 2026-09-15) — claude 는 [Image #N] 이 장수만큼 붙고,
+  // codex 는 붙여넣기 하나를 경로 하나로 보므로 여러 장이면 첫 장만 붙을 수 있다
+  const text = `\x1b[200~${paths.join(' ')}\x1b[201~`;
+  agentOf(inst)?.noteInput(inst, text);
+  inst.session.write(text);
+}
 
 /** OSC(`ESC ]…BEL`) 종결자가 아닌 BEL — 열리지 않은 터미널의 벨 판정용 (청크 경계에 걸친 OSC 는 오탐 가능, 드물다) */
 const PENDING_BELL = /(?:^|[^\x1b\]][^\x1b]*?)\x07/;

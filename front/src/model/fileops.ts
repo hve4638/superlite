@@ -110,6 +110,28 @@ export function createFileops(
     return path;
   }
 
+  /**
+   * 터미널 붙여넣기용 — 클립보드 이미지를 데몬 머신의 임시 폴더에 저장하고 절대 경로들을 돌려준다
+   * (와이어 v27, ticket terminal-image-paste). 워크스페이스 밖이라 undo 스택·트리 리프레시와 무관하고,
+   * 정리는 데몬이 기동 때 30일 기준으로 한다. 실패한 장은 notify 후 건너뛴다 — 지원하지 않는
+   * 백엔드(mock·empty)면 빈 배열이라 호출측은 종전대로 아무 일도 하지 않는다.
+   * 한 번에 여러 장이면 같은 밀리초에 이름이 겹칠 수 있어 순번을 붙인다
+   */
+  async function savePasteImages(blobs: Blob[]): Promise<string[]> {
+    if (backend.pasteImage === undefined) return [];
+    const paths: string[] = [];
+    for (const [i, blob] of blobs.entries()) {
+      const seq = blobs.length > 1 ? `_${i + 1}` : '';
+      const name = `clipboard_${timestampName()}${seq}.${extOf(blob.type)}`;
+      try {
+        paths.push(await backend.pasteImage(name, await blobToBase64(blob)));
+      } catch (e) {
+        notify('error', `Failed to save pasted image: ${errText(e)}`);
+      }
+    }
+    return paths;
+  }
+
   async function renameEntry(from: string, to: string): Promise<void> {
     await rawRename(from, to);
     undoStack.push(() => rawRename(to, from));
@@ -214,7 +236,7 @@ export function createFileops(
     }
   }
 
-  return { createFile, createDir, saveClipboardImage, renameEntry, transferEntries, deleteEntry, undoFileOp };
+  return { createFile, createDir, saveClipboardImage, savePasteImages, renameEntry, transferEntries, deleteEntry, undoFileOp };
 }
 
 // ---- 활성 세션 전달 shim
@@ -223,6 +245,8 @@ export const createFile = (path: string): Promise<void> => ctx().fileops.createF
 export const createDir = (path: string): Promise<void> => ctx().fileops.createDir(path);
 export const saveClipboardImage = (dir: string, blob: Blob): Promise<string | null> =>
   ctx().fileops.saveClipboardImage(dir, blob);
+export const savePasteImages = (blobs: Blob[]): Promise<string[]> =>
+  ctx().fileops.savePasteImages(blobs);
 export const renameEntry = (from: string, to: string): Promise<void> =>
   ctx().fileops.renameEntry(from, to);
 export const transferEntries = (

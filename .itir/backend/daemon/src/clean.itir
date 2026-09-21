@@ -1,4 +1,4 @@
-role: `--clean` 문제 데몬 정리 — 사용자가 앱에서 명시적으로 승인했을 때만 relay 가 부른다 (로컬 직접·원격 ssh exec, 자동 호출 없음 — 사용자 결정 2026-09-04). 결과는 stdout 한 줄씩 (relay 가 프론트에 그대로 보인다). 빌드가 다른 데몬의 공존은 정상 — 살아 있는 다른 빌드의 데몬은 건드리지 않는다 (연결이 없으면 수명 규칙대로 스스로 죽는다)
+role: `--clean` 문제 데몬 정리 — 사용자가 앱에서 명시적으로 승인했을 때만 relay 가 부른다 (로컬 직접·원격 ssh exec, 자동 호출 없음 — 사용자 결정 2026-09-04). 결과는 stdout 한 줄씩 (relay 가 프론트에 그대로 보인다). 빌드가 다른 데몬의 공존은 정상 — 살아 있는 다른 빌드의 데몬은 건드리지 않는다 (연결이 없으면 수명 규칙대로 스스로 죽는다). 데몬 기동 때의 보관 기한 정리(헬퍼 캐시·붙여넣기 이미지)도 여기 산다 — `--clean` 과 기동 경로가 같은 함수를 쓴다
 
 import { socket_path, lock_path, pid_path } from '../../common/src'
 
@@ -22,6 +22,12 @@ fn clean_other_builds(sock) {
 }
 export fn clean_bin_cache() -> usize {
   role: $HOME/.cache/<SLUG>/bin/<build>/ 중 데몬이 돌고 있는 빌드 폴더만 남긴다 — 폴더 이름이 곧 build_id 라 그 빌드의 락(daemon-<build>.lock) 보유 여부로 판정(락 파일 없음 = 뜬 적 없음, 안 잡힘 = 죽음). 자기 폴더는 항상 남기고, 최근 60초 안에 바뀐 폴더는 건너뛴다(다른 백엔드의 업로드 진행 중일 수 있다). 자기 자신이 캐시 밖(로컬 빌드)에서 실행됐으면 무동작 — 이 머신이 남의 원격일 때 올라온 헬퍼는 로컬 정리 대상이 아니다. 데몬 기동 직후(main)와 --clean 이 같이 쓴다, 지운 수 반환
+}
+export fn paste_dir() -> PathBuf {
+  role: 터미널 붙여넣기 이미지를 두는 폴더 (와이어 v27 pasteImage) — 이 머신의 임시 폴더 아래 superlite-paste/. 쓰는 쪽(req)과 지우는 쪽이 같은 자리를 보도록 여기 한 곳에서 정한다
+}
+export fn clean_paste_dir() -> usize {
+  role: 붙여넣기 이미지 중 30일 지난 파일 삭제 — 데몬 기동 때 한 번(main). 에이전트가 경로를 언제 읽는지 앱이 알 수 없어 즉시 삭제는 못 한다 (사용자 결정 2026-09-15, ticket terminal-image-paste). 폴더가 없으면 0, 지운 수 반환
 }
 fn kill(pid) {
   role: unix SIGKILL(libc) / Windows taskkill /F — 멈춘 프로세스에도 듣는 강제 종료

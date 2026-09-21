@@ -24,7 +24,9 @@ export interface Command {
 }
 
 export const commandList: Command[] = [];
-const byChord = new Map<string, Command>();
+// chord → 커맨드 + 그 chord 의 skipShell. 기본은 커맨드 표식이고 chord 별로 덮을 수 있다 —
+// 같은 커맨드라도 Ctrl+O 는 셸행, Ctrl+Shift+O 는 가로채기 (ticket open-folder-shortcut-shell)
+const byChord = new Map<string, { cmd: Command; skipShell: boolean }>();
 
 // 팔레트에서 실행한 명령 id 의 최근 목록 (최근이 앞, 상한 20) — 빈 입력의 팔레트가 이 순서로 위에 올린다
 // (VS Code "recently used", ticket palette-recent-commands). 세션·창 무관이라 localStorage.
@@ -50,10 +52,13 @@ export function runCommandFromPalette(cmd: Command): void {
   cmd.run();
 }
 
-/** "ctrl+shift+p" 형태의 정규화된 chord → 등록 */
-function register(cmd: Command, ...chords: string[]): void {
+/** "ctrl+shift+p" 형태의 정규화된 chord → 등록. `{ chord, skipShell }` 로 chord 별 skipShell 을 덮는다 */
+function register(cmd: Command, ...chords: (string | { chord: string; skipShell: boolean })[]): void {
   commandList.push(cmd);
-  for (const chord of chords) byChord.set(chord, cmd);
+  for (const c of chords) {
+    if (typeof c === 'string') byChord.set(c, { cmd, skipShell: cmd.skipShell === true });
+    else byChord.set(c.chord, { cmd, skipShell: c.skipShell });
+  }
 }
 
 // WHY: e.key 는 Shift 적용 후 문자를 준다 — Ctrl+Shift+` 가 'ctrl+shift+~' 가 되어
@@ -85,7 +90,7 @@ export function isShellSkippingChord(e: KeyboardEvent): boolean {
 
 export function installKeybindings(target: Window): void {
   target.addEventListener('keydown', (e) => {
-    const cmd = byChord.get(chordOf(e));
+    const cmd = byChord.get(chordOf(e))?.cmd;
     if (!cmd) return;
     e.preventDefault();
     e.stopPropagation();
@@ -283,14 +288,15 @@ export function setupCommands(): void {
   // '폴더 열기' — Ctrl+O 는 모든 환경에서 경로 입력 퀵인풋을 연다 ("Open folder by path",
   // VS Code 원격과 같은 방식 — 확정은 host.openFolder). 앱은 퀵인풋이 열린 상태에서 Ctrl+O 를
   // 한 번 더 누르면 OS 다이얼로그로 넘어간다 (QuickInput, web-folder-open.md). mock 은 세션
-  // 개념이 없어 미등록.
+  // 개념이 없어 미등록. Ctrl+Shift+O 는 같은 동작이되 터미널 포커스에서도 가로챈다 — Ctrl+O 는
+  // 종전대로 셸로 간다 (ticket open-folder-shortcut-shell)
   if (sessionsEnabled()) {
     register({
       id: 'workbench.action.files.openFolder',
       title: 'File: Open Folder...',
       keybinding: 'Ctrl+O',
       run: () => openQuickInput('folder'),
-    }, 'ctrl+o');
+    }, 'ctrl+o', { chord: 'ctrl+shift+o', skipShell: true });
   }
   if (inApp) {
     register({

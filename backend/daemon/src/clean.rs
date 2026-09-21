@@ -26,6 +26,33 @@ pub fn clean_main() {
     }
 }
 
+/// 터미널 붙여넣기 이미지를 두는 폴더 (와이어 v27 pasteImage) — 이 머신의 임시 폴더 아래.
+/// 쓰는 쪽(req.rs)과 지우는 쪽이 같은 자리를 보도록 여기 한 곳에서 정한다
+pub fn paste_dir() -> std::path::PathBuf {
+    std::env::temp_dir().join("superlite-paste")
+}
+
+/// 붙여넣기 이미지 중 30일 지난 파일 삭제 — 데몬 기동 때 한 번 (main.rs). 에이전트가 경로를 언제
+/// 읽는지 앱이 알 수 없어 즉시 삭제는 못 한다 (사용자 결정 2026-09-15, ticket terminal-image-paste).
+/// 지운 수를 돌려준다 — 폴더가 없으면 0
+pub fn clean_paste_dir() -> usize {
+    const KEEP: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+    let Ok(entries) = std::fs::read_dir(paste_dir()) else { return 0 };
+    let mut n = 0;
+    for e in entries.flatten() {
+        let stale = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|d| d > KEEP);
+        if stale && std::fs::remove_file(e.path()).is_ok() {
+            n += 1;
+        }
+    }
+    n
+}
+
 /// 락 시도 — Some(파일) 이면 보유자 없음(이 프로세스가 쥠), None 이면 남이 쥐고 있다
 fn try_lock(lock: &Path) -> Option<std::fs::File> {
     let f = superlite_common::open_lock_file(lock).ok()?;

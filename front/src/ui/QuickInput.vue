@@ -395,9 +395,9 @@ function onKeydown(e: KeyboardEvent): void {
   }
   // 전파를 막은 워크벤치 키바인딩(Ctrl+O 등)은 브라우저 기본 동작(OS 파일 다이얼로그)도 막는다
   if (isWorkbenchChord(e)) e.preventDefault();
-  // folder 모드에서 Ctrl+O 를 한 번 더 — 앱은 OS 폴더 다이얼로그로 넘어간다 (웹은 없음).
+  // folder 모드에서 Ctrl+O(또는 Ctrl+Shift+O)를 한 번 더 — 앱은 OS 폴더 다이얼로그로 넘어간다 (웹은 없음).
   // 활성 세션이 원격(ssh://)이면 무시 — OS 다이얼로그는 로컬 폴더만 고르므로 의미가 없다
-  if (isFolderMode.value && inApp && e.ctrlKey && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'o') {
+  if (isFolderMode.value && inApp && e.ctrlKey && !e.altKey && e.key.toLowerCase() === 'o') {
     const active = sessions.list.find((t) => t.id === sessions.activeId);
     if (active?.root && remoteHost(active.root) !== null) return;
     closeQuickInput();

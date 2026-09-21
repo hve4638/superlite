@@ -25,6 +25,9 @@ export fn createDir(path) {
 export fn saveClipboardImage(dir, blob) {
   role: 클립보드 이미지를 dir 에 clipboard_<타임스탬프>.<확장자> 로 저장 (base64 와이어) — 저장된 경로 반환, 실패는 notify 후 null. undo = delete
 }
+export fn savePasteImages(blobs) -> path[] {
+  role: 터미널 붙여넣기용 — 클립보드 이미지들을 데몬 머신의 임시 폴더에 저장하고 절대 경로들을 반환 (와이어 v27 pasteImage, ticket terminal-image-paste). 워크스페이스 밖이라 undo 스택·트리 리프레시와 무관하고 정리는 데몬이 기동 때 30일 기준으로 한다. 실패한 장은 notify 후 건너뛰고, 지원하지 않는 백엔드(mock·empty)면 빈 배열이라 호출측은 아무 일도 하지 않는다. 여러 장이면 같은 밀리초에 이름이 겹칠 수 있어 순번을 붙인다
+}
 export fn renameEntry(from, to) {
   role: 이름 변경 + 열린 문서/탭 경로 재매핑 (etag 유지). undo = 역방향 rename
 }

@@ -310,6 +310,12 @@ export interface ThinBackend {
   captureTerminal?(id: string, lines?: number): Promise<string>;
   /** tmux 세션 활성 pane 에 텍스트 입력 (와이어 v25) — 글자 그대로(send-keys -l), enter 면 Enter 키를 뒤따라 */
   sendTerminal?(id: string, text: string, enter: boolean): Promise<void>;
+  /** 클립보드 이미지를 데몬 머신의 임시 폴더에 저장하고 그 절대 경로를 돌려준다 (와이어 v27, 옵셔널 —
+   *  WsBackend 만). 터미널 붙여넣기 전용 — 터미널의 에이전트(claude·codex)는 이미지를 파일 경로로만
+   *  받고 그 파일은 에이전트가 도는 머신에 있어야 한다 (ticket terminal-image-paste). writeFile 로
+   *  대신하지 못하는 것은 절대 경로의 상위 폴더를 만들지 않기 때문이다. name 은 파일명 한 조각
+   *  (구분자·'..' 는 데몬이 거부), content 는 base64 */
+  pasteImage?(name: string, content: string): Promise<string>;
   /** 데몬의 터미널 방식 구독 — attach 응답마다 (재접속 포함). error 는 plain 의 사유 */
   onTerminalMode?(cb: (mode: TerminalMode, error: string | null) => void): void;
   /** 에이전트 상태 변경 구독 (와이어 v24 termAgent, 옵셔널 — WsBackend 만). 데몬이 attach 된 모든 세션에 방송하므로
