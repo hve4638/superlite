@@ -289,6 +289,9 @@ export function activateSession(id: string, sync = true): void {
   if (id === sessions.activeId) return;
   const ctx = ctxs.get(id);
   if (!ctx) return;
+  // 세션 탭을 옮기면 그쪽 플로팅 사이드바는 닫힌 채로 맞춘다 (사용자 결정 2026-09-23) — 떠 있는 패널이
+  // 탭 전환만으로 되살아나지 않게. 고정은 레이아웃이라 그대로 둔다
+  if (!ctx.workbench.workbench.sideBarPinned) ctx.workbench.workbench.sideBarVisible = false;
   beforeSwitch?.();
   sessions.activeId = id;
   activeCtx.value = ctx;

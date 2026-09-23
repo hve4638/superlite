@@ -128,14 +128,16 @@ onBeforeUnmount(() => window.removeEventListener('resize', onWindowResize));
 }
 /* 플로팅 — 뒤(main-slot)와 monaco 위젯(suggest 40·hover 50)보다 위. 패널은 사방 여백을 두고 둥글게 떠 있고
    Fluent 아크릴 재질을 흉내낸다 (2026-09-14 사용자 요청, Windows Terminal 의 그것): 큰 블러 + 채도, 틴트 65%,
-   ::before 의 feTurbulence 노이즈 3%, 넓은 그림자(거리감), 위쪽 1px 하이라이트(유리 두께). sash(z 35)는 그대로 */
+   ::before 의 feTurbulence 노이즈 3%, 넓은 그림자(거리감), 위쪽 1px 하이라이트(유리 두께). sash(z 35)는 그대로.
+   재질은 .acrylic 클래스에 그린다 — 보통은 사이드바 한 장이지만 탐색기는 섹션별 카드가 각각 쓴다 (sidebar-ui-cleanup) */
 .sidebar-slot.floating {
   z-index: 60;
   padding: 8px 0 8px 8px;
 }
-.sidebar-slot.floating :deep(.sidebar) {
+.sidebar-slot.floating :deep(.acrylic) {
   position: relative;
   border-radius: 8px;
+  overflow: hidden;
   background: color-mix(in srgb, var(--vscode-sideBar-background) 65%, transparent);
   backdrop-filter: blur(32px) saturate(150%);
   box-shadow:
@@ -143,7 +145,7 @@ onBeforeUnmount(() => window.removeEventListener('resize', onWindowResize));
     inset 0 1px 0 rgba(255, 255, 255, 0.07),
     0 16px 48px rgba(0, 0, 0, 0.55);
 }
-.sidebar-slot.floating :deep(.sidebar)::before {
+.sidebar-slot.floating :deep(.acrylic)::before {
   content: '';
   position: absolute;
   inset: 0;

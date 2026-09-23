@@ -42,7 +42,7 @@ export fn cycleSession(dir) {
   role: 세션 탭 순환 (Ctrl+Shift+Tab — Ctrl+Tab 은 에디터 탭 넘기기 몫) — 활성 탭의 이웃으로 wrap 이동
 }
 export fn activateSession(id, sync?) {
-  role: 탭 전환 — front 소유. beforeSwitch 훅 후 activeCtx 교체, shim·UI 가 따라온다. 앱은 sync(기본)면 native set_active_session 에 알려 메인·서브 묶음이 같은 세션을 활성으로 갖는다 — 반향(session-active)·부팅 주입값은 sync=false
+  role: 탭 전환 — front 소유. beforeSwitch 훅 후 activeCtx 교체, shim·UI 가 따라온다. 앱은 sync(기본)면 native set_active_session 에 알려 메인·서브 묶음이 같은 세션을 활성으로 갖는다 — 반향(session-active)·부팅 주입값은 sync=false. 옮겨 가는 세션의 플로팅 사이드바는 여기서 닫는다 (고정은 그대로 — 사용자 결정 2026-09-23)
 }
 export fn closeSession(id) {
   role: 탭 닫기 = 세션 종료(kill 의미). 앱은 워크스페이스 상태를 flushWorkspace 로 먼저 저장하고(await — 메인 몫만, 서브 창 몫은 각 서브의 저장이 남아 다음 열기에 되살아난다) 서브 창의 그 세션 탭을 거둬들인 뒤(recallSessionTabs — 함께 닫힌다) native invoke(레지스트리 제거·저장·방송), 웹은 로컬 제거·연결 dispose. 마지막 탭을 닫으면 앱은 native 가 그 창을 닫고(마지막 창이면 앱 종료, 2026-09-05 개정), 웹은 창을 닫을 수 없어 로컬 빈 세션으로 대체한다. 데몬 터미널은 연결 끊김 → grace 후 회수

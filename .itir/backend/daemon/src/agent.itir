@@ -9,8 +9,11 @@ export fn record(tmux_id, agent, event) -> termAgent? {
 export fn status_of(tmux_id) -> AgentStatus? {
   role: listTerminals 항목에 실을 마지막 상태 — 없으면 None (필드 생략)
 }
-fn claude_settings_path() -> path {
-  role: 이 머신의 ~/.claude/settings.json (HOME, Windows 는 USERPROFILE)
+fn home_dir() -> path {
+  role: 이 머신의 홈 (HOME, Windows 는 USERPROFILE) — 훅 설정 ~/.claude/settings.json 의 기준
+}
+fn hooks_in(agent, action, home) -> HooksResult {
+  role: hooks 본체 — 홈을 인자로 받는다. 테스트가 프로세스 전역 HOME 을 바꾸면 병렬로 도는 다른 테스트(tmux base.conf 를 $HOME/.cache 에 기록)가 지워지는 임시 홈을 봐 간헐 실패했다 (ticket daemon-tmux-test-env-race)
 }
 fn claude_hook_entries() -> entries {
   role: 설치할 훅 8종(SessionStart·UserPromptSubmit·PreToolUse·PostToolUse·PermissionRequest·Notification·Stop·SessionEnd)의 항목 — 각각 {hooks:[{type:command, command, timeout:5}]}, matcher 없음(판정은 데몬 normalize). command 는 `if [ -n "$SUPERLITE_SOCK" ] && command -v superlite …; then superlite agent-event --agent claude; fi; exit 0`

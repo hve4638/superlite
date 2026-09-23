@@ -62,8 +62,8 @@ export fn selectAll() {
 export fn selectedNodes() -> TreeNode[] {
   role: 선택된 노드 — 보이는 순서, 트리에 실재하는 것만 (접힘·리프레시로 사라진 경로는 걸러진다). 삭제·드래그·메뉴가 이걸로 읽는다
 }
-export fn addExtraRoot(abs, rootPath) {
-  role: 추가 탐색기 섹션 추가 (ticket explorer-extra-roots) — abs 를 루트로 하는 createFiles 인스턴스를 만들어 활성 세션 files.extraRoots 에 드롭 순서로 push. 워크스페이스 안 폴더만 된다 (사용자 결정 2026-09-14) — base 가 늘 루트 상대라 파일 조작·감시 갱신·git 표식·트리 간 드래그 이동이 메인 트리와 같은 통로를 그대로 쓴다. 워크스페이스 밖·루트 자신·중복 abs 는 조용히 무시(알림 없음), 첫 나열 실패는 알리고 만들지 않는다. workspaceState 가 abs 목록을 순서째 기억·복원한다
+export fn addExtraRoot(abs, rootPath, at) {
+  role: 추가 탐색기 섹션 추가 (ticket explorer-extra-roots) — abs 를 루트로 하는 createFiles 인스턴스를 만들어 활성 세션 files.extraRoots 의 at 자리(0 = 메인 트리 바로 아래, 생략 = 맨 아래 = Download 바로 위; 플로팅 카드 분리 모드는 놓인 틈의 자리를 넘긴다 — ticket sidebar-ui-cleanup)에 넣는다. 워크스페이스 안 폴더만 된다 (사용자 결정 2026-09-14) — base 가 늘 루트 상대라 파일 조작·감시 갱신·git 표식·트리 간 드래그 이동이 메인 트리와 같은 통로를 그대로 쓴다. 워크스페이스 밖·루트 자신·중복 abs 는 조용히 무시(알림 없음), 첫 나열 실패는 알리고 만들지 않는다. workspaceState 가 abs 목록을 순서째 기억·복원한다
 }
 export fn removeExtraRoot(abs) {
   role: 추가 탐색기 섹션 제거 (헤더 x)

@@ -15,6 +15,8 @@ const props = defineProps<{
   root: ExtraRoot;
   /** 순서 바꾸기 삽입선 — 이 섹션 위/아래 경계에 그린다 (bottom 은 마지막 섹션, 곧 Download 바로 위) */
   line?: 'top' | 'bottom' | null;
+  /** 플로팅 카드 분리 — 이 섹션이 독립 아크릴 카드가 된다 (ticket sidebar-ui-cleanup) */
+  card?: boolean;
 }>();
 const emit = defineEmits<{
   remove: [];
@@ -52,7 +54,7 @@ async function runAction(what: 'newFile' | 'newFolder'): Promise<void> {
 </script>
 
 <template>
-  <div class="xr-pane" :style="open ? { height: `${height}px` } : undefined">
+  <div class="xr-pane" :class="{ acrylic: card }" :style="open ? { height: `${height}px` } : undefined">
     <Sash v-if="open" direction="horizontal" class="xr-sash" @dragstart="startH = height" @resize="resize" />
     <div
       class="pane-header collapsed"

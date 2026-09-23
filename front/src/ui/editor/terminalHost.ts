@@ -418,9 +418,13 @@ function open(inst: TerminalInstance, b: Binding): void {
       term.scrollToBottom();
       syncTextArea();
       // 임시 진단 (ticket term-ime-window-topright) — 조합 시작마다 diag 한 줄 + native 포커스 창·조합 창 후보(ime_probe).
-      //      Windows 구식 조합 창이 뜨는 순간 그 주인 창·프로세스를 가른다. 원인 확정 뒤 지운다
+      //      Windows 구식 조합 창이 뜨는 순간 그 주인 창·프로세스를 가른다. 조합 창은 compositionstart 뒤에 그려질 수
+      //      있어 50·200ms 뒤 후보(near)만 다시 찍는다. 원인 확정 뒤 지운다
       diag('comp');
       void imeProbe().then((p) => p !== null && pushImeDiag(`  native ${p}`));
+      for (const ms of [50, 200]) {
+        setTimeout(() => void imeProbe(true).then((p) => p !== null && pushImeDiag(`  native+${ms}ms ${p}`)), ms);
+      }
     },
     true,
   );

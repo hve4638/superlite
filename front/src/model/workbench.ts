@@ -39,7 +39,9 @@ export function createWorkbench(backend: ThinBackend) {
     /** 루트 절대 경로 — OS 드롭 경로 상대화용 (와이어 계약의 path 는 전부 이 기준 상대) */
     rootPath: '',
 
-    sideBarVisible: true,
+    // 기본은 닫힘 — 새 세션(시작 페이지 포함)은 사이드바 없이 뜬다 (사용자 결정 2026-09-23).
+    // 고정해 둔 워크스페이스는 applyWorkspaceState 가 다시 편다 (고정은 레이아웃의 일부라서)
+    sideBarVisible: false,
     sideBarPinned: false,
     sideBarWidth: 300,
     activeViewlet: 'explorer' as ViewletId,

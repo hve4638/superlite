@@ -395,7 +395,7 @@ export function createFiles(backend: ThinBackend, base = '') {
   /** 섹션 추가 — abs 는 절대 경로, rootPath 는 워크스페이스 root. 워크스페이스 밖·루트 자신·이미 있는
    *  폴더는 조용히 무시한다 (사용자 결정 2026-09-14: 밖 폴더 드롭은 알림 없이 아무 일도 없음).
    *  첫 나열 실패(사라진 폴더 등)는 알리고 섹션을 만들지 않는다 — 저장본에서도 그대로 빠진다 */
-  async function addExtraRoot(abs: string, rootPath: string): Promise<void> {
+  async function addExtraRoot(abs: string, rootPath: string, at?: number): Promise<void> {
     abs = abs.replace(/\\/g, '/').replace(/\/+$/, '');
     if (!rootPath) return;
     const rel = toWorkspacePath(abs, rootPath);
@@ -409,7 +409,9 @@ export function createFiles(backend: ThinBackend, base = '') {
       return;
     }
     if (files.extraRoots.some((x) => x.abs === abs)) return; // 나열 중 같은 폴더가 먼저 들어왔다
-    files.extraRoots.push({ abs, base: rel, name: rel.slice(rel.lastIndexOf('/') + 1), tree: markRaw(tree) });
+    // at = 놓인 틈의 자리(0 = 메인 트리 바로 아래, 생략·범위 밖 = 맨 아래). 나열 중 목록이 바뀔 수 있어 길이로 자른다
+    const i = at === undefined ? files.extraRoots.length : Math.min(Math.max(0, at), files.extraRoots.length);
+    files.extraRoots.splice(i, 0, { abs, base: rel, name: rel.slice(rel.lastIndexOf('/') + 1), tree: markRaw(tree) });
   }
   function removeExtraRoot(abs: string): void {
     const i = files.extraRoots.findIndex((x) => x.abs === abs);
@@ -451,7 +453,7 @@ export const toggleSelect = (path: string): void => ctx().files.toggleSelect(pat
 export const rangeSelect = (path: string): void => ctx().files.rangeSelect(path);
 export const selectAll = (): void => ctx().files.selectAll();
 export const selectedNodes = (): TreeNode[] => ctx().files.selectedNodes();
-export const addExtraRoot = (abs: string, rootPath: string): Promise<void> => ctx().files.addExtraRoot(abs, rootPath);
+export const addExtraRoot = (abs: string, rootPath: string, at?: number): Promise<void> => ctx().files.addExtraRoot(abs, rootPath, at);
 export const removeExtraRoot = (abs: string): void => ctx().files.removeExtraRoot(abs);
 export const moveExtraRoot = (fromAbs: string, toIndex: number): void => ctx().files.moveExtraRoot(fromAbs, toIndex);
 /** 활성 세션의 메인 트리 모듈 — 공용 트리 컴포넌트가 인스턴스 하나를 받으므로 섹션 트리와 같은 모양이 필요하다.

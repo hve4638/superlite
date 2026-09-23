@@ -248,6 +248,8 @@ export async function applyWorkspaceState(ctx: SessionCtx, s: WorkspaceState): P
   ctx.editors.restore({ groups: s.groups, layout: s.layout, activeGroupId: s.activeGroupId, nextGroupId: s.nextGroupId, docs: [] });
   for (const [p, v] of s.views) ctx.editors.editors.viewStates.set(p, v);
   ctx.workbench.workbench.sideBarPinned = s.sideBarPinned ?? false;
+  // 고정은 레이아웃이라 되살린다 — 플로팅은 기본값(닫힘) 그대로 (사용자 결정 2026-09-23)
+  if (ctx.workbench.workbench.sideBarPinned) ctx.workbench.workbench.sideBarVisible = true;
   const tasks: Promise<unknown>[] = [ctx.files.expandPaths(s.expanded), restoreExtraRoots(ctx, s)];
   const termGroups = new Set(s.terminals.map((t) => t.groupId));
   if (s.terminals.length > 0) {

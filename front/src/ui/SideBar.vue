@@ -1,12 +1,14 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { sideBarPinned, toggleSideBarPinned, workbench } from '../model/workbench';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { hideFloatingSideBar, sideBarPinned, workbench } from '../model/workbench';
+import { dialog } from '../model/dialog';
 import { runSearch, clearSearch, collapseAllResults } from '../model/search';
 import { refreshHosts } from '../model/remote';
 import { collapseAll, refreshTree } from '../model/files';
 import { activeSessionEmpty } from '../model/sessions';
 import { createTerminal, refreshTerminals } from '../model/terminal';
 import { openSshConfig, openTmuxConf } from '../model/configfiles';
+import SideBarTitle from './SideBarTitle.vue';
 import ExplorerView from './views/ExplorerView.vue';
 import SearchView from './views/SearchView.vue';
 import ScmView from './views/ScmView.vue';
@@ -69,38 +71,86 @@ const actions = computed(() => {
   if (workbench.activeViewlet === 'explorer' && activeSessionEmpty()) return [];
   return ACTIONS[workbench.activeViewlet] ?? [];
 });
+
+// 플로팅 탐색기는 카드를 섹션별로 나눈다 — 사이드바 자체는 투명한 세로 묶음이 되고 아크릴(.acrylic, Workbench 가
+// 재질을 그린다)은 ExplorerView 의 각 카드가 쓴다. 제목 줄은 첫 카드(title 슬롯)로 들어간다. 다른 뷰·고정 모드는
+// 종전대로 사이드바 한 장이 카드다 (ticket sidebar-ui-cleanup — 실험적으로 탐색기만, 다른 뷰는 후속)
+const split = computed(() => !sideBarPinned() && workbench.activeViewlet === 'explorer');
+
+// ---- 플로팅 사이드바는 포커스를 쥐고 있고, 포커스가 밖으로 나가거나 Esc 를 받으면 접힌다 (사용자 결정
+// 2026-09-22 — floating-sidebar 의 "포커스 이동만으로는 안 접힘" 을 뒤집는다). 사이드바에서 열린 것(컨텍스트
+// 메뉴·확인 창)은 안으로 친다. 고정 상태는 건드리지 않는다
+const rootEl = ref<HTMLElement | null>(null);
+
+/** 사이드바가 띄운 오버레이 — 포커스가 여기로 가도 "밖" 이 아니다 (GitAuthDialog 는 뷰 안이라 해당 없음) */
+function spawnedOverlay(): boolean {
+  return workbench.contextMenu.open || dialog.pending !== null;
+}
+
+/** 사용자가 사이드바 안으로 포커스를 준 적이 있는가 — 잃을 포커스가 있어야 "벗어남" 이 성립한다.
+ *  WHY: 첫 화면에서는 복원된 편집기 탭이 (모델 적재가 끝난 뒤, 늦게) 포커스를 가져간다. 이걸 이탈로 치면
+ *  복원된 배치(sideBarVisible)가 눈앞에서 접히고 그대로 저장된다. 프로그램이 준 포커스는 무장으로 치지 않는다 */
+let armed = false;
+
+function onFocusIn(e: FocusEvent): void {
+  if (sideBarPinned() || spawnedOverlay()) return;
+  if (e.target instanceof Node && rootEl.value?.contains(e.target)) {
+    armed = true;
+    return;
+  }
+  if (!armed) return;
+  hideFloatingSideBar();
+}
+
+/** WHY 버블 단계: 안쪽이 Esc 를 이미 썼으면 여기까지 오지 않거나(InlineNameInput 의 stopPropagation)
+ *  defaultPrevented 로 걸러진다 — "별도 핸들링이 없을 때만 닫힌다" 가 그대로 성립한다 */
+function onKeyDown(e: KeyboardEvent): void {
+  if (e.key !== 'Escape' || e.defaultPrevented) return;
+  if (sideBarPinned() || spawnedOverlay() || workbench.quickInput.open) return;
+  hideFloatingSideBar();
+}
+
+/** 떠 있는 동안 포커스는 사이드바가 쥔다 — 뷰가 자기 입력에 이미 줬으면(SearchView) 그대로 둔다 */
+async function focusSelf(): Promise<void> {
+  if (sideBarPinned()) return;
+  await nextTick();
+  const root = rootEl.value;
+  if (!root || root.contains(document.activeElement)) return;
+  root.focus(); // focusin 이 동기로 뜨므로 무장 해제는 그 뒤에
+  armed = false;
+}
+
+onMounted(() => {
+  document.addEventListener('focusin', onFocusIn);
+  document.addEventListener('keydown', onKeyDown);
+  void focusSelf();
+});
+onBeforeUnmount(() => {
+  document.removeEventListener('focusin', onFocusIn);
+  document.removeEventListener('keydown', onKeyDown);
+});
+watch([() => workbench.activeViewlet, () => sideBarPinned()], () => void focusSelf());
 </script>
 
 <template>
-  <div class="sidebar" :style="{ width: `${workbench.sideBarWidth}px` }">
-    <div class="composite-title">
-      <div class="title-label">{{ title }}</div>
-      <div class="title-actions">
-        <span
-          v-for="a in actions"
-          :key="a.icon"
-          class="codicon"
-          :class="a.icon"
-          :title="a.label"
-          @click="a.run()"
-        />
-        <!-- 고정/해제 — 플로팅(기본)은 편집기 위에 떠 있고, 고정하면 자리를 나눠 쓴다 (ticket floating-sidebar) -->
-        <span
-          class="codicon"
-          :class="sideBarPinned() ? 'codicon-pinned' : 'codicon-pin'"
-          :title="sideBarPinned() ? 'Unpin Side Bar' : 'Pin Side Bar'"
-          @click="toggleSideBarPinned()"
-        />
-        <span
-          v-if="workbench.activeViewlet !== 'search'"
-          class="codicon codicon-ellipsis"
-          title="Views and More Actions..."
-        />
+  <div
+    ref="rootEl"
+    class="sidebar"
+    :class="{ acrylic: !sideBarPinned() && !split, split }"
+    tabindex="-1"
+    :style="{ width: `${workbench.sideBarWidth}px` }"
+  >
+    <ExplorerView v-if="split" ref="viewRef" split>
+      <template #title>
+        <SideBarTitle :title="title" :actions="actions" />
+      </template>
+    </ExplorerView>
+    <template v-else>
+      <SideBarTitle :title="title" :actions="actions" />
+      <div class="composite-content">
+        <component :is="view" ref="viewRef" />
       </div>
-    </div>
-    <div class="composite-content">
-      <component :is="view" ref="viewRef" />
-    </div>
+    </template>
   </div>
 </template>
 
@@ -112,31 +162,17 @@ const actions = computed(() => {
   color: var(--vscode-sideBar-foreground);
   flex-shrink: 0;
   overflow: hidden;
+  outline: none; /* 포커스를 쥐지만(tabindex -1) 링은 그리지 않는다 — 트리와 같은 처리 */
 }
-.composite-title {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  height: 35px;
-  padding: 0 8px;
-  flex-shrink: 0;
+/* 카드 분리 모드 — 사이드바는 보이지 않는 묶음. 카드 바깥(카드 사이·아래 빈 공간)은 클릭이 편집기로 통과해
+   플로팅 사이드바가 접히는 동작이 그대로 성립한다 */
+.sidebar.split {
+  background: transparent;
+  overflow: visible;
+  pointer-events: none;
 }
-.title-label {
-  /* WHY: VS Code composite 타이틀은 11px 대문자 (font-weight 는 normal) */
-  font-size: 11px;
-  text-transform: uppercase;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.title-actions .codicon {
-  font-size: 16px;
-  padding: 2px;
-  border-radius: 5px;
-  cursor: pointer;
-}
-.title-actions .codicon:hover {
-  background: var(--vscode-toolbar-hoverBackground);
+.sidebar.split :deep(.acrylic) {
+  pointer-events: auto;
 }
 .composite-content {
   flex: 1;

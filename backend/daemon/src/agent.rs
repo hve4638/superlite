@@ -11,7 +11,7 @@
 //! ponytail: 캐시는 데몬 수명. exited 뒤 항목도 남는다 (tmux 세션 id 는 단조 증가라 재사용되지 않는다).
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde_json::{json, Value};
@@ -75,12 +75,12 @@ pub(crate) fn status_of(tmux_id: &str) -> Option<Value> {
     CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(tmux_id).cloned()
 }
 
-/// Claude Code 훅 설정 경로 — 이 머신의 `~/.claude/settings.json` (원격 데몬이면 원격 홈)
-fn claude_settings_path() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME")
+/// 이 머신의 홈 (원격 데몬이면 원격 홈) — 훅 설정 `~/.claude/settings.json` 의 기준
+fn home_dir() -> Result<PathBuf, String> {
+    std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
-        .ok_or("홈 디렉터리를 모른다 (HOME 없음)")?;
-    Ok(PathBuf::from(home).join(".claude").join("settings.json"))
+        .map(PathBuf::from)
+        .ok_or_else(|| "홈 디렉터리를 모른다 (HOME 없음)".to_string())
 }
 
 /// Claude Code 훅 항목 — 이벤트별 [{matcher?, hooks:[{type:command, command, timeout}]}]. 명령은 sh 로 실행되며
@@ -100,10 +100,17 @@ fn claude_hook_entries() -> Vec<(&'static str, Value)> {
 /// 표식(HOOK_MARK)이 든 항목만 지우고, install 이면 우리 항목을 뒤에 붙인다. 사용자 항목은 그대로.
 /// 파일·hooks 가 없으면 만든다. 반환 {path, installed}
 pub(crate) fn hooks(agent: &str, action: &str) -> Result<Value, String> {
+    hooks_in(agent, action, &home_dir()?)
+}
+
+/// hooks 본체 — 홈을 인자로 받는다. 테스트가 프로세스 전역 HOME 을 바꾸면 같은 바이너리에서 병렬로 도는
+/// 다른 테스트(tmux base.conf 를 $HOME/.cache 에 기록)가 지워지는 임시 홈을 봐 간헐 실패했다
+/// (ticket daemon-tmux-test-env-race)
+fn hooks_in(agent: &str, action: &str, home: &Path) -> Result<Value, String> {
     if agent != "claude" {
         return Err(format!("지원하지 않는 에이전트: {agent}"));
     }
-    let path = claude_settings_path()?;
+    let path = home.join(".claude").join("settings.json");
     let mut root: Value = match std::fs::read_to_string(&path) {
         Ok(s) if !s.trim().is_empty() => serde_json::from_str(&s).map_err(|e| format!("{} 해석 실패: {e}", path.display()))?,
         Ok(_) => json!({}),
@@ -179,9 +186,8 @@ mod tests {
         std::fs::create_dir_all(dir.join(".claude")).unwrap();
         let path = dir.join(".claude").join("settings.json");
         std::fs::write(&path, r#"{"model":"opus","hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo mine"}]}]}}"#).unwrap();
-        std::env::set_var("HOME", &dir);
-        hooks("claude", "install").unwrap();
-        hooks("claude", "install").unwrap(); // 두 번 설치해도 항목은 하나
+        hooks_in("claude", "install", &dir).unwrap();
+        hooks_in("claude", "install", &dir).unwrap(); // 두 번 설치해도 항목은 하나
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["model"], "opus");
         let stop = v["hooks"]["Stop"].as_array().unwrap();
@@ -189,7 +195,7 @@ mod tests {
         assert_eq!(stop[0]["hooks"][0]["command"], "echo mine");
         assert!(stop[1]["hooks"][0]["command"].as_str().unwrap().contains(HOOK_MARK));
         assert!(v["hooks"]["PermissionRequest"].is_array());
-        hooks("claude", "uninstall").unwrap();
+        hooks_in("claude", "uninstall", &dir).unwrap();
         let v: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["hooks"]["Stop"].as_array().unwrap().len(), 1);
         assert!(v["hooks"].get("PermissionRequest").is_none());

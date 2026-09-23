@@ -835,12 +835,12 @@ fn set_ime(window: tauri::WebviewWindow, enabled: bool) {
 /// 키보드 포커스 HWND·기본 IME 창들의 열림 상태). front terminalHost 가 한/영 keydown 때 부른다. 원인 확정 뒤 지운다.
 /// Windows 만 — 다른 OS 는 "n/a"
 #[tauri::command]
-fn ime_probe(window: tauri::WebviewWindow) -> String {
+fn ime_probe(window: tauri::WebviewWindow, near_only: Option<bool>) -> String {
     #[cfg(windows)]
-    return win_ime::probe(&window);
+    return win_ime::probe(&window, near_only.unwrap_or(false));
     #[cfg(not(windows))]
     {
-        let _ = window;
+        let _ = (window, near_only);
         "n/a".to_string()
     }
 }
@@ -960,8 +960,12 @@ mod win_ime {
     /// 진단 (ticket term-ime-toggle-stuck, 임시): 전경 창이 이 창인지, 전경 스레드의 키보드 포커스 HWND 의 클래스명과
     /// 이 창의 자손인지(GetGUIThreadInfo(0) 은 프로세스 경계를 넘어 전경 스레드의 포커스를 준다), 이 창·자손의 기본
     /// IME 창별 열림 상태. 한/영 키가 IME 에 닿지 않는 순간 포커스가 어디 있고 열림 상태가 바뀌는지를 가른다
-    pub fn probe(window: &tauri::WebviewWindow) -> String {
+    pub fn probe(window: &tauri::WebviewWindow, near_only: bool) -> String {
         let Ok(hwnd) = window.hwnd() else { return "no hwnd".to_string() };
+        let me = std::process::id();
+        if near_only {
+            return format!("near=[{}]", near_windows(hwnd, me).join("; "));
+        }
         let mut gti: GUITHREADINFO = unsafe { std::mem::zeroed() };
         gti.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
         let (focus, fg) = unsafe {
@@ -969,11 +973,7 @@ mod win_ime {
             (gti.hwndFocus, GetForegroundWindow())
         };
         let inside = !focus.0.is_null() && (focus == hwnd || unsafe { IsChild(hwnd, focus) }.as_bool());
-        let opens: Vec<String> = ime_windows(hwnd)
-            .iter()
-            .map(|&h| ime_control(h, IMC_GETOPENSTATUS, 0).map_or("?".to_string(), |r| (r != 0).to_string()))
-            .collect();
-        let me = std::process::id();
+        let opens: Vec<String> = ime_windows(hwnd).iter().map(|&h| ime_desc(h, hwnd, me)).collect();
         let c = gti.rcCaret;
         format!(
             "fg={} focus={}{} ime=[{}] {} caret={}@{},{} near=[{}]",
@@ -987,6 +987,55 @@ mod win_ime {
             c.top,
             near_windows(hwnd, me).join("; ")
         )
+    }
+
+    /// 기본 IME 창 하나의 정체 (ticket term-ime-window-topright, 임시): 열림 상태, 클래스@HWND, 스레드·소유 프로세스,
+    /// 보이면 화면 좌표, 이 IME 창을 쓰는 원본 창들(클래스@HWND — 자기 프로세스 창은 ImmGetContext 결과를 덧붙여
+    /// detach 가 아직 유효한지(himc=0) 가른다), 그리고 IME 창의 보이는 자손(조합 UI 는 여기 자식으로 뜰 수 있다)
+    fn ime_desc(ime: HWND, root: HWND, me: u32) -> String {
+        use windows::Win32::UI::Input::Ime::{ImmGetContext, ImmReleaseContext};
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+        let open = ime_control(ime, IMC_GETOPENSTATUS, 0).map_or("?".to_string(), |r| (r != 0).to_string());
+        let mut pid = 0u32;
+        let tid = unsafe { GetWindowThreadProcessId(ime, Some(&mut pid)) };
+        let srcs: Vec<String> = all_windows(root)
+            .into_iter()
+            .filter(|&h| unsafe { ImmGetDefaultIMEWnd(h) } == ime)
+            .map(|h| {
+                if pid_of(h) == me {
+                    let himc = unsafe { ImmGetContext(h) };
+                    let s = format!("{}@{:x} himc={:x}", class(h), h.0 as usize, himc.0 as usize);
+                    if !himc.0.is_null() {
+                        let _ = unsafe { ImmReleaseContext(h, himc) };
+                    }
+                    s
+                } else {
+                    format!("{}@{:x}", class(h), h.0 as usize)
+                }
+            })
+            .collect();
+        let kids: Vec<String> = all_windows(ime).into_iter().skip(1).filter_map(|h| visible_desc(h, me)).collect();
+        format!(
+            "{open} {}@{:x} tid={tid} {}{} src=[{}] kids=[{}]",
+            class(ime),
+            ime.0 as usize,
+            proc_desc(pid, me),
+            visible_desc(ime, me).map_or(String::new(), |d| format!(" VISIBLE({d})")),
+            srcs.join(","),
+            kids.join(","),
+        )
+    }
+
+    /// 보이는 창이면 "클래스 pid x,y WxH", 아니면 None
+    fn visible_desc(h: HWND, me: u32) -> Option<String> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, IsWindowVisible};
+        if !unsafe { IsWindowVisible(h) }.as_bool() {
+            return None;
+        }
+        let mut r = RECT::default();
+        unsafe { GetWindowRect(h, &mut r) }.ok()?;
+        Some(format!("{} {} {},{} {}x{}", class(h), proc_desc(pid_of(h), me), r.left, r.top, r.right - r.left, r.bottom - r.top))
     }
 
     fn class(h: HWND) -> String {
@@ -1028,13 +1077,22 @@ mod win_ime {
         format!("pid={pid}({name})")
     }
 
-    /// 진단 (ticket term-ime-window-topright, 임시): 구식 조합 창 후보 — 화면 (0,0) 이나 이 창 왼쪽 위에서 80px 안에
-    /// 보이는 작은(1000x300 이하) 최상위 창의 클래스·소유 프로세스·화면 좌표. 조합 창이 뜬 순간 주인을 가른다
+    /// 진단 (ticket term-ime-window-topright, 임시): 구식 조합 창 후보 — 화면 (0,0) 이나 이 창 왼쪽 위(창·클라이언트 원점)
+    /// 에서 80px 안에 보이는 작은(1000x300 이하) 최상위 창의 클래스·소유 프로세스·화면 좌표. 위치와 무관하게 이 창의
+    /// 스레드 소속이거나 이 창·기본 IME 창이 소유(GW_OWNER)한 보이는 최상위 창도 넣는다 (조합 UI 는 팝업으로 뜬다).
+    /// 조합 창이 뜬 순간 주인을 가른다
     fn near_windows(hwnd: HWND, me: u32) -> Vec<String> {
-        use windows::Win32::Foundation::RECT;
-        use windows::Win32::UI::WindowsAndMessaging::{EnumWindows, GetWindowRect, IsWindowVisible};
+        use windows::Win32::Foundation::{POINT, RECT};
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsWindowVisible, GW_OWNER,
+        };
         let mut own = RECT::default();
         let _ = unsafe { GetWindowRect(hwnd, &mut own) };
+        let mut client = POINT::default();
+        let _ = unsafe { ClientToScreen(hwnd, &mut client) };
+        let my_tid = unsafe { GetWindowThreadProcessId(hwnd, None) };
+        let owners: Vec<HWND> = std::iter::once(hwnd).chain(ime_windows(hwnd)).collect();
         let mut tops: Vec<HWND> = Vec::new();
         unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
             unsafe { (*(lp.0 as *mut Vec<HWND>)).push(h) };
@@ -1050,10 +1108,15 @@ mod win_ime {
                 let mut r = RECT::default();
                 unsafe { GetWindowRect(h, &mut r) }.ok()?;
                 let (w, ht) = (r.right - r.left, r.bottom - r.top);
-                if w <= 0 || ht <= 0 || w > 1000 || ht > 300 || !(near(&r, 0, 0) || near(&r, own.left, own.top)) {
+                let small = w > 0 && ht > 0 && w <= 1000 && ht <= 300;
+                let at_origin = near(&r, 0, 0) || near(&r, own.left, own.top) || near(&r, client.x, client.y);
+                let owner = unsafe { GetWindow(h, GW_OWNER) }.unwrap_or_default();
+                let mine = unsafe { GetWindowThreadProcessId(h, None) } == my_tid || owners.contains(&owner);
+                if !(small && at_origin) && !mine {
                     return None;
                 }
-                Some(format!("{} {} {},{} {}x{}", class(h), proc_desc(pid_of(h), me), r.left, r.top, w, ht))
+                let tag = if mine { format!(" owner={}@{:x}", class(owner), owner.0 as usize) } else { String::new() };
+                Some(format!("{}@{:x} {} {},{} {}x{}{tag}", class(h), h.0 as usize, proc_desc(pid_of(h), me), r.left, r.top, w, ht))
             })
             .collect()
     }

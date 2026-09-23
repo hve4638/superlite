@@ -98,11 +98,12 @@ export function setIme(enabled: boolean): void {
 
 /**
  * IME 진단 (ticket term-ime-toggle-stuck, 임시) — native 의 전경 창·키보드 포커스 HWND·IME 열림 상태 한 줄
- * (app/src/main ime_probe). 터미널이 한/영 keydown 때 imeDiag 에 남긴다. 웹·다른 OS 는 null. 원인 확정 뒤 지운다
+ * (app/src/main ime_probe). 터미널이 한/영 keydown 때 imeDiag 에 남긴다. 웹·다른 OS 는 null. 원인 확정 뒤 지운다.
+ * nearOnly 면 조합 창 후보(near)만 — 조합 시작 뒤 지연 재조사용 (ticket term-ime-window-topright)
  */
-export async function imeProbe(): Promise<string | null> {
+export async function imeProbe(nearOnly = false): Promise<string | null> {
   if (!tauri) return null;
-  return (await tauri.core.invoke('ime_probe')) as string;
+  return (await tauri.core.invoke('ime_probe', { nearOnly })) as string;
 }
 
 /**

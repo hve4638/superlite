@@ -2,13 +2,13 @@ import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
 import { closeTab, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag } from './editors';
-import { createTerminal, imeDiag, toggleTerminal } from './terminal';
+import { createTerminal, imeDiag, pushImeDiag, toggleTerminal } from './terminal';
 import { installAgentHooks } from './agent';
 import { openSettingsJson, openSshConfig, openTmuxConf } from './configfiles';
 import { showAllDownloads } from './downloads';
 import { refreshScm } from './scm';
 import { activeSessionEmpty, cycleSession, sessionsEnabled } from './sessions';
-import { inApp, reloadWindow, zoomWindow } from './window';
+import { imeProbe, inApp, reloadWindow, zoomWindow } from './window';
 import { showAbout } from './version';
 import { toggleVimMode, vimAvailable } from './nvim';
 
@@ -250,6 +250,16 @@ export function setupCommands(): void {
       void navigator.clipboard?.writeText(
         `copied ${new Date().toISOString().slice(11, 23)}\n${imeDiag.join('\n') || '(no entries)'}`,
       ),
+  });
+  // 임시 (ticket term-ime-window-topright) — 증상을 본 직후 사용자가 imeDiag 에 표식을 남긴다. 버퍼가 최근 200줄뿐이라
+  //      복사본의 어느 조합이 증상 순간인지 가리려면 표식이 필요하다. 표식과 함께 native 상태도 한 번 더 찍는다
+  register({
+    id: 'developer.markImeDiagnostics',
+    title: 'Developer: Mark IME Diagnostics',
+    run: () => {
+      pushImeDiag(`==== MARK ${new Date().toISOString().slice(11, 23)} ====`);
+      void imeProbe().then((p) => p !== null && pushImeDiag(`  native@mark ${p}`));
+    },
   });
   // 임시 (ticket url-tab-slow-first-load) — editors.urlDiag 를 클립보드로
   register({

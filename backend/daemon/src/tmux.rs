@@ -90,9 +90,21 @@ fn candidates() -> Vec<PathBuf> {
     v.into_iter().filter(|p| !p.is_absolute() || p.is_file()).collect()
 }
 
+/// 데몬 전역 소켓 경로 — SUPERLITE_TMUX_SOCK 이면 그 경로(-S), 없으면 None(-L <SLUG>). 데몬당 한 번 읽는다.
+/// 테스트는 env 를 바꾸지 않고 `_on` 변형에 소켓을 직접 넘긴다 (ticket daemon-tmux-test-env-race —
+/// 테스트가 set_var/remove_var 로 켰다 끄면 같은 바이너리의 병렬 테스트가 그 사이 값을 본다)
+fn socket() -> Option<&'static Path> {
+    static SOCK: OnceLock<Option<PathBuf>> = OnceLock::new();
+    SOCK.get_or_init(|| std::env::var_os("SUPERLITE_TMUX_SOCK").map(PathBuf::from)).as_deref()
+}
+
 fn socket_args() -> Vec<OsString> {
-    match std::env::var_os("SUPERLITE_TMUX_SOCK") {
-        Some(p) => vec!["-S".into(), p],
+    socket_args_on(socket())
+}
+
+fn socket_args_on(sock: Option<&Path>) -> Vec<OsString> {
+    match sock {
+        Some(p) => vec!["-S".into(), p.into()],
         None => vec!["-L".into(), superlite_common::TMUX_SERVER.into()],
     }
 }
@@ -144,7 +156,11 @@ fn base_conf_path() -> Result<PathBuf, String> {
 /// 공통 앞부분 `tmux -L <TMUX_SERVER> -f base.conf` — TMUX·TMUX_PANE 은 지운다 (데몬이 tmux 안에서
 /// 떴더라도 클라이언트가 중첩 경고를 내지 않게)
 pub(crate) fn base_args() -> Result<Vec<OsString>, String> {
-    let mut a = socket_args();
+    base_args_on(socket())
+}
+
+fn base_args_on(sock: Option<&Path>) -> Result<Vec<OsString>, String> {
+    let mut a = socket_args_on(sock);
     a.push("-f".into());
     a.push(base_conf_path()?.into());
     Ok(a)
@@ -179,8 +195,12 @@ fn locale_fallback_for(has_lc_all: bool, lang: Option<&str>) -> Option<&'static 
 //      바꿔 찍는다. LANG 없는 원격 데몬에서 list 가 필드 분리에 실패해 사이드바 목록이 늘 비었다
 //      (ticket term-persist-status, 2026-09-09 실측: tmux 3.7b)
 fn command(bin: &Path) -> Result<std::process::Command, String> {
+    command_on(bin, socket())
+}
+
+fn command_on(bin: &Path, sock: Option<&Path>) -> Result<std::process::Command, String> {
     let mut c = std::process::Command::new(bin);
-    c.env_remove("TMUX").env_remove("TMUX_PANE").args(base_args()?);
+    c.env_remove("TMUX").env_remove("TMUX_PANE").args(base_args_on(sock)?);
     if let Some(lang) = locale_fallback() {
         c.env("LANG", lang);
     }
@@ -188,8 +208,12 @@ fn command(bin: &Path) -> Result<std::process::Command, String> {
 }
 
 fn async_command(bin: &Path) -> Result<tokio::process::Command, String> {
+    async_command_on(bin, socket())
+}
+
+fn async_command_on(bin: &Path, sock: Option<&Path>) -> Result<tokio::process::Command, String> {
     let mut c = tokio::process::Command::new(bin);
-    c.env_remove("TMUX").env_remove("TMUX_PANE").args(base_args()?);
+    c.env_remove("TMUX").env_remove("TMUX_PANE").args(base_args_on(sock)?);
     if let Some(lang) = locale_fallback() {
         c.env("LANG", lang);
     }
@@ -283,7 +307,7 @@ fn no_server(e: &str) -> bool {
 /// 같으면 찍지 않는다 (상태가 바뀔 때만). ticket term-list-diag-logging
 pub(crate) async fn list(bin: &Path, root: Option<&Path>) -> Result<Vec<Value>, String> {
     static LAST: Mutex<String> = Mutex::new(String::new());
-    let (items, diag) = list_diag(bin, root).await?;
+    let (items, diag) = list_diag_on(bin, socket(), root).await?;
     let block = diag_block(&diag, items.is_empty(), diag_verbose());
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if *last != block {
@@ -325,10 +349,10 @@ fn diag_block(diag: &[String], empty: bool, verbose: bool) -> String {
 }
 
 /// list 본체 — 진단 줄을 stderr 대신 돌려준다 (테스트가 사유를 검사한다). 마지막 줄이 요약
-async fn list_diag(bin: &Path, root: Option<&Path>) -> Result<(Vec<Value>, Vec<String>), String> {
+async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> Result<(Vec<Value>, Vec<String>), String> {
     // cwd(활성 pane 의 현재 폴더, 와이어 v25)는 카드 정리(`superlite card close --cwd` — 사라진 워크트리에 앉은 카드)가 대조한다
     const FMT: &str = "#{session_id}\t#{session_name}\t#{session_attached}\t#{session_activity}\t#{session_created}\t#{pane_current_command}\t#{pane_current_path}";
-    let o = async_command(bin)?.args(["ls", "-F", FMT]).output().await.map_err(err)?;
+    let o = async_command_on(bin, sock)?.args(["ls", "-F", FMT]).output().await.map_err(err)?;
     let text = match out_text(o) {
         Ok(t) => t,
         Err(e) if no_server(&e) => return Ok((Vec::new(), vec!["superlite-daemon: tmux ls: 서버 없음 → 0개".into()])),
@@ -357,7 +381,7 @@ async fn list_diag(bin: &Path, root: Option<&Path>) -> Result<(Vec<Value>, Vec<S
     }
     // 변수 하나가 아니라 전체를 읽는다 — ENV_ROOT·덱 id·ENV_GROUP·ENV_DECK 을 한 번에. 캐시에 없는 세션만, 묶어서 (envs_cached)
     let keys: Vec<(&str, &str)> = rows.iter().map(|f| (f[0], f[4])).collect();
-    let envs = envs_cached(bin, &keys).await?;
+    let envs = envs_cached_on(bin, sock, &keys).await?;
     for (f, env) in rows.into_iter().zip(envs) {
         let (r, deck, group, deck_name) = match env {
             Ok(s) => (env_value(&s, ENV_ROOT), deck_of(&s, f[0]), env_value(&s, ENV_GROUP), env_value(&s, ENV_DECK)),
@@ -644,7 +668,11 @@ const ENV_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// 캐시를 거친 envs_of — keys 는 (세션 id, 생성 시각). 반환 순서·의미는 envs_of 와 같다 (없거나 사라진 세션은 Err)
 async fn envs_cached(bin: &Path, keys: &[(&str, &str)]) -> Result<Vec<Result<String, String>>, String> {
-    let server = (bin.to_path_buf(), socket_args());
+    envs_cached_on(bin, socket(), keys).await
+}
+
+async fn envs_cached_on(bin: &Path, sock: Option<&Path>, keys: &[(&str, &str)]) -> Result<Vec<Result<String, String>>, String> {
+    let server = (bin.to_path_buf(), socket_args_on(sock));
     let key_of = |(id, created): &(&str, &str)| format!("{id}\t{created}");
     let need: Vec<&str> = {
         let mut g = ENV_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -656,7 +684,7 @@ async fn envs_cached(bin: &Path, keys: &[(&str, &str)]) -> Result<Vec<Result<Str
         keys.iter().filter(|k| stale || !c.envs.contains_key(&key_of(k))).map(|(id, _)| *id).collect()
     };
     let full = need.len() == keys.len();
-    let read = if need.is_empty() { Vec::new() } else { envs_of(bin, &need).await? };
+    let read = if need.is_empty() { Vec::new() } else { envs_of_on(bin, sock, &need).await? };
     let mut fresh: std::collections::HashMap<&str, Result<String, String>> = need.into_iter().zip(read).collect();
     let mut g = ENV_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let c = g.get_or_insert_with(|| EnvCache { server: server.clone(), envs: Default::default(), full_at: None });
@@ -688,14 +716,14 @@ fn env_cache_forget(id: &str) {
 /// 서버에 세션이 145개면 목록 한 번에 300ms 가 들어 카드 그룹 드래그가 그만큼 늦게 반영됐다 (사용자 지적 2026-09-22).
 /// tmux 는 이어 붙인 명령 중 하나가 실패하면 그 뒤를 실행하지 않으므로 (ls 뒤 사라진 세션), 표식이 안 나온 세션은
 /// 종전처럼 하나씩 읽어 채운다 — 그쪽 결과가 곧 그 세션의 에러(no such session 등)다. 반환 순서는 ids 와 같다
-async fn envs_of(bin: &Path, ids: &[&str]) -> Result<Vec<Result<String, String>>, String> {
+async fn envs_of_on(bin: &Path, sock: Option<&Path>, ids: &[&str]) -> Result<Vec<Result<String, String>>, String> {
     let mut got = std::collections::HashMap::new();
     // tmux 는 명령줄 전체를 메시지 하나로 보내 길면 "command too long" 이다 (tmux 3.7 실측: 세션 120개·6.5 KB 는 되고
     // 145개·7.9 KB 는 안 된다) — 인자 바이트 합이 CHAIN_MAX 를 넘지 않게 끊어 프로세스 몇 개로 나눈다
     const CHAIN_MAX: usize = 4 * 1024;
     let mut i = 0;
     while i < ids.len() {
-        let mut c = async_command(bin)?;
+        let mut c = async_command_on(bin, sock)?;
         let (mut bytes, start) = (0usize, i);
         while i < ids.len() && (i == start || bytes + ids[i].len() * 2 + 48 <= CHAIN_MAX) {
             if i > start {
@@ -713,7 +741,7 @@ async fn envs_of(bin: &Path, ids: &[&str]) -> Result<Vec<Result<String, String>>
     for id in ids {
         out.push(match got.remove(*id) {
             Some(env) => Ok(env),
-            None => out_text(async_command(bin)?.args(["show-environment", "-t", id]).output().await.map_err(err)?),
+            None => out_text(async_command_on(bin, sock)?.args(["show-environment", "-t", id]).output().await.map_err(err)?),
         });
     }
     Ok(out)
@@ -842,13 +870,13 @@ show-environment) shift; while [ \"$1\" != -t ]; do shift; done; case \"$2\" in 
         )
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let (items, diag) = list_diag(&bin, Some(Path::new("/ws/mine"))).await.unwrap();
+        let (items, diag) = list_diag_on(&bin, None, Some(Path::new("/ws/mine"))).await.unwrap();
         // 두 번째 조회는 캐시 — 읽힌 세션($0·$2)의 show-environment 를 다시 띄우지 않는다 (실패한 $1 은 다시 읽는다)
         let calls_path = dir.join("calls");
         let first = std::fs::read_to_string(&calls_path).unwrap();
         assert!(first.contains("show-environment -t $0"), "첫 조회는 읽는다: {first}");
         std::fs::write(&calls_path, "").unwrap();
-        let (again, _) = list_diag(&bin, Some(Path::new("/ws/mine"))).await.unwrap();
+        let (again, _) = list_diag_on(&bin, None, Some(Path::new("/ws/mine"))).await.unwrap();
         let second = std::fs::read_to_string(&calls_path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         assert_eq!(again.len(), 1, "캐시 조회도 같은 결과");
@@ -889,26 +917,25 @@ show-environment) shift; while [ \"$1\" != -t ]; do shift; done; case \"$2\" in 
         }
         let bin = Path::new("tmux");
         let sock = std::env::temp_dir().join(format!("superlite-list-diag-{}.sock", std::process::id()));
-        std::env::set_var("SUPERLITE_TMUX_SOCK", &sock);
         let run = |args: &[&str]| {
-            let o = command(bin).unwrap().args(args).output().unwrap();
+            let o = command_on(bin, Some(&sock)).unwrap().args(args).output().unwrap();
             assert!(o.status.success(), "tmux {args:?}: {}", String::from_utf8_lossy(&o.stderr));
         };
         run(&["new-session", "-d", "-s", "noroot"]);
         run(&["new-session", "-d", "-s", "other", "-e", &format!("{ENV_ROOT}=/ws/other")]);
         run(&["new-session", "-d", "-s", "mine", "-e", &format!("{ENV_ROOT}=/ws/mine")]);
-        let res = list_diag(bin, Some(Path::new("/ws/mine"))).await;
-        let all = list_diag(bin, None).await;
+        let res = list_diag_on(bin, Some(&sock), Some(Path::new("/ws/mine"))).await;
+        let all = list_diag_on(bin, Some(&sock), None).await;
         // 서버 재시작 — 마지막 세션이 죽고 새 세션이 서버를 다시 띄우면 id 가 $0 부터 다시 매겨진다. 캐시가 옛 $0 의 환경(그룹)을
         // 새 $0 에 물려주면 안 된다 (2026-09-23 사용자 발견: 새 터미널에 지난 그룹 A 가 남았다)
         run(&["set-environment", "-t", "mine", ENV_GROUP, "a"]);
-        let _ = list_diag(bin, Some(Path::new("/ws/mine"))).await; // 그룹 a 를 캐시에 넣는다
-        let _ = command(bin).unwrap().arg("kill-server").output();
+        let _ = list_diag_on(bin, Some(&sock), Some(Path::new("/ws/mine"))).await; // 그룹 a 를 캐시에 넣는다
+        let _ = command_on(bin, Some(&sock)).unwrap().arg("kill-server").output();
         std::thread::sleep(std::time::Duration::from_millis(1100)); // session_created 는 초 단위 — 다른 초에 다시 띄운다
         run(&["new-session", "-d", "-s", "fresh", "-e", &format!("{ENV_ROOT}=/ws/mine")]);
-        let after = list_diag(bin, Some(Path::new("/ws/mine"))).await;
-        let _ = command(bin).unwrap().arg("kill-server").output();
-        std::env::remove_var("SUPERLITE_TMUX_SOCK");
+        let after = list_diag_on(bin, Some(&sock), Some(Path::new("/ws/mine"))).await;
+        let _ = command_on(bin, Some(&sock)).unwrap().arg("kill-server").output();
+        std::fs::remove_file(&sock).ok();
         let (fresh, _) = after.unwrap();
         assert_eq!(fresh.len(), 1);
         assert_eq!(fresh[0]["name"], "fresh");

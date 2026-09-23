@@ -16,6 +16,11 @@ import ExtraRootTree from './ExtraRootTree.vue';
 // 파일 조작·드롭)는 FileTree 가 맡고 여기서는 배치와 섹션 목록만 다룬다. 메인은 위, Download 는 아래 고정이고
 // 그 사이 섹션들만 헤더 드래그로 순서를 바꾼다 (ticket explorer-extra-roots, 사용자 결정 2026-09-14)
 
+// 플로팅 카드 분리 (ticket sidebar-ui-cleanup) — 메인 트리(+ 사이드바 제목 줄 title 슬롯)·추가 탐색기 섹션 각각·
+// Download 가 서로 떨어진 아크릴 카드(.acrylic, 재질은 Workbench)가 된다. 메인 카드가 남은 높이를 다 채운다 (내용
+// 맞춤 높이는 써 보고 기각 — 2026-09-18). 고정 모드·다른 뷰는 종전 한 장 그대로
+const props = defineProps<{ split?: boolean }>();
+
 /** 빈 세션의 'Open Folder' — 경로 입력 퀵인풋 (시작 페이지와 동일) */
 function openDefault(): void {
   openQuickInput('folder');
@@ -57,6 +62,56 @@ function onExtraDrop(e: DragEvent): void {
   void addExtraRoot(toAbsPath(editorDrag.path, workbench.rootPath), workbench.rootPath);
 }
 
+// ---- 카드 분리 모드의 놓기 (ticket sidebar-ui-cleanup, 사용자 요청 2026-09-18) — 폴더 끌기·섹션 헤더 끌기 둘 다
+// 카드 사이 틈이 자리다. 포인터가 가리키는 틈(insertAt — 섹션 카드들의 세로 중앙보다 위에 있는 포인터면 그 앞)에
+// 점선 유령 카드가 열려 놓일 자리를 보인다.
+// 폴더 끌기가 카드 본문(트리) 위에 있으면 그 트리의 파일 이동 몫이라 유령을 감춘다 — 트리가 stopPropagation 하므로
+// capture 단계에서 본다. 섹션 헤더 끌기는 카드 위에서도 절반 규칙으로 자리를 정한다
+const dragging = computed(() => props.split && (folderDrag.value || reorderAbs.value !== null));
+watch(folderDrag, (v) => {
+  if (!v) insertAt.value = null;
+});
+function onViewDragOverCapture(e: DragEvent): void {
+  if (!dragging.value) return;
+  const t = e.target as HTMLElement;
+  const view = e.currentTarget as HTMLElement;
+  if (t.closest('.xr-ghost')) {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = reorderAbs.value !== null ? 'move' : 'copy';
+    return;
+  }
+  if (reorderAbs.value === null && t.closest('.main-card, .xr-pane, .dl-pane')) {
+    insertAt.value = null; // 폴더 끌기 — 카드 본문은 트리 몫
+    return;
+  }
+  e.preventDefault();
+  if (e.dataTransfer) e.dataTransfer.dropEffect = reorderAbs.value !== null ? 'move' : 'copy';
+  let at = 0;
+  for (const pane of view.querySelectorAll('.xr-pane')) {
+    const r = pane.getBoundingClientRect();
+    if (e.clientY > r.top + r.height / 2) at++;
+  }
+  insertAt.value = at;
+}
+function onViewDragLeave(e: DragEvent): void {
+  if (!dragging.value) return;
+  const view = e.currentTarget as HTMLElement;
+  if (!(e.relatedTarget instanceof Node) || !view.contains(e.relatedTarget)) insertAt.value = null;
+}
+function onViewDrop(e: DragEvent): void {
+  if (!dragging.value || insertAt.value === null) return;
+  const t = e.target as HTMLElement;
+  if (reorderAbs.value === null && !t.closest('.xr-ghost') && t.closest('.main-card, .xr-pane, .dl-pane')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (reorderAbs.value !== null) {
+    moveExtraRoot(reorderAbs.value, insertAt.value);
+  } else {
+    void addExtraRoot(toAbsPath(editorDrag.path, workbench.rootPath), workbench.rootPath, insertAt.value);
+  }
+  endReorder();
+}
+
 // ---- 섹션 순서 바꾸기 — 헤더를 끌면 놓일 자리를 섹션 사이 삽입선으로 보인다 (사용자 요청 2026-09-14).
 // 자리는 포인터가 어느 섹션의 위/아래 절반에 있는지로 정한다 (VS Code 트리 삽입선과 같은 규칙).
 // insertAt === 섹션 수 면 맨 아래 = 마지막 섹션 아래 선 = Download 바로 위
@@ -64,6 +119,7 @@ const reorderAbs = ref<string | null>(null);
 const insertAt = ref<number | null>(null);
 
 function onSectionsDragOver(e: DragEvent): void {
+  if (props.split) return; // 카드 분리 모드는 onViewDragOverCapture 가 틈 단위로 정한다
   if (reorderAbs.value === null) return; // 파일 드래그는 트리·드롭 존 몫
   e.preventDefault();
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
@@ -80,7 +136,7 @@ function onSectionsDragOver(e: DragEvent): void {
 }
 
 function onSectionsDrop(e: DragEvent): void {
-  if (reorderAbs.value === null || insertAt.value === null) return;
+  if (props.split || reorderAbs.value === null || insertAt.value === null) return;
   e.preventDefault();
   e.stopPropagation();
   moveExtraRoot(reorderAbs.value, insertAt.value);
@@ -108,7 +164,16 @@ defineExpose({
 </script>
 
 <template>
-  <div class="explorer-view">
+  <div
+    class="explorer-view"
+    :class="{ split, dragging }"
+    @dragover.capture="onViewDragOverCapture"
+    @dragleave="onViewDragLeave"
+    @drop="onViewDrop"
+  >
+    <!-- 메인 카드 — 카드 분리 모드에서 사이드바 제목 줄(title 슬롯)이 여기 들어온다 -->
+    <div class="main-card" :class="{ acrylic: split }">
+    <slot name="title" />
     <!-- 빈 세션(루트 없음) — 트리 대신 폴더 열기 안내 (VS Code 'No Folder Opened' 뷰) -->
     <div v-if="activeSessionEmpty()" class="no-folder">
       <p>You have not yet opened a folder.</p>
@@ -132,7 +197,7 @@ defineExpose({
       <!-- 추가 탐색기 드롭 존 — 폴더 드래그 중에만 pane 하단에 겹치는 투명 띠(레이아웃 불변). 포인터가
            실제로 들어왔을 때만 문구 없이 영역 표시만 -->
       <div
-        v-if="folderDrag"
+        v-if="folderDrag && !split"
         class="xr-dropzone"
         :class="{ active: extraDropActive }"
         @dragover.prevent="extraDropActive = true; $event.dataTransfer && ($event.dataTransfer.dropEffect = 'copy')"
@@ -140,24 +205,29 @@ defineExpose({
         @drop="onExtraDrop"
       />
     </div>
+    </div>
     <!-- 추가 탐색기 섹션 — 드롭 순서대로 쌓이고 헤더 드래그로 자기들끼리 순서를 바꾼다.
          dragover/drop 은 묶음이 받는다 (포인터 위치로 삽입 자리를 정해야 한다) -->
     <div class="xr-sections" @dragover="onSectionsDragOver" @drop="onSectionsDrop">
-      <ExtraRootTree
-        v-for="(x, i) in files.extraRoots"
-        :key="x.abs"
-        :root="x"
-        :line="lineFor(i, files.extraRoots.length)"
-        @remove="removeExtraRoot(x.abs)"
-        @reorder-start="reorderAbs = x.abs"
-        @reorder-end="endReorder()"
-      />
+      <template v-for="(x, i) in files.extraRoots" :key="x.abs">
+        <div v-if="split && insertAt === i" class="xr-ghost acrylic" />
+        <ExtraRootTree
+          :root="x"
+          :line="split ? null : lineFor(i, files.extraRoots.length)"
+          :card="split"
+          @remove="removeExtraRoot(x.abs)"
+          @reorder-start="reorderAbs = x.abs"
+          @reorder-end="endReorder()"
+        />
+      </template>
+      <!-- 맨 아래 자리 (Download 바로 위) -->
+      <div v-if="split && insertAt === files.extraRoots.length" class="xr-ghost acrylic" />
     </div>
     <!-- Download 뷰 (ticket cli-control-discussion) — 셸 심 `superlite download` 요청의 확인·상태.
          Outline·Timeline 스텁이 있던 자리. 페이지 전역 목록이라 빈 세션에서도 보인다. 위 경계 sash 로 높이
          조절(최소 = 헤더 + 행 2개 — 최근 1개 + "전체 다운로드 기록" 버튼), 넘치는 항목은 자르고 버튼이
          에디터 탭(DownloadsView)을 연다. 헤더의 체크는 일괄 다운로드 허용 -->
-    <div class="dl-pane" :style="downloadsOpen ? { height: `${dlHeight}px` } : undefined">
+    <div class="dl-pane" :class="{ acrylic: split }" :style="downloadsOpen ? { height: `${dlHeight}px` } : undefined">
       <Sash v-if="downloadsOpen" direction="horizontal" class="dl-sash" @dragstart="dlStart = dlHeight" @resize="resizeDl" />
       <div class="pane-header collapsed" @click="downloadsOpen = !downloadsOpen">
         <span class="codicon twisty" :class="downloadsOpen ? 'codicon-chevron-down' : 'codicon-chevron-right'" />
@@ -222,6 +292,25 @@ defineExpose({
   display: flex;
   flex-direction: column;
 }
+.main-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+/* 카드 분리 — 카드 사이 8px 간격(슬롯 바깥 여백과 같은 값). 메인 카드가 남은 높이를 채우고 섹션·Download 카드는
+   자기 높이(sash)를 지킨다. 섹션 묶음은 box 를 만들지 않아 카드들이 같은 간격으로 놓인다 (dragover/drop 은 DOM 으로
+   버블링하므로 묶음이 그대로 받는다) */
+.explorer-view.split {
+  gap: 8px;
+}
+.explorer-view.split .xr-sections {
+  display: contents;
+}
+/* 끌기 중에는 틈(사이드바 배경)도 포인터를 받아야 자리를 고를 수 있다 */
+.explorer-view.split.dragging {
+  pointer-events: auto;
+}
 .explorer-pane {
   position: relative; /* 진행선·드롭 띠 기준 */
   flex: 1;
@@ -276,6 +365,14 @@ defineExpose({
   background: var(--vscode-list-dropBackground);
   outline: 1px dashed var(--vscode-focusBorder);
   outline-offset: -2px;
+}
+.xr-ghost {
+  flex: none;
+  min-height: 36px;
+  outline: 1px dashed var(--vscode-focusBorder);
+  outline-offset: -6px;
+  opacity: 0.7;
+  pointer-events: auto;
 }
 /* ===== Download 뷰 행 ===== */
 .pane-header .count {
