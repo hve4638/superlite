@@ -53,6 +53,10 @@ pub const CHANNEL: &str = env!("SUPERLITE_CHANNEL");
 /// 이름이 고정된 자원의 이름 줄기 — stable `superlite`, 그 외 `superlite-<channel>`. IPC 폴더·
 /// 파이프·캐시·설정 폴더(relay remote.json)·원격 헬퍼 폴더가 전부 이걸 쓴다
 pub const SLUG: &str = env!("SUPERLITE_SLUG");
+/// 데몬 내장 tmux 서버 이름(`tmux -L`) — stable `superlite`, 채널 `superlite-<channel>`, 채널 미지정(맨
+/// cargo build — 워커 데모·테스트) `superlite-dev-<저장소 폴더명>`. SLUG 와 달리 미지정을 stable 과 가른다:
+/// 데모·테스트 세션이 사용자 서버에 쌓이지 않게 (2026-09-22 사용자 서버에 145개, ticket card-hierarchy)
+pub const TMUX_SERVER: &str = env!("SUPERLITE_TMUX_SERVER");
 
 /// 내장 tmux 기본 설정 (tmux-base.conf) — 데몬이 프로필 없이 뜰 때의 설정이자, relay 가 편집기 탭에
 /// 읽기 전용 `default` 프로필로 보이고 새 프로필의 템플릿으로 복사하는 원문 (ticket config-editors)

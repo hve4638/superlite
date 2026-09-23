@@ -3,7 +3,8 @@
 //! 안에서 tmux 클라이언트(attach-session)를 띄울 뿐이고, 셸 생존·스크롤백·다중 attach·detach 는
 //! 전부 tmux 서버 몫이다. 세션 원장도 tmux 다 — 별도 DB 없이 세션 환경변수
 //! SUPERLITE_TMUX_WORKSPACE_PATH 가 워크스페이스를 가리키고 기본 키는 #{session_id}.
-//! 서버는 -L <SLUG> 전용 소켓 (SUPERLITE_TMUX_SOCK 이면 -S 그 경로 — check 하니스 격리).
+//! 서버는 -L <TMUX_SERVER> 전용 소켓 (stable superlite, 채널 superlite-<channel>, 맨 cargo build 는
+//! superlite-dev-<저장소 폴더명> — 데모·테스트 세션을 사용자 서버와 가른다. SUPERLITE_TMUX_SOCK 이면 -S 그 경로 — check 하니스 격리).
 //! unix 전용 — Windows 는 plain(PTY 직접, 앱 종료와 함께 죽는다. 사용자 결정 2026-09-07).
 
 use std::ffi::OsString;
@@ -16,9 +17,20 @@ use crate::err;
 
 /// 세션 환경변수 — 이 세션이 어느 워크스페이스 것인가 (역방향 조회 키)
 pub(crate) const ENV_ROOT: &str = "SUPERLITE_TMUX_WORKSPACE_PATH";
-/// 카드가 붙은 탭의 터미널 세션 id (와이어 v25, ticket superlite-card-control) — 사이드바 목록이 같은 탭의 카드를 한 묶음으로
-/// 보이는 배치 정보. 수명 관계는 없다 (그 세션이 죽어도 카드 세션은 산다)
+/// 덱 id (와이어 v29, ticket card-hierarchy — 사용자 결정 2026-09-22: 덱은 일급 객체, 모든 세션은 카드). 카드가 속한 덱의
+/// 불투명한 열쇠 — 값은 그 덱을 처음 연 세션의 id 지만 그 세션이 죽어도 남은 카드는 같은 덱이다. 새 터미널은 이 변수가
+/// 없고(덱 id = 자기 id), `superlite card new` 가 만든 카드는 요청자의 덱 id 를 물려받는다. 마지막 카드가 죽으면 덱도 없다
+pub(crate) const ENV_DECK_ID: &str = "SUPERLITE_TMUX_DECK_ID";
+/// 옛 카드 세션(와이어 v25~v28)의 호스트 세션 id — 읽기 호환용. ENV_DECK_ID 가 없으면 이 값을 덱 id 로 본다 (쓰지 않는다)
 pub(crate) const ENV_HOST: &str = "SUPERLITE_TMUX_HOST";
+/// 카드 그룹 이름 (와이어 v28, ticket card-hierarchy) — `superlite group` 이 붙이는 세션 환경변수. 뜻이 있는 범위는
+/// 한 덱(덱 id 가 같은 카드 묶음)뿐이라 같은 이름이 다른 덱에 있으면 다른 그룹이다 (사용자 결정 2026-09-22). 세션과 함께
+/// 살고 죽는 표시 정보 — 카드 목록·사이드바가 같은 이름끼리 모아 보인다. 없으면 그룹 없음
+pub(crate) const ENV_GROUP: &str = "SUPERLITE_TMUX_GROUP";
+/// 덱 이름 (와이어 v28·v29, ticket card-hierarchy) — 덱 구성원 전부에 같은 값으로 붙는 환경변수 (덱은 tmux 에 객체가 없어
+/// 이름을 둘 곳이 세션뿐이고, 어느 카드가 먼저 죽어도 남은 카드가 이름을 들고 있어야 한다). 둘째 카드가 생길 때 프론트가
+/// `deck N` 을 붙이고 사용자가 고친다. 카드 하나짜리 덱은 이름이 없어 세션 이름이 그대로 보인다
+pub(crate) const ENV_DECK: &str = "SUPERLITE_TMUX_DECK";
 const BASE_CONF: &str = superlite_common::TMUX_BASE_CONF;
 
 /// 이 데몬의 터미널 방식 — 데몬당 한 번 판정 (tmux -V)
@@ -81,7 +93,7 @@ fn candidates() -> Vec<PathBuf> {
 fn socket_args() -> Vec<OsString> {
     match std::env::var_os("SUPERLITE_TMUX_SOCK") {
         Some(p) => vec!["-S".into(), p],
-        None => vec!["-L".into(), superlite_common::SLUG.into()],
+        None => vec!["-L".into(), superlite_common::TMUX_SERVER.into()],
     }
 }
 
@@ -129,7 +141,7 @@ fn base_conf_path() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// 공통 앞부분 `tmux -L <SLUG> -f base.conf` — TMUX·TMUX_PANE 은 지운다 (데몬이 tmux 안에서
+/// 공통 앞부분 `tmux -L <TMUX_SERVER> -f base.conf` — TMUX·TMUX_PANE 은 지운다 (데몬이 tmux 안에서
 /// 떴더라도 클라이언트가 중첩 경고를 내지 않게)
 pub(crate) fn base_args() -> Result<Vec<OsString>, String> {
     let mut a = socket_args();
@@ -330,6 +342,7 @@ async fn list_diag(bin: &Path, root: Option<&Path>) -> Result<(Vec<Value>, Vec<S
     let mut out = Vec::new();
     let mut diag = Vec::new();
     let (mut lines, mut broken, mut no_root, mut other_root) = (0usize, 0usize, 0usize, 0usize);
+    let mut rows: Vec<Vec<&str>> = Vec::new();
     for line in text.lines() {
         lines += 1;
         let f: Vec<&str> = line.split('\t').collect();
@@ -340,16 +353,20 @@ async fn list_diag(bin: &Path, root: Option<&Path>) -> Result<(Vec<Value>, Vec<S
             diag.push(format!("superlite-daemon: tmux ls 줄 건너뜀 (필드 {}개 < 6): {head:?}", f.len()));
             continue;
         }
-        // 변수 하나가 아니라 전체를 읽는다 — ENV_ROOT 와 ENV_HOST 를 한 번에 (세션마다 프로세스 하나)
-        let env = async_command(bin)?.args(["show-environment", "-t", f[0]]).output().await.map_err(err)?;
-        let (r, host) = match out_text(env) {
-            Ok(s) => (env_value(&s, ENV_ROOT), env_value(&s, ENV_HOST)),
+        rows.push(f);
+    }
+    // 변수 하나가 아니라 전체를 읽는다 — ENV_ROOT·덱 id·ENV_GROUP·ENV_DECK 을 한 번에. 캐시에 없는 세션만, 묶어서 (envs_cached)
+    let keys: Vec<(&str, &str)> = rows.iter().map(|f| (f[0], f[4])).collect();
+    let envs = envs_cached(bin, &keys).await?;
+    for (f, env) in rows.into_iter().zip(envs) {
+        let (r, deck, group, deck_name) = match env {
+            Ok(s) => (env_value(&s, ENV_ROOT), deck_of(&s, f[0]), env_value(&s, ENV_GROUP), env_value(&s, ENV_DECK)),
             Err(e) => {
                 // "unknown variable" = 우리 것이 아닌 세션(정상 제외). 그 외(ls 뒤 사라짐 등)는 목록 누락의 단서라 기록
                 if !e.contains("unknown variable") {
                     eprintln!("superlite-daemon: tmux show-environment {} 실패: {e}", f[0]);
                 }
-                (None, None)
+                (None, f[0].to_string(), None, None)
             }
         };
         let Some(r) = r else {
@@ -369,7 +386,9 @@ async fn list_diag(bin: &Path, root: Option<&Path>) -> Result<(Vec<Value>, Vec<S
             "created": f[4].parse::<u64>().unwrap_or(0) * 1000,
             "command": f[5],
             "cwd": f.get(6).copied().unwrap_or(""),
-            "host": host,
+            "deck": deck,
+            "deckName": deck_name,
+            "group": group,
         }));
     }
     diag.push(format!(
@@ -382,6 +401,11 @@ async fn list_diag(bin: &Path, root: Option<&Path>) -> Result<(Vec<Value>, Vec<S
 /// show-environment 전체 출력에서 변수 하나의 값 — 없거나 해제 표기(`-NAME`)면 None
 fn env_value(env: &str, key: &str) -> Option<String> {
     env.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(str::to_string))
+}
+
+/// 세션의 덱 id (와이어 v29) — ENV_DECK_ID, 없으면 옛 카드의 ENV_HOST(호환), 그것도 없으면 자기 id (혼자인 덱)
+fn deck_of(env: &str, id: &str) -> String {
+    env_value(env, ENV_DECK_ID).or_else(|| env_value(env, ENV_HOST)).unwrap_or_else(|| id.to_string())
 }
 
 /// 특정 클라이언트(그 pty tty)를 clean detach 하는 인자 — tmux 세션·pane 은 산다. 탭 닫기
@@ -430,6 +454,35 @@ pub(crate) async fn kill(bin: &Path, id: &str) -> Result<(), String> {
     out_text(o).map(|_| ())
 }
 
+/// 덱의 구성원 세션 id — 서버 전체 목록에서 덱 id 가 같은 것. 목록 조회는 세션 수만큼 프로세스를 띄우지만 덱 단위 조작은
+/// 드문 일이라 감수한다
+async fn deck_members(bin: &Path, deck: &str) -> Vec<String> {
+    list(bin, None)
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|c| c["deck"].as_str() == Some(deck))
+        .filter_map(|c| c["id"].as_str().map(str::to_string))
+        .collect()
+}
+
+/// 덱 통째 종료 (와이어 v29, ticket card-hierarchy, 사용자 결정 2026-09-22) — 덱 id 가 같은 카드 세션을 전부 죽인다 (tmux 에서
+/// 세션을 죽이면 window 가 따로 남지 않는 것과 같다). 구성원이 없으면 없는 덱이라 에러
+pub(crate) async fn kill_deck(bin: &Path, deck: &str) -> Result<(), String> {
+    let members = deck_members(bin, deck).await;
+    if members.is_empty() {
+        return Err(format!("없는 덱: {deck}"));
+    }
+    let mut failed = Vec::new();
+    for id in members {
+        if let Err(e) = kill(bin, &id).await {
+            eprintln!("superlite-daemon: 덱 {deck} 의 카드 {id} 종료 실패: {e}");
+            failed.push(id);
+        }
+    }
+    if failed.is_empty() { Ok(()) } else { Err(format!("종료 실패: {}", failed.join(", "))) }
+}
+
 pub(crate) async fn rename(bin: &Path, id: &str, name: &str) -> Result<(), String> {
     let o = async_command(bin)?.args(["rename-session", "-t", id, name]).output().await.map_err(err)?;
     out_text(o).map(|_| ())
@@ -470,6 +523,66 @@ pub(crate) async fn send_keys(bin: &Path, id: &str, text: &str, enter: bool) -> 
     Ok(())
 }
 
+/// 세션 하나의 카드 사실 + 등록 (와이어 v28, ticket card-hierarchy — `superlite whoami`·카드 생성의 그룹 상속).
+/// 서버 전체를 훑는 list/agent_list 와 달리 프로세스 둘만 띄운다: display-message 로 이름·cwd 를 한 줄로,
+/// show-environment 로 root·host·group·등록을 한 번에. 자기 한 장을 묻는 데 세션 수만큼 프로세스를 띄우던
+/// 비용을 없앤다 (2026-09-21 whoami 지연). 없는 세션은 에러
+pub(crate) async fn self_info(bin: &Path, id: &str) -> Result<Value, String> {
+    let o = async_command(bin)?
+        .args(["display-message", "-p", "-t", id, "#{session_name}\t#{pane_current_path}"])
+        .output()
+        .await
+        .map_err(err)?;
+    let line = out_text(o)?;
+    // 로케일이 깨진 tmux 는 탭을 찍지 못한다 (list 와 같은 사유) — 원문을 담아 가려낼 수 있게
+    let (name, cwd) = line.split_once('\t').ok_or_else(|| format!("세션 정보 파싱 실패: {line:?}"))?;
+    let env = async_command(bin)?.args(["show-environment", "-t", id]).output().await.map_err(err)?;
+    let env = out_text(env).unwrap_or_default();
+    Ok(json!({
+        "id": id,
+        "name": name,
+        "root": env_value(&env, ENV_ROOT),
+        "cwd": cwd,
+        "deck": deck_of(&env, id),
+        "deckName": env_value(&env, ENV_DECK),
+        "group": env_value(&env, ENV_GROUP),
+        "registration": agent_item(id, name, &env),
+    }))
+}
+
+/// 카드 그룹 지정·해제 (와이어 v28, `superlite group`·`ungroup`) — 세션 환경변수 ENV_GROUP 을
+/// set-environment 로 쓰거나(-u) 지운다. 값은 셸을 거치지 않아 공백·따옴표도 그대로 들어간다
+pub(crate) async fn set_group(bin: &Path, id: &str, group: Option<&str>) -> Result<(), String> {
+    let mut c = async_command(bin)?;
+    match group {
+        Some(g) => c.args(["set-environment", "-t", id, ENV_GROUP, g]),
+        None => c.args(["set-environment", "-u", "-t", id, ENV_GROUP]),
+    };
+    let o = c.output().await.map_err(err)?;
+    env_cache_forget(id);
+    out_text(o).map(|_| ())
+}
+
+/// 덱 이름 지정·해제 (와이어 v29, ticket card-hierarchy) — 덱 구성원 전부의 ENV_DECK 을 set_group 과 같은 방식으로 쓰거나 지운다
+/// (이름은 구성원마다 복제돼 있다 — ENV_DECK 참조). 구성원이 없으면 없는 덱이라 에러
+pub(crate) async fn set_deck(bin: &Path, deck: &str, name: Option<&str>) -> Result<(), String> {
+    let members = deck_members(bin, deck).await;
+    if members.is_empty() {
+        return Err(format!("없는 덱: {deck}"));
+    }
+    for id in members {
+        let mut c = async_command(bin)?;
+        match name {
+            Some(d) => c.args(["set-environment", "-t", &id, ENV_DECK, d]),
+            None => c.args(["set-environment", "-u", "-t", &id, ENV_DECK]),
+        };
+        let o = c.output().await.map_err(err)?;
+        env_cache_forget(&id);
+        out_text(o)?;
+    }
+    Ok(())
+}
+
 /// 에이전트 등록 정보의 세션 환경변수 (와이어 v23, ticket superlite-agent-registry) — 값은 JSON
 /// {name, role, lane, parent}. 세션 원장 = tmux 원칙 그대로: 파일도 데몬 캐시도 없이 세션과 함께 살고
 /// 죽으며, 원격이면 원격 tmux 서버에 있다 (사용자 결정 2026-09-13). 단위는 tmux 세션 id
@@ -482,28 +595,148 @@ pub(crate) async fn agent_register(bin: &Path, id: &str, reg: &Value) -> Result<
         .output()
         .await
         .map_err(err)?;
+    env_cache_forget(id);
     out_text(o).map(|_| ())
 }
 
 /// 등록된 에이전트 전부 — 서버의 모든 root (오케스트레이터와 워커는 다른 워크트리에 산다).
 /// [{id, session, root, name, role, lane, parent}] — parent 는 상위 에이전트의 tmux 세션 id. 서버 없음은 빈 목록
 pub(crate) async fn agent_list(bin: &Path) -> Result<Vec<Value>, String> {
-    let o = async_command(bin)?.args(["ls", "-F", "#{session_id}\t#{session_name}"]).output().await.map_err(err)?;
+    let o = async_command(bin)?.args(["ls", "-F", "#{session_id}\t#{session_name}\t#{session_created}"]).output().await.map_err(err)?;
     let text = match out_text(o) {
         Ok(t) => t,
         Err(e) if no_server(&e) => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
+    let rows: Vec<(&str, &str, &str)> = text
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\t');
+            Some((f.next()?, f.next()?, f.next().unwrap_or("")))
+        })
+        .collect();
+    // 변수 하나가 아니라 전체를 읽는다 — ENV_ROOT 와 ENV_AGENT 를 한 번에. 캐시에 없는 세션만, 묶어서 (envs_cached)
+    let keys: Vec<(&str, &str)> = rows.iter().map(|(id, _, created)| (*id, *created)).collect();
+    let envs = envs_cached(bin, &keys).await?;
     let mut out = Vec::new();
-    for line in text.lines() {
-        let Some((id, session)) = line.split_once('\t') else { continue };
-        // 변수 하나가 아니라 전체를 읽는다 — ENV_ROOT 와 ENV_AGENT 를 한 번에
-        let env = async_command(bin)?.args(["show-environment", "-t", id]).output().await.map_err(err)?;
-        if let Some(item) = out_text(env).ok().and_then(|e| agent_item(id, session, &e)) {
+    for ((id, session, _), env) in rows.into_iter().zip(envs) {
+        if let Some(item) = env.ok().and_then(|e| agent_item(id, session, &e)) {
             out.push(item);
         }
     }
     Ok(out)
+}
+
+/// 세션 환경 캐시 (사용자 결정 2026-09-22, ticket card-hierarchy) — 세션 환경변수는 이 데몬의 RPC(그룹·덱 이름·
+/// 등록)로만 바뀌므로 세션 id 별 show-environment 텍스트를 들고 있으면 목록 조회는 ls 한 번에 새 id 만 읽는다:
+/// 서버에 세션이 아무리 쌓여도 조회 비용이 거의 일정하다. 자기 쓰기는 그 id 를 잊고(다음 조회가 다시 읽는다),
+/// ls 에 없는 id 는 버린다. 같은 서버를 보는 다른 데몬의 쓰기와 사용자의 직접 set-environment 는 못 보니
+/// ENV_CACHE_TTL 마다 전부 다시 읽는다 (묶음 읽기라 145개에 35ms). 서버(tmux 경로·소켓)가 바뀌면 통째 버린다 —
+/// 테스트의 SUPERLITE_TMUX_SOCK 전환. 키는 세션 id + 생성 시각 — tmux 서버는 마지막 세션이 죽으면 내려가고 다음 세션이
+/// 다시 띄우며 id 를 $0 부터 다시 매기므로, id 만으로는 새 세션이 옛 세션의 그룹·덱을 물려받았다 (2026-09-23 사용자 발견)
+struct EnvCache {
+    server: (PathBuf, Vec<OsString>),
+    envs: std::collections::HashMap<String, String>,
+    full_at: Option<std::time::Instant>,
+}
+static ENV_CACHE: Mutex<Option<EnvCache>> = Mutex::new(None);
+const ENV_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// 캐시를 거친 envs_of — keys 는 (세션 id, 생성 시각). 반환 순서·의미는 envs_of 와 같다 (없거나 사라진 세션은 Err)
+async fn envs_cached(bin: &Path, keys: &[(&str, &str)]) -> Result<Vec<Result<String, String>>, String> {
+    let server = (bin.to_path_buf(), socket_args());
+    let key_of = |(id, created): &(&str, &str)| format!("{id}\t{created}");
+    let need: Vec<&str> = {
+        let mut g = ENV_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let c = match g.as_mut().filter(|c| c.server == server) {
+            Some(c) => c,
+            None => g.insert(EnvCache { server: server.clone(), envs: Default::default(), full_at: None }),
+        };
+        let stale = c.full_at.is_none_or(|t| t.elapsed() >= ENV_CACHE_TTL);
+        keys.iter().filter(|k| stale || !c.envs.contains_key(&key_of(k))).map(|(id, _)| *id).collect()
+    };
+    let full = need.len() == keys.len();
+    let read = if need.is_empty() { Vec::new() } else { envs_of(bin, &need).await? };
+    let mut fresh: std::collections::HashMap<&str, Result<String, String>> = need.into_iter().zip(read).collect();
+    let mut g = ENV_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let c = g.get_or_insert_with(|| EnvCache { server: server.clone(), envs: Default::default(), full_at: None });
+    if full {
+        c.full_at = Some(std::time::Instant::now());
+    }
+    let alive: std::collections::HashSet<String> = keys.iter().map(key_of).collect();
+    c.envs.retain(|k, _| alive.contains(k));
+    for k in keys {
+        if let Some(Ok(e)) = fresh.get(k.0) {
+            c.envs.insert(key_of(k), e.clone());
+        }
+    }
+    Ok(keys
+        .iter()
+        .map(|k| fresh.remove(k.0).unwrap_or_else(|| c.envs.get(&key_of(k)).cloned().ok_or_else(|| format!("캐시에 없는 세션: {}", k.0))))
+        .collect())
+}
+
+/// 세션 환경을 바꾼 뒤 — 그 id 를 캐시에서 잊는다 (다음 목록 조회가 다시 읽는다)
+fn env_cache_forget(id: &str) {
+    if let Some(c) = ENV_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        c.envs.retain(|k, _| k.split('\t').next() != Some(id));
+    }
+}
+
+/// 여러 세션의 show-environment 전체를 tmux 프로세스 하나로 — `display-message -p @@<id> ; show-environment -t <id>` 를
+/// 세션마다 이어 붙여 한 번에 보내고, 출력을 `@@<id>` 표식으로 세션별로 가른다. 종전엔 세션마다 프로세스 하나였는데
+/// 서버에 세션이 145개면 목록 한 번에 300ms 가 들어 카드 그룹 드래그가 그만큼 늦게 반영됐다 (사용자 지적 2026-09-22).
+/// tmux 는 이어 붙인 명령 중 하나가 실패하면 그 뒤를 실행하지 않으므로 (ls 뒤 사라진 세션), 표식이 안 나온 세션은
+/// 종전처럼 하나씩 읽어 채운다 — 그쪽 결과가 곧 그 세션의 에러(no such session 등)다. 반환 순서는 ids 와 같다
+async fn envs_of(bin: &Path, ids: &[&str]) -> Result<Vec<Result<String, String>>, String> {
+    let mut got = std::collections::HashMap::new();
+    // tmux 는 명령줄 전체를 메시지 하나로 보내 길면 "command too long" 이다 (tmux 3.7 실측: 세션 120개·6.5 KB 는 되고
+    // 145개·7.9 KB 는 안 된다) — 인자 바이트 합이 CHAIN_MAX 를 넘지 않게 끊어 프로세스 몇 개로 나눈다
+    const CHAIN_MAX: usize = 4 * 1024;
+    let mut i = 0;
+    while i < ids.len() {
+        let mut c = async_command(bin)?;
+        let (mut bytes, start) = (0usize, i);
+        while i < ids.len() && (i == start || bytes + ids[i].len() * 2 + 48 <= CHAIN_MAX) {
+            if i > start {
+                c.arg(";");
+            }
+            c.args(["display-message", "-p", &format!("{ENV_MARK}{}", ids[i]), ";", "show-environment", "-t", ids[i]]);
+            bytes += ids[i].len() * 2 + 48;
+            i += 1;
+        }
+        // 종료 코드는 보지 않는다 — 뒤쪽 세션 하나가 사라져 실패해도 앞쪽 출력은 유효하다
+        let o = c.output().await.map_err(err)?;
+        got.extend(split_env_chain(&String::from_utf8_lossy(&o.stdout)));
+    }
+    let mut out = Vec::with_capacity(ids.len());
+    for id in ids {
+        out.push(match got.remove(*id) {
+            Some(env) => Ok(env),
+            None => out_text(async_command(bin)?.args(["show-environment", "-t", id]).output().await.map_err(err)?),
+        });
+    }
+    Ok(out)
+}
+
+/// envs_of 출력 표식 — 변수 줄은 `NAME=값` 또는 해제 `-NAME` 이라 `@@` 로 시작할 수 없다
+const ENV_MARK: &str = "@@";
+
+/// envs_of 의 출력을 표식 기준으로 세션별 env 텍스트로 — 표식 앞의 줄(없어야 정상)은 버린다
+fn split_env_chain(text: &str) -> std::collections::HashMap<String, String> {
+    let mut out: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut cur: Option<String> = None;
+    for line in text.lines() {
+        if let Some(id) = line.strip_prefix(ENV_MARK) {
+            cur = Some(id.to_string());
+            out.entry(id.to_string()).or_default();
+        } else if let Some(id) = &cur {
+            let e = out.get_mut(id).expect("표식으로 넣었다");
+            e.push_str(line);
+            e.push('\n');
+        }
+    }
+    out
 }
 
 /// show-environment 전체 출력에서 등록 항목 하나 — ENV_AGENT 가 없거나 JSON 이 아니면 None (미등록)
@@ -569,6 +802,17 @@ mod tests {
         assert!(agent_item("$5", "c", "SUPERLITE_AGENT=not json").is_none(), "JSON 아니면 미등록");
     }
 
+    /// envs_of 의 묶음 출력 가르기 — 표식 뒤 줄이 그 세션 것, 실패로 끊긴 뒤쪽 세션은 항목이 없다 (하나씩 다시 읽는다)
+    #[test]
+    fn split_env_chain_by_marker() {
+        let got = split_env_chain("@@$1\nSUPERLITE_TMUX_WORKSPACE_PATH=/ws/a\n-SUPERLITE_AGENT\n@@$2\n@@$3\nX=1\n");
+        assert_eq!(got.len(), 3);
+        assert_eq!(env_value(&got["$1"], ENV_ROOT).as_deref(), Some("/ws/a"));
+        assert_eq!(got["$2"], "", "변수 없는 세션은 빈 텍스트");
+        assert_eq!(got["$3"], "X=1\n");
+        assert!(!got.contains_key("$4"), "출력에 없는 세션은 항목 없음 → 하나씩 다시 읽는다");
+    }
+
     /// LANG 없는 원격 데몬은 UTF-8 로케일을 채워야 한다 (없으면 tmux 가 -F 의 탭·한글을 _ 로 찍어
     /// 목록 파싱이 깨진다 — ticket term-persist-status). 사용자 설정(LC_ALL·UTF-8 LANG)은 존중
     #[cfg(unix)]
@@ -593,16 +837,27 @@ mod tests {
         // ls: 정상 3줄 + C 로케일처럼 탭이 _ 로 뭉친 1줄. show-environment: $1 은 변수 없음, $2 는 다른 root
         std::fs::write(
             &bin,
-            "#!/bin/sh\nfor a in \"$@\"; do case \"$a\" in ls) printf '$0\\tmine-1\\t0\\t1\\t1\\tbash\\n$1\\tstray\\t0\\t1\\t1\\tsh\\n$2\\tother-1\\t0\\t1\\t1\\tvim\\n$3_한글-1_0_1_1_bash\\n'; exit 0;; \
+            "#!/bin/sh\necho \"$*\" >> \"$(dirname \"$0\")/calls\"\nfor a in \"$@\"; do case \"$a\" in ls) printf '$0\\tmine-1\\t0\\t1\\t1\\tbash\\n$1\\tstray\\t0\\t1\\t1\\tsh\\n$2\\tother-1\\t0\\t1\\t1\\tvim\\n$3_한글-1_0_1_1_bash\\n'; exit 0;; \
 show-environment) shift; while [ \"$1\" != -t ]; do shift; done; case \"$2\" in '$0') echo 'SUPERLITE_TMUX_WORKSPACE_PATH=/ws/mine'; echo '-SUPERLITE_AGENT'; echo 'SUPERLITE_TMUX_HOST=$9'; exit 0;; '$2') echo 'SUPERLITE_TMUX_WORKSPACE_PATH=/ws/other'; exit 0;; *) echo 'unknown variable' >&2; exit 1;; esac;; esac; done\n",
         )
         .unwrap();
         std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
         let (items, diag) = list_diag(&bin, Some(Path::new("/ws/mine"))).await.unwrap();
+        // 두 번째 조회는 캐시 — 읽힌 세션($0·$2)의 show-environment 를 다시 띄우지 않는다 (실패한 $1 은 다시 읽는다)
+        let calls_path = dir.join("calls");
+        let first = std::fs::read_to_string(&calls_path).unwrap();
+        assert!(first.contains("show-environment -t $0"), "첫 조회는 읽는다: {first}");
+        std::fs::write(&calls_path, "").unwrap();
+        let (again, _) = list_diag(&bin, Some(Path::new("/ws/mine"))).await.unwrap();
+        let second = std::fs::read_to_string(&calls_path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
+        assert_eq!(again.len(), 1, "캐시 조회도 같은 결과");
+        assert!(!second.contains("-t $0") && !second.contains("-t $2"), "캐시된 세션은 다시 읽지 않는다: {second}");
+        assert!(second.contains("show-environment -t $1"), "실패한 세션은 다시 읽는다: {second}");
         assert_eq!(items.len(), 1, "{diag:?}");
         assert_eq!(items[0]["id"], "$0");
-        assert_eq!(items[0]["host"], "$9", "전체 환경에서 host 도 읽는다");
+        assert_eq!(items[0]["deck"], "$9", "옛 카드의 SUPERLITE_TMUX_HOST 를 덱 id 로 읽는다 (호환)");
+        assert_eq!(items[0]["deckName"], Value::Null, "덱 이름 없음");
         let joined = diag.join("\n");
         assert!(joined.contains("필드 1개 < 6") && joined.contains("$3_한글-1_0_1_1_bash"), "깨진 줄 원문: {joined}");
         assert!(joined.contains("$1 (stray) 제외: SUPERLITE_TMUX_WORKSPACE_PATH 없음"), "ENV_ROOT 없음: {joined}");
@@ -644,8 +899,20 @@ show-environment) shift; while [ \"$1\" != -t ]; do shift; done; case \"$2\" in 
         run(&["new-session", "-d", "-s", "mine", "-e", &format!("{ENV_ROOT}=/ws/mine")]);
         let res = list_diag(bin, Some(Path::new("/ws/mine"))).await;
         let all = list_diag(bin, None).await;
+        // 서버 재시작 — 마지막 세션이 죽고 새 세션이 서버를 다시 띄우면 id 가 $0 부터 다시 매겨진다. 캐시가 옛 $0 의 환경(그룹)을
+        // 새 $0 에 물려주면 안 된다 (2026-09-23 사용자 발견: 새 터미널에 지난 그룹 A 가 남았다)
+        run(&["set-environment", "-t", "mine", ENV_GROUP, "a"]);
+        let _ = list_diag(bin, Some(Path::new("/ws/mine"))).await; // 그룹 a 를 캐시에 넣는다
+        let _ = command(bin).unwrap().arg("kill-server").output();
+        std::thread::sleep(std::time::Duration::from_millis(1100)); // session_created 는 초 단위 — 다른 초에 다시 띄운다
+        run(&["new-session", "-d", "-s", "fresh", "-e", &format!("{ENV_ROOT}=/ws/mine")]);
+        let after = list_diag(bin, Some(Path::new("/ws/mine"))).await;
         let _ = command(bin).unwrap().arg("kill-server").output();
         std::env::remove_var("SUPERLITE_TMUX_SOCK");
+        let (fresh, _) = after.unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0]["name"], "fresh");
+        assert_eq!(fresh[0]["group"], Value::Null, "재시작한 서버의 새 세션이 옛 세션의 그룹을 물려받으면 안 된다");
         let (items, diag) = res.unwrap();
         let joined = diag.join("\n");
         assert_eq!(items.len(), 1, "{joined}");

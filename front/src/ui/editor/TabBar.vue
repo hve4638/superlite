@@ -3,7 +3,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
 import { closeEmptyGroup, closeTab, editors, isHtml, moveTabToGroup, openFile, openFolderTab, pinTab, reloadPreview, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
-import { createTerminal, requestKillTerminal, terminals } from '../../model/terminal';
+import { createTerminal, killDeckListed, requestKillTerminal, terminalState, terminals } from '../../model/terminal';
 import { tabDot } from '../../model/agent';
 import TerminalBadge from './TerminalBadge.vue';
 import { DND_EDITOR, detachEditorTab, multiWindow, requestTabsMove, sessionRoot, sessions } from '../../model/sessions';
@@ -106,15 +106,34 @@ onUnmounted(() => {
   window.removeEventListener('keyup', onKey, true);
   window.removeEventListener('blur', onBlur);
 });
+/** 덱 탭의 터미널 카드 중 tmux 세션이 있는 첫 것의 덱 id — Ctrl+닫기(덱 통째 종료)의 대상 */
+function deckOf(tab: Tab): string | null {
+  if (tab.kind !== 'deck') return null;
+  for (const c of tab.cards.tabs) {
+    const inst = c.kind === 'terminal' ? terminals.list.find((t) => t.id === c.term) : undefined;
+    const info = inst?.tmux ? terminalState.list.find((t) => t.id === inst.tmux!.id) : undefined;
+    if (info) return info.deck;
+  }
+  return null;
+}
 function killable(tab: Tab): boolean {
+  if (tab.kind === 'deck') return deckOf(tab) !== null;
   return tab.kind === 'terminal' && terminals.list.some((t) => t.id === tab.term && t.tmux !== undefined);
 }
+/** 닫기 — 덱 탭의 × 는 카드 전부 detach (tmux 세션은 산다), Ctrl+× 는 덱 통째 종료 */
 function onClose(tab: Tab, e?: MouseEvent) {
-  if (tab.kind === 'terminal' && e?.ctrlKey && killable(tab)) {
-    requestKillTerminal(tab.term);
+  if (e?.ctrlKey && killable(tab)) {
+    if (tab.kind === 'terminal') requestKillTerminal(tab.term);
+    else if (tab.kind === 'deck') void killDeckListed(deckOf(tab)!);
     return;
   }
   closeTab(props.group.id, tab.id);
+}
+/** 덱 탭의 활성 터미널 카드 인스턴스 — 배지의 바닥 신호(벨·활동) */
+function deckInst(tab: Tab) {
+  if (tab.kind !== 'deck') return undefined;
+  const c = tab.cards.tabs.find((c) => c.id === tab.cards.activeTabId);
+  return c?.kind === 'terminal' ? terminals.list.find((t) => t.id === c.term) : undefined;
 }
 
 function onDragStart(e: DragEvent, tab: Tab) {
@@ -235,7 +254,7 @@ function onForeignDrop(e: DragEvent) {
           'drop-before': tabDragging && dropIndex === i,
           'drop-after': tabDragging && dropIndex === i + 1 && i === group.tabs.length - 1,
         }"
-        :title="tab.kind === 'terminal' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads' ? tab.name : isConfigPath(tab.path) ? configTooltip(tab.path) : tab.path"
+        :title="tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads' ? tab.name : isConfigPath(tab.path) ? configTooltip(tab.path) : tab.path"
         draggable="true"
         @dragstart="onDragStart($event, tab)"
         @dragend="onDragEnd($event)"
@@ -246,7 +265,7 @@ function onForeignDrop(e: DragEvent) {
       >
         <!-- 워크스페이스 복원으로 문서를 읽는 중 — 탭 아래쪽 진행선 (탐색기 로딩과 같은 위젯) -->
         <ProgressBar v-if="editors.loadingTabs.has(tab.id)" class="tab-progress" />
-        <span v-if="tab.kind === 'terminal'" class="codicon codicon-terminal tab-icon" />
+        <span v-if="tab.kind === 'terminal' || tab.kind === 'deck'" class="codicon codicon-terminal tab-icon" />
         <span v-else-if="tab.kind === 'folder'" class="codicon codicon-folder tab-icon" />
         <span v-else-if="tab.kind === 'url'" class="codicon codicon-globe tab-icon" />
         <span v-else-if="tab.kind === 'settings' || isConfigPath(tab.path)" class="codicon codicon-settings-gear tab-icon" />
@@ -254,7 +273,7 @@ function onForeignDrop(e: DragEvent) {
         <FileIcon v-else :name="iconName(tab)" />
         <span class="tab-label">{{ tab.name }}</span>
         <!-- 상태 점 요약 (ticket agent-hooks-status): 탭 자신 + 카드들의 노랑/초록, 바닥 신호(벨·활동)는 터미널 탭 자신 것만 -->
-        <TerminalBadge :inst="tab.kind === 'terminal' ? terminals.list.find((t) => t.id === tab.term) : undefined" :dot="tabDot(tab)" />
+        <TerminalBadge :inst="tab.kind === 'terminal' ? terminals.list.find((t) => t.id === tab.term) : deckInst(tab)" :dot="tabDot(tab)" />
         <span v-if="descriptions.get(tab.id)" class="tab-description">{{ descriptions.get(tab.id) }}</span>
         <span class="tab-actions">
           <span

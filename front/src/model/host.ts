@@ -110,7 +110,10 @@ if (injected) {
  * 않고 params 에 {args: 나머지 인자, cwd: 셸의 작업 폴더} 를 실어 보낸다 — 동사의 이름·인자·
  * 확인 여부는 전부 여기서 정한다. 내장 동사: notify(알림)·open(경로 열기: 파일은 그 세션 편집기,
  * 폴더는 폴더 열기)·download(Download 뷰 대기열에 넣고 바로 'queued' — `--wait` 면 사용자 확인·전송이
- * 끝나야 돌아간다)·credential(git helper 중계)·agent register|list|whoami(에이전트 등록부 — agentVerb).
+ * 끝나야 돌아간다)·credential(git helper 중계)·agent register|list|whoami(에이전트 등록부 — agentVerb)·
+ * card new|read|send|close(카드 제어 — cardVerb)·group|ungroup(카드 그룹 — groupVerb, 최상위 동사: 그룹은 카드 하나의
+ * 속성이 아니라 여러 카드를 아우르는 단위라 card 아래에 두지 않는다, 사용자 결정 2026-09-18)·whoami(자기 카드 —
+ * whoamiVerb).
  * 새 내장 동사는 case 를 더한다; 플러그인이 동사를 등록하는 방식은 ticket plugin-architecture 의 결정을 따른다. 결과는 요청자에게 돌아가고
  * throw 는 에러로 돌아간다. 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로
  * 가져오는 것과 같은 의미 — OS 수준 창 포커스는 없음). 상대 경로는 cwd 기준 (에이전트는
@@ -177,6 +180,11 @@ async function handleRequest(
       return agentVerb(ctx, p);
     case 'card':
       return cardVerb(ctx, p);
+    case 'group':
+    case 'ungroup':
+      return groupVerb(ctx, p, method);
+    case 'whoami':
+      return whoamiVerb(ctx, p);
     default:
       throw new Error(`미지 요청: ${method}`);
   }
@@ -231,10 +239,10 @@ async function agentVerb(ctx: SessionCtx, p: Record<string, unknown>): Promise<u
 // 한 줄에 다 넣으면 좁은 터미널에서 접혀 읽을 수 없다 (사용자 지적 2026-09-14) — 하위 동사마다 한 줄, 문구는 영어
 const CARD_USAGE = [
   'Usage:',
-  '  superlite card new [--cwd <dir>] [--name <name>] [--role <role>] [--lane <lane>] [-- <command...>]',
-  '  superlite card read <$id|name> [--lines N]',
-  '  superlite card send <$id|name> [--no-enter] -- <text...>',
-  '  superlite card close <$id|name...>',
+  '  superlite card new [--cwd <dir>] [--name <name>] [--role <role>] [--lane <lane>] [--group <group>] [-- <command...>]',
+  '  superlite card read <id|name:name|name> [--lines N]',
+  '  superlite card send <id|name:name|name> [--no-enter] -- <text...>',
+  '  superlite card close <id|name:name|name...>',
   '  superlite card close --cwd <dir>',
 ].join('\n');
 
@@ -246,7 +254,10 @@ const CARD_USAGE = [
  * 와 같은 동작. 뒤에서 만든다 — 요청자 탭이 보던 카드를 되돌려 화면을 빼앗지 않는다 (훅의 -d 와 같다). 출력은 `$N`.
  * read 는 화면(기본)·스크롤백(--lines N), send 는 글자 그대로 + Enter(--no-enter 면 생략), close 는 즉시 종료가 아니라
  * 닫기 요청(terminals.requestClose — [D] 표시 + 사용자가 그 카드로 가면 닫기/유지 확인, 사용자 결정 2026-09-13).
- * close --cwd <폴더> 는 그 폴더(사라진 워크트리)에 앉은 이 워크스페이스의 카드 전부 — post-destroy 훅이 쓴다
+ * close --cwd <폴더> 는 그 폴더(사라진 워크트리)에 앉은 이 워크스페이스의 카드 전부 — post-destroy 훅이 쓴다.
+ * new 의 그룹은 --group <이름>, 없으면 요청자의 그룹을 물려받는다 (lane 상속과 같은 감각 — 오케스트레이터가 그룹 안에서
+ * 워커를 만들면 그 워커도 같은 그룹에 선다, 사용자 결정 2026-09-18). 요청자도 그룹이 없으면 그룹 없음. 지정은 groupVerb 와
+ * 같은 groupListed (ticket card-hierarchy)
  */
 async function cardVerb(ctx: SessionCtx, p: Record<string, unknown>): Promise<unknown> {
   const be = ctx.backend;
@@ -272,6 +283,12 @@ async function cardVerb(ctx: SessionCtx, p: Record<string, unknown>): Promise<un
       if (place) ctx.editors.setActiveCard(place.groupId, place.tabId, place.activeCard);
       const created = await inst.ready;
       if (opts.name !== undefined) await ctx.terminals.renameListed(created.id, opts.name);
+      // 그룹은 --group, 없으면 요청자 것을 물려받는다 — 캐시가 아니라 지금 읽는다 (바로 앞에 `superlite group` 으로
+      // 요청자를 옮겼을 수 있다). 요청자 한 장만 읽어 목록 전체 훑기를 피한다 (와이어 v28)
+      // 카드로 앉지 못했으면(place 없음 — 요청자가 탭에 없다) 덱이 없어 그룹도 없다
+      const group = place === null ? null : (opts.group ?? (be.terminalInfo ? (await be.terminalInfo(me)).group : null));
+      if (opts.group !== undefined && place === null) throw new Error('요청자가 탭에 앉아 있지 않아 덱이 없다 — --group 을 쓸 수 없다');
+      if (group !== null) await ctx.terminals.groupListed(created.id, group);
       const agents = await be.listAgents();
       const parent = agents.find((a) => a.id === me);
       await be.registerAgent({ id: created.id, name: opts.name ?? created.name, role: opts.role ?? 'worker', lane: opts.lane ?? parent?.lane ?? undefined, parent: me });
@@ -314,14 +331,72 @@ async function cardVerb(ctx: SessionCtx, p: Record<string, unknown>): Promise<un
   }
 }
 
-/** 카드 대상 — `$id`(맨 숫자도 id — 셸이 `$154` 를 `$1`+`54` 로 펼치므로 따옴표 없이 `154` 로 칠 수 있게), 아니면 등록
- *  이름(resolveAgent — 모호하면 에러), 그것도 없으면 tmux 세션 이름 (서버 전체) */
+/**
+ * 자기 카드 (ticket card-hierarchy, 사용자 결정 2026-09-19) — 요청자 자신의 tmux 세션(p.tmux)을 listTerminals 에서 찾아 카드
+ * 사실(id·name·group·deck(덱 id, 늘 있다)·deckName·cwd·root)과 등록 정보(agent·role·lane·parent)를 JSON 한 줄로 낸다 — jq 등 JSON 도구로 파이프를
+ * 잇기 위함이다 (사용자 결정 2026-09-19). 없는 값은 키 자체를 내지 않는다 (`jq -r .group` 은 없어도 null 을 준다). parent 는
+ * 상위의 tmux 세션 id 그대로 — 이름은 `agent list` 가 안다. `agent whoami` 와 별개다: 그쪽은 등록부 한 줄이라 그룹을 모른다
+ * (그룹은 등록부가 아니라 세션 환경에 산다). 미등록 카드도 답을 받는다
+ */
+async function whoamiVerb(ctx: SessionCtx, p: Record<string, unknown>): Promise<unknown> {
+  const be = ctx.backend;
+  if (!be.terminalInfo) throw new Error('이 세션의 백엔드는 카드 조회를 지원하지 않는다');
+  const me = typeof p.tmux === 'string' ? p.tmux : null;
+  if (me === null) throw new Error('tmux 세션 밖 — 카드 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다');
+  // 목록 전체가 아니라 이 세션만 읽는다 (와이어 v28) — listTerminals·listAgents 는 세션 수만큼 프로세스를 띄워
+  // 자기 한 장을 묻는 데 1초대가 걸렸다 (2026-09-21 whoami 지연)
+  const self = await be.terminalInfo(me);
+  const reg = self.registration;
+  return JSON.stringify({
+    id: self.id,
+    name: self.name,
+    ...(self.group ? { group: self.group } : {}),
+    deck: self.deck,
+    ...(self.deckName ? { deckName: self.deckName } : {}),
+    cwd: self.cwd,
+    ...(self.root ? { root: self.root } : {}),
+    ...(reg ? { agent: reg.name } : {}),
+    ...(reg?.role ? { role: reg.role } : {}),
+    ...(reg?.lane ? { lane: reg.lane } : {}),
+    ...(reg?.parent ? { parent: reg.parent } : {}),
+  });
+}
+
+const GROUP_USAGE = ['Usage:', '  superlite group <group> <id|name:name|name...>', '  superlite ungroup <id|name:name|name...>'].join('\n');
+
+/**
+ * 카드 그룹 동사 (ticket card-hierarchy, 와이어 v28) — 그룹은 한 덱(탭 하나에 붙은 카드 묶음) 안에서만 뜻이 있고 전역이
+ * 아니다 (사용자 결정 2026-09-22): 같은 이름을 다른 덱에서 써도 서로 다른 그룹이다. 덱의 어느 카드든 들어간다 — 탭 자리를 맡은
+ * 카드도 예외가 아니다 (덱은 일급 객체, 호스트라는 특별한 카드는 없다 — 사용자 결정 2026-09-22 후반).
+ * `superlite group <이름> <대상…>` 은 대상 카드들을 그 그룹에(없으면 생성,
+ * 다른 그룹이면 이동), `superlite ungroup <대상…>` 은 그룹에서 뺀다. 그룹은 별도 객체가 아니라 카드의 tmux 세션 환경변수에
+ * 남는 이름 — 마지막 카드가 빠지면 그룹도 사라진다. 카드 목록·사이드바가 같은 이름끼리 헤더 아래 모아 보인다. 부모·자식
+ * 관계는 없다 (사용자 결정 2026-09-15). 최상위 동사인 이유: 그룹은 카드 하나의 속성이 아니라 여러 카드를 아우르는 단위이고
+ * 이후 동사(orchestrate 등)도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 resolveCard
+ */
+async function groupVerb(ctx: SessionCtx, p: Record<string, unknown>, verb: string): Promise<unknown> {
+  const be = ctx.backend;
+  if (!be.listTerminals || !be.listAgents || !be.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
+  const { positional } = argOpts(p);
+  const group = verb === 'group' ? positional[0] : null;
+  const targets = positional.slice(verb === 'group' ? 1 : 0);
+  if ((verb === 'group' && !group) || targets.length === 0) throw new Error(GROUP_USAGE);
+  const ids = await Promise.all(targets.map((t) => resolveCard(ctx, t)));
+  for (const id of ids) await ctx.terminals.groupListed(id, group);
+  return ids.map((id) => (group === null ? `ungrouped ${id}` : `grouped ${id} → ${group}`)).join('\n');
+}
+
+/** 카드 대상 — `$id`(맨 숫자도 늘 id — 셸이 `$154` 를 `$1`+`54` 로 펼치므로 따옴표 없이 `154` 로 칠 수 있게), 아니면 등록
+ *  이름(resolveAgent — 모호하면 에러), 그것도 없으면 tmux 세션 이름 (서버 전체). 이름이 숫자뿐이면(`7`) id 와 구분되지
+ *  않으므로 `name:7` 로 지목한다 — `name:` 접두사는 id 해석을 건너뛴다 (사용자 지적 2026-09-23) */
 async function resolveCard(ctx: SessionCtx, ref: string): Promise<string> {
   const be = ctx.backend;
   const list = await be.listTerminals!(true);
-  if (ref.startsWith('$') || /^\d+$/.test(ref)) {
+  const named = ref.startsWith('name:');
+  if (named) ref = ref.slice('name:'.length);
+  if (!named && (ref.startsWith('$') || /^\d+$/.test(ref))) {
     const id = ref.startsWith('$') ? ref : `$${ref}`;
-    if (!list.some((t) => t.id === id)) throw new Error(`없는 카드: ${id}`);
+    if (!list.some((t) => t.id === id)) throw new Error(`없는 카드: ${id}${list.some((t) => t.name === ref) ? ` (이름 ${ref} 은 name:${ref})` : ''}`);
     return id;
   }
   const agents = await be.listAgents!();

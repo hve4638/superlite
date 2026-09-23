@@ -30,6 +30,7 @@ const activeTab = computed(() => props.holder.tabs.find((t) => t.id === props.ho
 type Overlay =
   | { kind: 'hex' | 'preview'; path: string }
   | { kind: 'terminal'; term: number }
+  | { kind: 'deck' }
   | { kind: 'url' }
   | { kind: 'settings' }
   | { kind: 'downloads' }
@@ -42,6 +43,7 @@ const overlay = computed<Overlay | null>(() => {
   if (!t) return null;
   if (t.kind === 'hex' || t.kind === 'preview') return { kind: t.kind, path: t.path };
   if (t.kind === 'terminal') return { kind: 'terminal', term: t.term };
+  if (t.kind === 'deck') return { kind: 'deck' }; // 덱 자신은 본문이 없다 — EditorGroupView 가 활성 카드의 TabBody 를 띄운다
   if (t.kind === 'url') return { kind: 'url' }; // 뷰는 아래 v-show 목록이 그린다 — 여기서는 monaco 가림만
   if (t.kind === 'settings') return { kind: 'settings' };
   if (t.kind === 'downloads') return { kind: 'downloads' };

@@ -5,7 +5,7 @@ import { errText, notify } from './notifications'
 import { createAgentStatus } from './agent'
 import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, createEditors, editorView, loadWindowZoom, saveWindowZoom, setEditorZoom } from './editors'
 
-role: 터미널 인스턴스 목록 — 세션 핸들 보유, 렌더링(xterm)은 UI 몫. 터미널은 하단 패널이 아니라 편집기 탭에 산다 (terminal-usability 2026-09-07) — 인스턴스 등록이 editors.openTerminalTab 을 열고, 정리(removeAt)가 closeTerminalTabs 로 탭을 닫으며, 탭 닫기(×)는 editors 의 terminalCloser 훅으로 disposeTerminal 에 온다. 셸 자연 종료(onExit)와 데몬 세션 회수(onSessionLost) 시 죽은 터미널을 정리한다 (회수는 warning 알림 포함 — 회수 명단은 onSessionLost 가 주는 id 목록과 대조해, 끊김 중 만들어져 살아 있는 터미널은 남긴다). 입력 배압(onInputBlocked) 진입 시 warning 알림 — 터미널당 에피소드 1회로 중복 제거. 세션별 팩토리(createTerminals) + 활성 세션 전달 shim — backend 이벤트 구독이 팩토리 안에서 세션마다 이뤄진다 (WsBackend 콜백 슬롯은 인스턴스당 하나). 내장 tmux (ticket term-list-reconnect): 세션별 state — 데몬 방식(mode, onTerminalMode)·plain 대체 사유(error — 사이드바 아이콘 경고 배지, 이후 tmux attach 가 성공하면 비운다 — ticket term-persist-status)·살아 있는 세션 목록(list)·강제 종료 확인 대상(killConfirm). 인스턴스는 termTmux 로 받은 tmux {id,name} 을 들고 탭 제목이 세션 이름이 된다. 탭 닫기(disposeTerminal)는 detach — 세션은 서버에 남는다. Ctrl+닫기는 requestKill → ConfirmDialog("터미널을 정말 종료하시겠습니까?" + "다시 묻지 않기" 체크박스) → confirmKill(dontAsk) 로 tmux 세션 종료 — 다시 묻지 않기는 localStorage 에 기억해 이후 requestKill 이 확인 없이 바로 종료한다 (2026-09-08)
+role: 터미널 인스턴스 목록 — 세션 핸들 보유, 렌더링(xterm)은 UI 몫. 터미널은 하단 패널이 아니라 편집기 탭에 산다 (terminal-usability 2026-09-07) — 인스턴스 등록이 editors.openTerminalTab 을 열고, 정리(removeAt)가 closeTerminalTabs 로 탭을 닫으며, 탭 닫기(×)는 editors 의 terminalCloser 훅으로 disposeTerminal 에 온다. 셸 자연 종료(onExit)와 데몬 세션 회수(onSessionLost) 시 죽은 터미널을 정리한다 (회수는 warning 알림 포함 — 회수 명단은 onSessionLost 가 주는 id 목록과 대조해, 끊김 중 만들어져 살아 있는 터미널은 남긴다). 입력 배압(onInputBlocked) 진입 시 warning 알림 — 터미널당 에피소드 1회로 중복 제거. 세션별 팩토리(createTerminals) + 활성 세션 전달 shim — backend 이벤트 구독이 팩토리 안에서 세션마다 이뤄진다 (WsBackend 콜백 슬롯은 인스턴스당 하나). 내장 tmux (ticket term-list-reconnect): 세션별 state — 데몬 방식(mode, onTerminalMode)·plain 대체 사유(error — 사이드바 아이콘 경고 배지, 이후 tmux attach 가 성공하면 비운다 — ticket term-persist-status)·살아 있는 세션 목록(list)·강제 종료 확인 대상(killConfirm). 인스턴스는 termTmux 로 받은 tmux {id,name} 을 들고 카드 이름이 세션 이름이 된다 (덱 탭 제목은 deckName ?? 첫 카드 이름 — editors.DeckTab). 탭 닫기(disposeTerminal)는 detach — 세션은 서버에 남는다. Ctrl+닫기는 requestKill → ConfirmDialog("터미널을 정말 종료하시겠습니까?" + "다시 묻지 않기" 체크박스) → confirmKill(dontAsk) 로 tmux 세션 종료 — 다시 묻지 않기는 localStorage 에 기억해 이후 requestKill 이 확인 없이 바로 종료한다 (2026-09-08)
 
 export type TerminalInstance
 export type TerminalSnapshot
@@ -34,13 +34,13 @@ export fn setTerminalSerializer(fn) {
   role: xterm 버퍼 직렬화 seam 등록 (TerminalPane) — model 은 xterm 을 모른다. 세션 공용 슬롯 (능력이지 세션 상태가 아니다)
 }
 export fn createTerminal(at?, opts?) -> TerminalInstance {
-  role: 백엔드 PTY 세션 생성 + 목록 등록 + 탭 열기(at: 그룹·index, 기본 활성 그룹 끝; at.host 면 그 탭의 카드 — 팔레트 Tab: New Terminal Card, ticket terminal-tab-panes; opts.cwd 는 새 셸의 작업 폴더 — 와이어 v25, `superlite card new --cwd`; 카드면 붙는 탭이 터미널 탭일 때 그 세션 id 를 host 로 넘겨 새 세션 환경에 남긴다 — 사이드바 묶음, 파일 탭의 카드는 host 없음). 인스턴스의 ready 프로미스는 termTmux 로 세션 {id,name} 이 확정되면 resolve, plain 대체·spawn 실패·셸 종료면 reject — 카드 생성 동사가 새 세션 id 를 기다리는 통로 (onTmux 슬롯은 하나뿐이라 register 가 이미 차지). 실제 종료 코드가 있는 죽음(code ≠ null)은 스스로 목록에서 빠지도록 onExit 배선 — spawn 실패(code null)만 탭을 유지해 에러 출력을 읽게 한다
+  role: 백엔드 PTY 세션 생성 + 목록 등록 + 탭 열기(at: 그룹·index, 기본 활성 그룹 끝; at.host 면 그 탭의 카드 — 팔레트 Tab: New Terminal Card, ticket terminal-tab-panes; opts.cwd 는 새 셸의 작업 폴더 — 와이어 v25, `superlite card new --cwd`; 카드면 붙는 탭이 터미널 탭일 때 그 세션의 덱 id 를 deck 으로 넘겨 새 세션 환경에 남긴다 — 와이어 v29, 같은 덱의 카드가 된다; 파일 탭의 카드는 deck 없음 = 혼자인 새 덱. ready 뒤 ensureDeck). 인스턴스의 ready 프로미스는 termTmux 로 세션 {id,name} 이 확정되면 resolve, plain 대체·spawn 실패·셸 종료면 reject — 카드 생성 동사가 새 세션 id 를 기다리는 통로 (onTmux 슬롯은 하나뿐이라 register 가 이미 차지). 실제 종료 코드가 있는 죽음(code ≠ null)은 스스로 목록에서 빠지도록 onExit 배선 — spawn 실패(code null)만 탭을 유지해 에러 출력을 읽게 한다
 }
 export fn toggleTerminal() {
   role: Ctrl+` — 터미널 탭이 없으면 createTerminal, 있으면 창 전체에서 가장 최근에 활성이었던 터미널 탭으로 (editors.focusTerminalTab + pendingFocus — 이미 활성이면 포커스만, 편집기 ↔ 터미널 왕복). 이력은 팩토리 안의 focusOrder — 활성 탭(덱이면 활성 카드 — editors.activeLeaf)이 터미널이 될 때마다 앞으로 (연 시각이 아니라 마지막 활성 시각, VS Code 와 같다), 인스턴스 제거(removeAt) 때 뺀다. 그룹 무관 — 사용자 결정 2026-09-09 (후보 2, ticket terminal-toggle-keys)
 }
 export fn attachTerminal(info, opts?) -> TerminalInstance? {
-  role: 사이드바 목록의 tmux 세션에 붙는다 — 이 창에 이미 열려 있으면 그 탭을 앞으로(newTab 이면 새 탭으로 하나 더 — 다중 attach). createTerminal(attach: id). 자리(at)·newTab 없이 붙이는데 info.host 가 있으면 그 탭의 카드로 연다 — host 가 이 창에 열려 있으면 그 자리, 없고 살아 있으면 host 를 탭으로 먼저 열고, host 세션이 없으면 같은 host 의 카드가 앉은 탭으로 모은다 (ticket superlite-card-control 2026-09-14, 배치일 뿐 수명 관계 없음). 팩토리 메서드의 opts.at 은 탭을 열 그룹·index — 워크스페이스 상태 복원(workspaceState)이 ctx.terminals 를 직접 불러 저장된 자리에 붙인다 (shim 은 newTab 만 받는다)
+  role: 사이드바 목록의 tmux 세션에 붙는다 — 이 창에 이미 열려 있으면 그 탭을 앞으로(newTab 이면 새 탭으로 하나 더 — 다중 attach). createTerminal(attach: id). 자리(at)·newTab 없이 붙이는데 같은 덱(TerminalInfo.deck, 와이어 v29)의 카드가 이 창에 이미 앉아 있으면 그 탭의 카드로 연다(cardPlaceFor), 없으면 탭으로. 덱은 통째로 온다 (ticket card-hierarchy, 사용자 결정 2026-09-22 — tmux 에서 window 를 붙이면 pane 이 따로 오지 않는 것과 같다): 어느 카드를 열든 attachDeck(deck, inst) 이 덱의 나머지 카드도 같은 탭에 붙이고, 다 붙인 뒤 보이는 것은 처음 것으로 되돌린다 (복원도 저장된 카드를 앉힌 뒤 이것으로 빠진 구성원을 채운다 — 팩토리 반환). 방금 만든 인스턴스는 tmux 정보(termTmux)가 늦게 와 "열려 있음" 대조에 안 걸리므로 attaching 맵이 기억한다 — 덱을 데려온 직후의 중복 열기를 이걸로 막는다. 팩토리 메서드의 opts.at 은 탭을 열 그룹·index, opts.deck:false 는 덱 자동 부착 끄기 — 워크스페이스 상태 복원(workspaceState)이 ctx.terminals 를 직접 불러 저장된 자리에 붙이며 덱도 스냅샷대로 되돌리므로 이 길을 끈다 (shim 은 newTab 만 받는다)
 }
 export fn refreshTerminals() {
   role: 목록 갱신 (listTerminals) — 지원 없는 백엔드는 빈 목록. 요청 실패는 빈 목록으로 두되 콘솔에 사유를 남긴다. 모드가 tmux 로 확정되면 팩토리가 3초 폴링을 시작한다 (활동바 배지가 늘 보이므로 사이드바가 닫혀 있어도 — ticket terminal-count-badge); 열기·닫기·종료·이름 바꾸기는 즉시 갱신
@@ -49,14 +49,26 @@ export fn requestKillTerminal(id) {
   role: 강제 종료 확인 (탭의 Ctrl+닫기) — tmux 세션이 없는 탭은 그냥 닫는다. localStorage superlite.terminalKillNoConfirm=1 이면 묻지 않고 종료. 아니면 dialog.confirm("종료" / "종료, 다시 묻지 않기" / Cancel — 보조 버튼이 종전 체크박스를 대신한다, OS 창에 체크박스가 없다) 뒤 killListed
 }
 export fn killListedTerminal(tmuxId) {
-  role: tmux 세션 종료 + 이 창의 해당 탭 닫기 + 목록 갱신
+  role: tmux 세션 하나 종료 + 이 창의 해당 탭·카드 닫기 + 목록 갱신. 덱의 다른 카드는 산다 — 덱의 마지막 카드였으면 덱 탭도 사라진다 (editors.closeTerminalTabs → closeCard)
+}
+export fn killDeckListed(deck) {
+  role: 덱 통째 종료 (와이어 v29 killDeck, ticket card-hierarchy, 사용자 결정 2026-09-22) — 덱 id 가 같은 세션 전부를 데몬이 죽이고 이 창의 그 탭·카드 인스턴스도 닫는다 + 목록 갱신. 사이드바 휴지통·Kill Deck 메뉴·모바일 세션 행이 부른다
 }
 export val imeDiag
 export fn pushImeDiag(line) {
   role: 임시 IME 진단 (ticket term-ime-toggle-stuck) — terminalHost 가 한/영 keydown 때와 조합 시작(compositionstart, ticket term-ime-window-topright) 때 활성 요소·textarea/조합 상자 위치·버퍼 상태·포커스 이후 경과와 native ime_probe 결과를 한 줄씩 넣는다 (상한 200, console 에도 남김). 팔레트 'Developer: Copy IME Diagnostics' 가 첫 줄에 복사 시각을 붙여 클립보드로 복사한다 (쓰기 실패로 옛 내용이 붙여져도 알아보게). 원인이 확정되면 지운다
 }
+export fn groupListedTerminal(tmuxId, group?) {
+  role: 카드 그룹 지정·해제 (와이어 v28) — 사이드바·카드 목록 UI 의 진입점, groupListed 로 위임
+}
+export fn groupListedTerminals(tmuxIds, group?) {
+  role: 여러 카드의 그룹을 한 번에 (그룹 이름 변경·그룹 통째 해제) — 목록 갱신은 마지막 한 번. 갱신이 세션 수만큼 프로세스를 띄우는 무거운 조회라 카드마다 부르면 그만큼 느려진다
+}
 export fn renameListedTerminal(tmuxId, name) {
-  role: 세션 이름 변경 + 열린 탭 제목 갱신
+  role: 세션 이름 변경 + 열린 카드 이름 갱신 (덱 탭 제목은 deckName 이 있으면 그쪽 — editors.refreshDeckTitle)
+}
+export fn renameDeckTerminal(deck, name) {
+  role: 덱 이름 변경 (와이어 v29 renameDeck — 구성원 전부에, ticket card-hierarchy) — 사이드바 행의 Rename (카드 둘 이상일 때). 세션 이름은 그대로고 탭 제목·사이드바 행이 따라간다
 }
 export fn closeRequestOf(id) -> string? {
   role: 인스턴스에 걸린 닫기 요청 사유 (없으면 null) — TerminalView 가 카드 안 상자를 그릴지 판정한다 (ticket superlite-card-control)
@@ -68,5 +80,9 @@ export fn disposeTerminal(id) {
   role: 세션 정리 + 목록 제거 + 탭 닫기 (탭 ×·셸 종료·세션 회수 공통 경로 — 탭 × 는 훅 경유라 탭이 이미 없어 closeTerminalTabs 가 no-op)
 }
 // 팩토리 전용 (ticket superlite-card-control, host.ts cardVerb 가 ctx.terminals 로 부른다):
-// hostTabFor(id) — 인스턴스가 앉은 탭 {groupId, tabId, activeCard} (카드면 호스트 탭, 탭이면 자기) — `card new` 가 요청자와 같은 탭에 카드를 붙이고 보던 카드를 되돌린다.
+// groupListed(tmuxId, group?) — 카드 그룹 지정·해제 (와이어 v28, ticket card-hierarchy) — backend.groupTerminal 뒤 목록 갱신. `superlite card group`·`ungroup`·`new --group` 이 부른다.
+// deckOf(tmuxId)·membersOf(deck) — 세션의 덱 id(목록이 모르면 자기 id — 혼자인 덱)와 덱 구성원.
+// ensureDeck(deck) — 카드가 둘이 되는 순간 덱이 겉으로 드러난다 (사용자 결정 2026-09-22: 카드 하나일 때는 덱이 표면에 안 보일 뿐): 카드 생성의 ready 뒤 목록을 읽어 구성원이 둘 이상인데 덱 이름이 없으면 `deck N`(이 워크스페이스의 `deck <숫자>` 중 최대 + 1)을, 이름은 있는데 새 카드에 아직 없으면 같은 이름을 backend.renameDeck(구성원 전부)으로 편다. 하나뿐이면 무동작.
+// syncTitles() — 목록을 읽을 때마다(refreshTerminals·listTerminalsFor) 인스턴스 제목(= 카드 이름)을 세션 이름에, 덱 탭의 deckName 을 목록의 deckName 에 맞춘다(editors.setDeckName — 탭 제목은 deckName ?? 첫 카드 이름). 다른 창·명령이 바꾼 이름도 다음 폴링에 따라온다. 종전 titleFor(덱 이름을 인스턴스 제목에)는 덱 탭으로 대체 (2026-09-23).
+// hostTabFor(id) — 인스턴스가 앉은 탭 {groupId, tabId, activeCard} (보통 덱 탭, 보통 탭의 카드면 그 탭; 옛 저장본의 그룹 직속 터미널 탭이면 자기) — `card new` 가 요청자와 같은 탭에 카드를 붙이고 보던 카드를 되돌린다.
 // requestClose(tmuxId, reason) — 닫기 요청 (사용자 결정 2026-09-13·14: `superlite card close` 는 즉시 종료가 아니다): 세션 이름에 [D] 를 붙이고(옛 wtree post-destroy 훅의 window 표시) 요청을 기록한다. 창 전체 모달이 아니라 그 카드가 보일 때 TerminalView 가 카드 영역 오른쪽 아래에 상자(닫기 / 거절 / x)를 그린다 — closeRequestOf·answerCloseRequest. 이 창의 메모리 상태라 새로고침이면 잊는다 ([D] 이름은 tmux 에 남는다)

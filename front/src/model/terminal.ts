@@ -104,17 +104,75 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   });
 
   /** opts.cwd (와이어 v25): 새 셸의 작업 폴더 — 카드 생성 동사가 워크트리를 준다. 없으면 root.
-   *  카드(at.host)면 그 탭의 터미널 세션 id 를 host 로 넘긴다 — 새 세션 환경에 남아 사이드바 목록이 같은 탭의 카드로 묶는다.
-   *  탭이 터미널이 아니면(파일 탭의 카드) 묶을 세션이 없어 넘기지 않는다 */
+   *  카드(at.host)면 그 탭의 터미널이 속한 덱 id 를 넘긴다 (와이어 v29) — 새 세션 환경에 남아 같은 덱의 카드가 된다.
+   *  탭이 터미널이 아니면(파일 탭의 카드) 덱이 없어 넘기지 않는다 — 그 세션은 혼자인 새 덱 */
   function createTerminal(at?: TerminalTabAt, opts: { cwd?: string } = {}): TerminalInstance {
-    const host = at?.host !== undefined ? tabTmuxOf(at.host) : undefined;
-    return register(backend.createTerminal(80, 24, undefined, opts.cwd, host), 'bash', undefined, at);
+    const tmuxId = at?.host !== undefined ? tabTmuxOf(at.host) : undefined;
+    const deck = tmuxId !== undefined ? deckOf(tmuxId) : undefined;
+    const inst = register(backend.createTerminal(80, 24, undefined, opts.cwd, deck), 'bash', undefined, at);
+    if (deck !== undefined) void inst.ready.then(() => ensureDeck(deck)).catch((e: unknown) => notify('error', `Deck name: ${errText(e)}`));
+    return inst;
   }
-  /** 탭 id 의 터미널 세션 id — 터미널 탭이 아니거나 tmux 가 아니면 undefined */
+
+  /** 세션의 덱 id — 목록이 모르면(방금 만들어 폴링 전) 자기 id (혼자인 덱은 덱 id 가 곧 세션 id 다) */
+  function deckOf(tmuxId: string): string {
+    return state.list.find((t) => t.id === tmuxId)?.deck ?? tmuxId;
+  }
+  function membersOf(deck: string): TerminalInfo[] {
+    return state.list.filter((t) => t.deck === deck);
+  }
+
+  /** 카드가 둘이 되는 순간 덱이 겉으로 드러난다 (ticket card-hierarchy, 사용자 결정 2026-09-22) — 덱에 이름이 없으면 `deck N` 을
+   *  붙인다. N 은 이 워크스페이스에서 `deck <숫자>` 꼴 이름 중 가장 큰 수 + 1. 이름은 구성원 전부의 세션 환경(와이어 v29)에 남아
+   *  사이드바 행·탭 제목이 세션 이름 대신 이것을 보인다. 이미 이름이 있는데 새 카드에 아직 없으면 같은 이름을 다시 편다.
+   *  카드가 하나뿐이면 아무것도 하지 않는다 — 혼자인 덱은 세션 이름이 그대로 보인다 */
+  async function ensureDeck(deck: string): Promise<void> {
+    if (!backend.renameDeck) return;
+    await refreshTerminals();
+    const members = membersOf(deck);
+    if (members.length < 2) return;
+    let name = members.find((m) => m.deckName !== null)?.deckName;
+    if (name === undefined) {
+      const n = state.list.reduce((max, t) => {
+        const m = /^deck (\d+)$/.exec(t.deckName ?? '');
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, 0) + 1;
+      name = `deck ${n}`;
+    } else if (members.every((m) => m.deckName === name)) {
+      return;
+    }
+    await backend.renameDeck(deck, name);
+    await refreshTerminals();
+  }
+
+  /** 덱 이름 바꾸기 (사이드바 행의 Rename) — 세션 이름은 그대로, 탭 제목은 syncTitles 가 따라간다 */
+  async function renameDeck(deck: string, name: string): Promise<void> {
+    if (!backend.renameDeck) throw new Error('이 세션의 백엔드는 덱 이름을 지원하지 않는다');
+    await backend.renameDeck(deck, name);
+    await refreshTerminals();
+  }
+
+  /** 목록을 읽은 뒤 열린 인스턴스의 이름(카드 = 세션 이름)과 덱 탭의 덱 이름을 목록에 맞춘다 — 다른 창·명령이 바꾼 이름도
+   *  다음 폴링에 따라온다. 덱 이름은 탭 제목에만 (deckName ?? 첫 카드 이름, editors.refreshDeckTitle) — 카드 행은 세션 이름 */
+  function syncTitles(): void {
+    for (const t of terminals.list) {
+      if (!t.tmux) continue;
+      if (t.title !== t.tmux.name) {
+        t.title = t.tmux.name;
+        editorsM.renameTerminalTab(t.id, t.title);
+      }
+      const seat = hostTabFor(t.id);
+      if (seat) editorsM.setDeckName(seat.tabId, state.list.find((x) => x.id === t.tmux!.id)?.deckName ?? null);
+    }
+  }
+  /** 탭 id 의 터미널 세션 id — 덱 탭이면 첫 터미널 카드의 세션 (새 카드가 그 덱에 들어간다), 아니면 undefined */
   function tabTmuxOf(tabId: string): string | undefined {
     for (const g of editorsM.editors.groups) {
       const t = g.tabs.find((x) => x.id === tabId);
-      if (t) return t.kind === 'terminal' ? terminals.list.find((x) => x.id === t.term)?.tmux?.id : undefined;
+      if (!t) continue;
+      if (t.kind === 'terminal') return terminals.list.find((x) => x.id === t.term)?.tmux?.id;
+      const first = t.kind === 'deck' ? t.cards.tabs.find((c) => c.kind === 'terminal') : undefined;
+      return first?.kind === 'terminal' ? terminals.list.find((x) => x.id === first.term)?.tmux?.id : undefined;
     }
     return undefined;
   }
@@ -133,39 +191,64 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
 
   /** 사이드바 목록의 세션에 붙는다 — 이 창에 이미 열려 있으면 그 탭을 앞으로 (같은 세션을 두 탭으로
    *  보려면 새 탭 옵션 — 컨텍스트 메뉴). tmux 가 다중 attach 를 지원하므로 다른 창·PC 와 동시에 본다 */
-  function attachTerminal(info: TerminalInfo, opts: { newTab?: boolean; at?: TerminalTabAt } = {}): TerminalInstance | null {
+  function attachTerminal(info: TerminalInfo, opts: { newTab?: boolean; at?: TerminalTabAt; deck?: boolean } = {}): TerminalInstance | null {
     if (!opts.newTab) {
-      const open = terminals.list.find((t) => t.tmux?.id === info.id);
+      const open = openOrOpening(info.id);
       if (open) {
         editorsM.focusTerminalTab(open.id);
         return open;
       }
     }
     const at = opts.at ?? (opts.newTab ? undefined : cardPlaceFor(info));
-    return register(backend.createTerminal(80, 24, info.id), info.name, undefined, at);
+    // cardPlaceFor 가 호스트를 열며 덱을 통째로 데려왔으면 이 세션도 이미 붙는 중이다 — 두 번 열지 않고 그 카드로 간다
+    if (!opts.newTab) {
+      const already = openOrOpening(info.id);
+      if (already) {
+        editorsM.focusTerminalTab(already.id);
+        return already;
+      }
+    }
+    const inst = attachOne(info, at);
+    // 복원(workspaceState)은 덱까지 스냅샷대로 되돌리므로 deck:false 로 이 길을 끈다 — 켜 두면 같은 카드가 두 번 열린다
+    if (opts.deck !== false) attachDeck(info.deck, inst.id);
+    return inst;
   }
 
-  /** 사이드바에서 자리 없이 붙일 때 — host(와이어 v25)가 있으면 그 탭의 카드로 연다. host 가 이 창에 없고 살아 있으면
-   *  host 를 탭으로 먼저 열고, host 세션이 없으면 같은 host 의 카드가 이미 앉은 탭으로 모은다. 어디도 없으면 탭으로.
-   *  배치일 뿐 수명 관계는 없다 (ticket superlite-card-control, 사용자 결정 2026-09-14) */
-  function cardPlaceFor(info: TerminalInfo): TerminalTabAt | undefined {
-    if (!info.host) return undefined;
-    const seat = (id: number): TerminalTabAt | undefined => {
-      const h = hostTabFor(id);
-      return h ? { groupId: h.groupId, host: h.tabId } : undefined;
-    };
-    const openInst = (tmuxId: string) => terminals.list.find((t) => t.tmux?.id === tmuxId);
-    const hostInst = openInst(info.host);
-    if (hostInst) return seat(hostInst.id);
-    const hostInfo = state.list.find((t) => t.id === info.host);
-    if (hostInfo) {
-      const inst = attachTerminal(hostInfo, { at: {} });
-      return inst ? seat(inst.id) : undefined;
+  /** 이 창에서 그 tmux 세션을 보고 있는(또는 막 붙는 중인) 인스턴스 — tmux 정보는 termTmux 로 늦게 오므로, 방금 만든
+   *  것은 attaching 이 기억한다. 이게 없으면 덱을 데려온 직후의 중복 열기를 못 막는다 */
+  function openOrOpening(tmuxId: string): TerminalInstance | undefined {
+    return terminals.list.find((t) => t.tmux?.id === tmuxId) ?? attaching.get(tmuxId);
+  }
+  const attaching = new Map<string, TerminalInstance>();
+  function attachOne(info: TerminalInfo, at?: TerminalTabAt): TerminalInstance {
+    const inst = register(backend.createTerminal(80, 24, info.id), info.name, undefined, at);
+    attaching.set(info.id, inst);
+    void inst.ready.catch(() => {}).finally(() => attaching.delete(info.id));
+    return inst;
+  }
+
+  /** 덱은 통째로 — tmux 에서 window 를 붙이면 pane 이 따로 오지 않고 함께 오듯, 덱의 카드 하나를 열면 나머지 카드도 같은 탭에
+   *  붙는다 (사용자 결정 2026-09-22). 이미 이 창에 열린 것은 건너뛰고, 다 붙인 뒤 보이는 것은 처음 연 카드로 되돌린다 —
+   *  마지막에 붙은 카드가 화면을 가져가지 않게. 복원(workspaceState)도 저장된 카드를 앉힌 뒤 빠진 구성원을 이것으로 채운다 */
+  function attachDeck(deck: string, instId: number): void {
+    const seat = hostTabFor(instId);
+    if (!seat) return;
+    let added = false;
+    for (const member of membersOf(deck)) {
+      if (openOrOpening(member.id)) continue;
+      attachOne(member, { groupId: seat.groupId, host: seat.tabId });
+      added = true;
     }
-    for (const sib of state.list) {
-      if (sib.id === info.id || sib.host !== info.host) continue;
-      const inst = openInst(sib.id);
-      if (inst) return seat(inst.id);
+    if (added) editorsM.setActiveCard(seat.groupId, seat.tabId, seat.activeCard);
+  }
+
+  /** 사이드바에서 자리 없이 붙일 때 — 같은 덱의 카드가 이 창에 이미 앉아 있으면 그 탭의 카드로 연다. 없으면 탭으로 (attachDeck 이
+   *  나머지 카드를 데려온다) */
+  function cardPlaceFor(info: TerminalInfo): TerminalTabAt | undefined {
+    for (const inst of terminals.list) {
+      if (inst.tmux === undefined || inst.tmux.id === info.id || deckOf(inst.tmux.id) !== info.deck) continue;
+      const h = hostTabFor(inst.id);
+      if (h) return { groupId: h.groupId, host: h.tabId };
     }
     return undefined;
   }
@@ -189,7 +272,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
       if (info) {
         r.tmux = info;
         r.title = info.name;
-        editorsM.renameTerminalTab(inst.id, info.name);
+        editorsM.renameTerminalTab(inst.id, r.title);
         // tmux 가 다시 되면 이전 실패 배지를 내린다 — 종전엔 onTerminalMode(재접속)만 비워 세션 끝까지 남았다
         state.error = null;
         void refreshTerminals();
@@ -219,24 +302,22 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     return { term: t.session.id, title: t.title, buffer: serializeBuffer?.(t.id) ?? '', ...placeOf(t.id), ...(t.tmux ? { tmux: t.tmux } : {}) };
   }
 
-  /** 이 인스턴스의 자리 — 카드면 붙은 탭(host 탭 id, 터미널 탭이면 hostTerm 데몬 id), 탭이면 그 탭의 터미널 아닌 카드들.
+  /** 이 인스턴스의 자리 — 덱 탭의 첫 터미널 카드면 자리 없이(받는 쪽이 새 덱을 만든다) 그 덱의 터미널 아닌 카드들을, 그 뒤
+   *  카드면 hostTerm(첫 터미널 카드의 데몬 id — 인스턴스 id 는 창마다 다르다), 보통 탭의 카드면 host 탭 id.
    *  스냅샷이 실어 받는 쪽이 같은 자리에 되돌린다 (탭이 이미 떼어졌으면 빈 값 — sessions 가 직접 채운다) */
   function placeOf(id: number): Pick<TerminalSnapshot, 'host' | 'hostTerm' | 'cards'> {
     for (const g of editorsM.editors.groups) {
       for (const t of g.tabs) {
         if (t.kind === 'terminal' && t.term === id) return cardsOf(t.cards);
-        if (t.cards?.tabs.some((c) => c.kind === 'terminal' && c.term === id)) return hostRef(t);
+        if (!t.cards?.tabs.some((c) => c.kind === 'terminal' && c.term === id)) continue;
+        if (t.kind !== 'deck') return { host: t.id };
+        const first = t.cards.tabs.find((c) => c.kind === 'terminal');
+        if (first?.kind === 'terminal' && first.term === id) return cardsOf(t.cards);
+        const inst = first?.kind === 'terminal' ? terminals.list.find((x) => x.id === first.term) : undefined;
+        return inst ? { hostTerm: inst.session.id } : {};
       }
     }
     return {};
-  }
-  /** 탭을 host 참조로 — 터미널 탭은 데몬 term id 로 (인스턴스 id 는 창마다 다르다) */
-  function hostRef(t: { kind: string; id: string; term?: number }): Pick<TerminalSnapshot, 'host' | 'hostTerm'> {
-    if (t.kind === 'terminal' && t.term !== undefined) {
-      const inst = terminals.list.find((x) => x.id === t.term);
-      if (inst) return { hostTerm: inst.session.id };
-    }
-    return { host: t.id };
   }
   /** 터미널 아닌 카드만 (JSON 왕복 가능한 사본) — 없으면 빈 객체 */
   function cardsOf(cards: CardSet | undefined): Pick<TerminalSnapshot, 'cards'> {
@@ -280,8 +361,9 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     const adopt = (s: TerminalSnapshot, place?: TerminalTabAt) => {
       const session = backend.adoptTerminal!(from ? { from: { session: from, term: s.term } } : { term: s.term });
       const inst = register(session, s.title, s.buffer, place, s.tmux);
-      tabIdByTerm.set(s.term, `terminal:${inst.id}`);
-      if (s.cards) editorsM.attachCards(`terminal:${inst.id}`, s.cards);
+      const seat = hostTabFor(inst.id)?.tabId ?? `terminal:${inst.id}`; // 덱 탭 id — 카드였던 것이 이 탭으로 온다
+      tabIdByTerm.set(s.term, seat);
+      if (s.cards) editorsM.attachCards(seat, s.cards);
     };
     for (const s of snaps) if (s.host === undefined && s.hostTerm === undefined) adopt(s, at);
     for (const s of snaps) {
@@ -291,7 +373,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     }
   }
 
-  /** 인스턴스가 앉은 탭 — 카드면 붙은 호스트 탭, 탭이면 자기 탭 (ticket superlite-card-control: `card new` 가 요청자
+  /** 인스턴스가 앉은 탭 — 보통 덱 탭, 보통 탭의 카드면 그 탭 (ticket superlite-card-control: `card new` 가 요청자
    *  터미널과 같은 탭에 카드를 붙인다). 이 창에 없으면 null */
   function hostTabFor(id: number): { groupId: number; tabId: string; activeCard: string | null } | null {
     for (const g of editorsM.editors.groups) {
@@ -348,6 +430,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
       return [];
     });
     agent.reconcile(state.list);
+    syncTitles();
   }
 
   /** 복원용 목록 조회 (workspaceState) — 조회가 실패(예외)하면 500ms·1s·2s·4s 백오프로 재시도한다 (약 8초 —
@@ -362,6 +445,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
       try {
         state.list = await backend.listTerminals();
         agent.reconcile(state.list);
+        syncTitles();
         return state.list;
       } catch (e) {
         if (i >= backoff.length) throw e;
@@ -395,7 +479,8 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     await killListed(tmuxId);
   }
 
-  /** tmux 세션 종료 — 이 창의 탭도 닫는다 (클라이언트는 어차피 서버가 끊는다) */
+  /** tmux 세션 하나 종료 — 이 창의 그 탭·카드도 닫는다 (클라이언트는 어차피 서버가 끊는다). 덱의 다른 카드는 산다 — 탭 자리를
+   *  덱의 마지막 카드였으면 덱 탭도 사라진다 (closeTerminalTabs → closeCard) */
   async function killListed(tmuxId: string): Promise<void> {
     try {
       await backend.killTerminal?.(tmuxId);
@@ -406,6 +491,33 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     void refreshTerminals();
   }
 
+  /** 덱 통째 종료 (와이어 v29, ticket card-hierarchy, 사용자 결정 2026-09-22) — 덱 id 가 같은 세션 전부를 데몬이 죽이고, 이 창의
+   *  그 탭·카드도 닫는다. 사이드바 휴지통·Kill Deck 메뉴가 부른다 */
+  async function killDeck(deck: string): Promise<void> {
+    const gone = new Set(membersOf(deck).map((t) => t.id));
+    try {
+      await backend.killDeck?.(deck);
+    } catch (e) {
+      notify('error', `Kill deck: ${errText(e)}`);
+    }
+    for (const t of terminals.list.filter((t) => t.tmux !== undefined && gone.has(t.tmux.id))) disposeTerminal(t.id);
+    void refreshTerminals();
+  }
+
+  /** 카드 그룹 지정·해제 (와이어 v28, ticket card-hierarchy) — `superlite group`·`ungroup`·카드 목록 드래그가 부른다 */
+  function groupListed(tmuxId: string, group: string | null): Promise<void> {
+    return groupListedMany([tmuxId], group);
+  }
+
+  /** 여러 카드의 그룹을 한 번에 (그룹 이름 변경·그룹 통째 해제) — 목록 갱신은 마지막 한 번. 갱신은 세션 수만큼
+   *  프로세스를 띄우는 무거운 조회라 카드마다 부르면 그만큼 느려진다 */
+  async function groupListedMany(tmuxIds: string[], group: string | null): Promise<void> {
+    if (!backend.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
+    for (const id of tmuxIds) await backend.groupTerminal(id, group);
+    await refreshTerminals();
+  }
+
+  /** tmux 세션 이름 바꾸기 — 덱 이름이 있으면 제목은 그쪽이 우선이라 그대로다 (syncTitles) */
   async function renameListed(tmuxId: string, name: string): Promise<void> {
     try {
       await backend.renameTerminal?.(tmuxId, name);
@@ -415,7 +527,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     for (const t of terminals.list.filter((t) => t.tmux?.id === tmuxId)) {
       t.tmux = { id: tmuxId, name };
       t.title = name;
-      editorsM.renameTerminalTab(t.id, name);
+      editorsM.renameTerminalTab(t.id, t.title);
     }
     void refreshTerminals();
   }
@@ -446,8 +558,8 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   });
 
   return {
-    terminals, state, agent, createTerminal, toggleTerminal, attachTerminal, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
-    refreshTerminals, listTerminalsFor, requestKill, killListed, renameListed, hostTabFor, requestClose, closeRequestOf, answerClose,
+    terminals, state, agent, createTerminal, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
+    refreshTerminals, listTerminalsFor, requestKill, killListed, killDeck, renameListed, renameDeck, groupListed, groupListedMany, hostTabFor, requestClose, closeRequestOf, answerClose,
   };
 }
 
@@ -460,6 +572,7 @@ function clampTerminalZoom(percent: number): number {
   return Math.min(EDITOR_ZOOM_MAX, Math.max(EDITOR_ZOOM_MIN, snapped));
 }
 export const terminalView = reactive({ zoom: loadWindowZoom(TERMINAL_ZOOM_KEY) });
+
 export function setTerminalZoom(percent: number): void {
   terminalView.zoom = clampTerminalZoom(percent);
   saveWindowZoom(TERMINAL_ZOOM_KEY, terminalView.zoom);
@@ -491,8 +604,15 @@ export const attachTerminal = (info: TerminalInfo, opts?: { newTab?: boolean; at
 export const refreshTerminals = (): Promise<void> => ctx().terminals.refreshTerminals();
 export const requestKillTerminal = (id: number): void => ctx().terminals.requestKill(id);
 export const killListedTerminal = (tmuxId: string): Promise<void> => ctx().terminals.killListed(tmuxId);
+export const killDeckListed = (deck: string): Promise<void> => ctx().terminals.killDeck(deck);
+export const groupListedTerminal = (tmuxId: string, group: string | null): Promise<void> =>
+  ctx().terminals.groupListed(tmuxId, group);
+export const groupListedTerminals = (tmuxIds: string[], group: string | null): Promise<void> =>
+  ctx().terminals.groupListedMany(tmuxIds, group);
 export const renameListedTerminal = (tmuxId: string, name: string): Promise<void> =>
   ctx().terminals.renameListed(tmuxId, name);
+export const renameDeckTerminal = (deck: string, name: string): Promise<void> =>
+  ctx().terminals.renameDeck(deck, name);
 export const closeRequestOf = (id: number): string | null => ctx().terminals.closeRequestOf(id);
 export const answerCloseRequest = (id: number, close: boolean): Promise<void> => ctx().terminals.answerClose(id, close);
 

@@ -79,6 +79,26 @@ export interface TerminalTab extends WithCards {
   term: number;
 }
 
+/** 덱 탭 (ticket card-hierarchy, 사용자 결정 2026-09-23 "한 탭 = 덱 하나") — 자기 내용이 없고 카드 목록만 있는 탭. 터미널은 전부
+ *  이 탭의 카드로 열린다 (그룹 탭 목록에 TerminalTab 이 직접 서지 않는다 — 종전엔 탭을 든 터미널이 특별해 첫 카드가 고정됐다).
+ *  카드가 하나면 덱이 겉으로 드러나지 않는다 — 제목이 그 카드의 이름. 이름 규칙: deckName 은 null 로 시작, 둘째 카드가 생길 때
+ *  데몬이 `deck N` 을 붙이고(null 일 때만) 그 뒤엔 카드가 하나로 줄어도 유지한다. name(탭 제목) = deckName ?? 첫 카드 이름
+ *  (refreshDeckTitle). 마지막 카드가 닫히면 탭이 사라진다. 카드 종류는 Card 전부를 받을 수 있게 두되 지금 진입점은 터미널뿐 —
+ *  "모든 탭을 덱으로" 는 별도 ticket. 창 이동·복원은 카드(터미널 스냅샷)로만 실리고 덱 탭은 받는 쪽이 다시 만든다 */
+export interface DeckTab {
+  kind: 'deck';
+  /** 'deck:'+n (이 창 안 일련번호 — tmux 덱 열쇠는 카드의 세션 환경이 안다, 창마다 다르다) */
+  id: string;
+  path: '';
+  /** 탭 제목 — deckName ?? 첫 카드 이름 */
+  name: string;
+  dirty: false;
+  preview: false;
+  /** 덱 이름 (tmux ENV_DECK, 와이어 v29) — model/terminal 의 syncTitles 가 목록에서 맞춘다 */
+  deckName: string | null;
+  cards: CardSet;
+}
+
 /** 폴더 탭 — 탐색기 폴더를 메인 영역으로 끌어오면 yazi 식 3열(부모/현재/미리보기) 탐색 화면이
  *  탭으로 열린다 (explorer-folder-tab). path 는 현재 폴더('' = 루트) — 탭 안 이동(navigateFolderTab)이
  *  id·path·name 을 같이 바꾼다. 문서 없음, dirty·preview 없음. 커서는 path 키 folderView 맵 */
@@ -169,7 +189,7 @@ export interface DownloadsTab extends WithCards {
   preview: boolean;
 }
 
-export type Tab = FileTab | DiffTab | HexTab | PreviewTab | TerminalTab | FolderTab | UrlTab | SettingsTab | DownloadsTab;
+export type Tab = FileTab | DiffTab | HexTab | PreviewTab | TerminalTab | DeckTab | FolderTab | UrlTab | SettingsTab | DownloadsTab;
 
 /** hex 뷰어 청크 크기 — 범위 읽기(readFile offset) 단위. 4KB 이상이라 항상 payload 프레임으로 온다 */
 export const HEX_CHUNK = 64 * 1024;
@@ -552,7 +572,20 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
     cards.activeTabId = card.id;
     group.activeTabId = tab.id;
     editors.activeGroupId = group.id;
+    if (tab.kind === 'deck') refreshDeckTitle(tab);
     return true;
+  }
+
+  /** 덱 탭 제목 — deckName 이 있으면 그것, 없으면 첫 카드의 이름 (카드가 하나면 덱이 드러나지 않는다) */
+  function refreshDeckTitle(t: DeckTab): void {
+    t.name = t.deckName ?? t.cards.tabs[0]?.name ?? 'deck';
+  }
+  /** 덱 이름 반영 — model/terminal 이 tmux 목록의 deckName 을 덱 탭에 맞춘다 (창 밖에서 바뀐 이름도 폴링에 따라온다) */
+  function setDeckName(tabId: string, deckName: string | null): void {
+    const t = hostOf(tabId)?.tab;
+    if (t?.kind !== 'deck' || t.deckName === deckName) return;
+    t.deckName = deckName;
+    refreshDeckTitle(t);
   }
 
   /** 복원·핸드오프가 넘어온 카드 묶음을 탭에 붙인다 — 이미 카드가 있으면 뒤에 잇는다. 문서 없는 카드는 읽기 시작 */
@@ -571,6 +604,7 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
       mine.tabs.push(c);
     }
     if (cards.activeTabId !== null && mine.tabs.some((t) => t.id === cards.activeTabId)) mine.activeTabId = cards.activeTabId;
+    if (tab.kind === 'deck') refreshDeckTitle(tab);
     return true;
   }
 
@@ -579,10 +613,26 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
     const found = hostOf(hostTabId, groupId);
     if (!found?.tab.cards) return;
     if (cardId !== null && !found.tab.cards.tabs.some((t) => t.id === cardId)) return;
+    if (cardId === null && found.tab.kind === 'deck') return; // 덱은 자기 본문이 없다 — 활성 카드가 늘 하나
     found.tab.cards.activeTabId = cardId;
     found.group.activeTabId = hostTabId;
     editors.activeGroupId = groupId;
     editors.pendingFocus = true;
+  }
+
+  /** 카드 자리 옮기기 (ticket card-hierarchy) — 카드 목록 안 재배치. target 은 기준 카드와 앞뒤(after), null 이면 맨 앞.
+   *  활성 카드는 id 로 가리키므로 순서가 바뀌어도 그대로다. 그룹은 tmux 세션 환경이라 여기 관여하지 않는다 —
+   *  목록 UI 가 자리의 그룹으로 groupTerminal 을 따로 부른다 */
+  function moveCards(groupId: number, hostTabId: string, cardIds: string[], target: { id: string; after: boolean } | null): void {
+    const cards = hostOf(hostTabId, groupId)?.tab.cards;
+    if (!cards || cardIds.length === 0 || (target !== null && cardIds.includes(target.id))) return;
+    const moving = cards.tabs.filter((t) => cardIds.includes(t.id));
+    if (moving.length === 0) return;
+    cards.tabs = cards.tabs.filter((t) => !cardIds.includes(t.id));
+    const at = target === null ? -1 : cards.tabs.findIndex((t) => t.id === target.id);
+    cards.tabs.splice(target === null ? 0 : at < 0 ? cards.tabs.length : at + (target.after ? 1 : 0), 0, ...moving);
+    const tab = hostOf(hostTabId, groupId)?.tab;
+    if (tab?.kind === 'deck') refreshDeckTitle(tab);
   }
 
   /** 카드 닫기 (목록의 ×) — closeTab 과 같은 확인 규칙. 마지막 카드가 닫히면 cards 가 사라진다 */
@@ -590,7 +640,13 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
     const found = hostOf(hostTabId, groupId);
     if (!found?.tab.cards) return;
     closeIn(found.tab.cards, { groupId, tabId: cardId, hostTabId }, force);
-    if (found.tab.cards.tabs.length === 0) delete found.tab.cards;
+    if (found.tab.kind === 'deck') {
+      // 덱은 카드가 없으면 사라진다 (사용자 결정 2026-09-23) — 카드가 남았으면 제목만 다시
+      if (found.tab.cards.tabs.length === 0) closeTab(groupId, found.tab.id, true);
+      else refreshDeckTitle(found.tab);
+    } else if (found.tab.cards.tabs.length === 0) {
+      delete found.tab.cards; // 보통 탭의 마지막 카드 — 카드 목록이 걷힌다
+    }
   }
 
   /** 활성 탭에 활성 카드가 있으면 그 카드, 아니면 활성 탭 — 실제로 본문에 보이는 것 (statusbar·terminal 포커스 이력이 본다) */
@@ -600,23 +656,27 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
     return t.cards.tabs.find((c) => c.id === t.cards!.activeTabId) ?? t;
   }
 
-  /** 터미널 탭 열기 — model/terminal 의 register 가 부른다. at.host 면 그 탭의 카드로(못 찾으면 탭으로), 아니면 at 그룹·index
-   *  (기본 활성 그룹 끝) */
+  /** 터미널 열기 — model/terminal 의 register 가 부른다. at.host 면 그 탭의 카드로(못 찾으면 새 덱), 아니면 at 그룹·index
+   *  (기본 활성 그룹 끝)에 새 덱 탭을 만들어 그 첫 카드로. 터미널은 언제나 카드다 (덱 탭, 사용자 결정 2026-09-23) */
+  let nextDeckId = 1;
   function openTerminalTab(term: number, name: string, at?: { groupId?: number; index?: number; host?: string }): void {
     const tab: TerminalTab = { kind: 'terminal', id: `terminal:${term}`, path: '', name, dirty: false, preview: false, term };
     if (at?.host !== undefined && addCard(at.host, tab, { groupId: at.groupId, index: at.index })) return;
+    const deck: DeckTab = { kind: 'deck', id: `deck:${nextDeckId++}`, path: '', name, dirty: false, preview: false, deckName: null, cards: { tabs: [tab], activeTabId: tab.id } };
     const group = (at?.groupId !== undefined ? editors.groups.find((g) => g.id === at.groupId) : undefined) ?? activeGroup();
-    group.tabs.splice(Math.min(at?.index ?? openIndex(group), group.tabs.length), 0, tab);
-    activate(group, tab.id);
+    group.tabs.splice(Math.min(at?.index ?? openIndex(group), group.tabs.length), 0, deck);
+    activate(group, deck.id);
     editors.activeGroupId = group.id;
   }
 
   /** 터미널 탭 제목 갱신 — tmux 세션 이름이 오면(termTmux) 'bash' 자리에 들어간다 (카드 포함) */
   function renameTerminalTab(term: number, name: string): void {
-    for (const { holder } of holders()) {
+    for (const { holder, hostTabId } of holders()) {
       for (const t of holder.tabs) {
         if (t.kind === 'terminal' && t.term === term) t.name = name;
       }
+      const host = hostTabId !== undefined ? hostOf(hostTabId)?.tab : undefined;
+      if (host?.kind === 'deck') refreshDeckTitle(host);
     }
   }
 
@@ -640,6 +700,7 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
     for (const { groupId, holder, hostTabId } of holders()) {
       for (const t of [...holder.tabs]) {
         if (t.kind !== 'terminal' || t.term !== term) continue;
+        // 카드(덱 탭이면 마지막 카드가 빠질 때 탭도 사라진다 — closeCard). 그룹에 직접 선 터미널 탭은 옛 저장본 호환
         if (hostTabId !== undefined) closeCard(groupId, hostTabId, t.id, true);
         else closeTab(groupId, t.id, true);
       }
@@ -1631,7 +1692,7 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
     const emptied: number[] = [];
     for (const g of s.groups) {
       const n = g.tabs.length;
-      g.tabs = g.tabs.filter((t) => t.kind !== 'terminal');
+      g.tabs = g.tabs.filter((t) => t.kind !== 'terminal' && t.kind !== 'deck'); // 덱 탭도 — 카드(터미널)가 다시 열며 덱을 새로 만든다
       if (n > 0 && g.tabs.length === 0) emptied.push(g.id);
       if (g.activeTabId !== null && !g.tabs.some((t) => t.id === g.activeTabId)) g.activeTabId = g.tabs[0]?.id ?? null;
       // 탭의 터미널 카드도 같은 이유로 — adoptTerminals 가 host 탭 id 로 카드를 되돌린다
@@ -1654,7 +1715,7 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
   function stripTerminalCards(t: Tab): void {
     if (!t.cards) return;
     t.cards.tabs = t.cards.tabs.filter((c) => c.kind !== 'terminal');
-    if (t.cards.tabs.length === 0) delete t.cards;
+    if (t.cards.tabs.length === 0 && t.kind !== 'terminal' && t.kind !== 'deck') delete t.cards;
     else if (t.cards.activeTabId !== null && !t.cards.tabs.some((c) => c.id === t.cards!.activeTabId)) t.cards.activeTabId = null;
   }
 
@@ -1691,7 +1752,7 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
             if (t.path === tab.path && takeFrom(holder, t.id) && hostTabId === undefined) collapseIfEmpty(groupId);
           }
         }
-        for (const g of editors.groups) for (const t of g.tabs) if (t.cards?.tabs.length === 0) delete t.cards;
+        for (const g of editors.groups) for (const t of g.tabs) if (t.cards?.tabs.length === 0 && t.kind !== 'terminal' && t.kind !== 'deck') delete t.cards;
         viewStates.delete(tab.path);
       } finally {
         for (const id of ids) editors.loadingTabs.delete(id);
@@ -1723,8 +1784,8 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
       releaseDoc(c.path);
     }
     const extra = docs.length ? { docs } : {};
-    if (tab.kind === 'terminal' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads') {
-      // 문서가 없다 — 탭만 뗀다. PTY 스냅샷·해제는 호출측(sessions)이 terminals 로 한다. URL 탭은 url 만 실린다
+    if (tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads') {
+      // 문서가 없다 — 탭만 뗀다. PTY 스냅샷·해제는 호출측(sessions)이 terminals 로 한다 (덱은 카드 스냅샷으로). URL 탭은 url 만 실린다
       collapseIfEmpty(groupId);
       return { tab, doc: null, ...extra };
     }
@@ -1738,7 +1799,7 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
    *  이 세션이 같은 문서를 이미 열고 있으면 이쪽 버퍼를 유지한다 (같은 root 라 같은 파일 —
    *  두 버퍼 중 하나는 잃는데, 받는 쪽이 보고 있던 것을 지킨다). 같은 탭이 이미 있으면 활성화만 */
   function acceptTab(h: TabHandoff, groupId?: number, index?: number): void {
-    if (h.tab.kind === 'terminal') return; // 터미널은 adoptTerminals 가 새 인스턴스로 탭을 연다 (카드는 스냅샷의 cards 로)
+    if (h.tab.kind === 'terminal' || h.tab.kind === 'deck') return; // 터미널·덱은 adoptTerminals 가 새 인스턴스로 다시 연다 (카드는 스냅샷의 cards 로)
     const group = (groupId !== undefined ? editors.groups.find((g) => g.id === groupId) : undefined) ?? activeGroup();
     // 카드 문서는 이쪽에 없는 것만 받는다 (있으면 이쪽 버퍼 유지). 카드 자체는 탭을 붙인 뒤 attachCards 로 — 터미널 카드는
     // 걷어내고 adoptTerminals 가 host 탭 id 로 되돌린다
@@ -1778,8 +1839,8 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
     splitGroup, closeEmptyGroup, toggleGroupLock, setGroupOpenPriority, updateContent, setOrphaned, remapPaths, closePathTabs,
     reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, indentOf,
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
-    openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, focusTerminalTab, setRemoteOpener,
-    addCard, attachCards, setActiveCard, closeCard, activeLeaf,
+    openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
+    addCard, attachCards, setActiveCard, moveCards, closeCard, activeLeaf,
   };
 }
 
@@ -1866,6 +1927,8 @@ export const addCard = (hostTabId: string, card: Card, opts?: { groupId?: number
 export const attachCards = (hostTabId: string, cards: CardSet, groupId?: number): boolean => ctx().editors.attachCards(hostTabId, cards, groupId);
 export const setActiveCard = (groupId: number, hostTabId: string, cardId: string | null): void =>
   ctx().editors.setActiveCard(groupId, hostTabId, cardId);
+export const moveCards = (groupId: number, hostTabId: string, cardIds: string[], target: { id: string; after: boolean } | null): void =>
+  ctx().editors.moveCards(groupId, hostTabId, cardIds, target);
 export const closeCard = (groupId: number, hostTabId: string, cardId: string, force = false): void =>
   ctx().editors.closeCard(groupId, hostTabId, cardId, force);
 export const activeLeaf = (): Tab | null => ctx().editors.activeLeaf();

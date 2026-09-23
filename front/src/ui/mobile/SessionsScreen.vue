@@ -2,7 +2,7 @@
 import { computed, onMounted } from 'vue';
 import type { TerminalInfo } from '../../backend/types';
 import { listedDot } from '../../model/agent';
-import { attachTerminal, createTerminal, killListedTerminal, refreshTerminals, terminalState } from '../../model/terminal';
+import { attachTerminal, createTerminal, killDeckListed, refreshTerminals, terminalState } from '../../model/terminal';
 import { confirm } from '../../model/dialog';
 import { workbench } from '../../model/workbench';
 import { connection } from '../../model/watch';
@@ -13,7 +13,15 @@ import FullscreenButton from './FullscreenButton.vue';
 // 세션 탭 — 이 워크스페이스의 살아 있는 tmux 세션 (model 이 3초마다 갱신). 탭하면 붙어서 Editor 탭의 터미널 탭으로.
 // 에이전트 상태 점은 데스크톱 사이드바와 같은 TerminalBadge (model/agent 의 listedDot)
 onMounted(() => void refreshTerminals());
-const list = computed(() => [...terminalState.list].sort((a, b) => b.activity - a.activity));
+// 덱이 한 행 (ticket card-hierarchy, 사용자 결정 2026-09-22) — 덱 id 가 같은 세션 중 목록 순서상 첫 카드가 대표. 카드는 덱에 종속돼
+// 따로 서지 않고, 이름은 덱 이름이 우선 (카드 하나짜리 덱은 세션 이름)
+const list = computed(() => {
+  const seen = new Set<string>();
+  return terminalState.list.filter((t) => !seen.has(t.deck) && seen.add(t.deck)).sort((a, b) => b.activity - a.activity);
+});
+function isDeck(t: TerminalInfo): boolean {
+  return terminalState.list.filter((m) => m.deck === t.deck).length > 1;
+}
 function agentLabel(t: TerminalInfo): string {
   const a = t.agent;
   if (!a || a.state === 'exited' || a.state === 'unknown') return t.command;
@@ -37,11 +45,16 @@ function create(): void {
   createTerminal({});
   goTo('editor');
 }
-// 행의 휴지통 = tmux 세션 종료 (데스크톱 사이드바의 Kill Terminal). Editor 탭의 × 는 detach 만이라 종료는 여기서만.
-// 터치라 오조작이 쉬워 확인을 한 번 거친다 (사용자 결정 2026-09-15)
+// 행의 휴지통 = 덱 통째 종료 (데스크톱 사이드바의 Kill Deck — 카드 하나짜리면 그 세션 하나). Editor 탭의 × 는 detach 만이라
+// 종료는 여기서만. 터치라 오조작이 쉬워 확인을 한 번 거친다 (사용자 결정 2026-09-15)
 async function kill(t: TerminalInfo): Promise<void> {
-  const c = await confirm({ message: `Kill terminal '${t.name}'?`, detail: 'The tmux session and its processes will be terminated.', confirmLabel: 'Kill' });
-  if (c === 'confirm') await killListedTerminal(t.id);
+  const deck = isDeck(t);
+  const c = await confirm({
+    message: `Kill ${deck ? 'deck' : 'terminal'} '${t.deckName ?? t.name}'?`,
+    detail: deck ? 'All tmux sessions of this deck and their processes will be terminated.' : 'The tmux session and its processes will be terminated.',
+    confirmLabel: 'Kill',
+  });
+  if (c === 'confirm') await killDeckListed(t.deck);
 }
 </script>
 
@@ -60,10 +73,10 @@ async function kill(t: TerminalInfo): Promise<void> {
     </div>
     <div class="m-list">
       <div v-if="list.length === 0" class="m-empty">No terminal sessions</div>
-      <div v-for="t in list" :key="t.id" class="m-row" :class="{ card: t.host }" @click="open(t)">
+      <div v-for="t in list" :key="t.deck" class="m-row" @click="open(t)">
         <TerminalBadge :dot="listedDot(t.id)" class="big" />
         <div class="main">
-          <div class="name">{{ t.name }}</div>
+          <div class="name">{{ t.deckName ?? t.name }}</div>
           <div class="meta">{{ agentLabel(t) }}</div>
         </div>
         <div class="meta right">

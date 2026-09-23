@@ -1,6 +1,8 @@
 <script setup lang="ts">
-// 사이드바 터미널 뷰 (ticket term-list-reconnect) — 이 워크스페이스의 살아 있는 tmux 세션 목록.
-// 행 클릭 = 탭으로 열기(이미 열려 있으면 그 탭 앞으로), 우클릭 = 새 탭으로·이름 바꾸기·종료.
+// 사이드바 터미널 뷰 (ticket term-list-reconnect) — 이 워크스페이스의 살아 있는 덱 목록 (ticket card-hierarchy, 사용자 결정 2026-09-22:
+// 덱은 일급 객체, 모든 tmux 세션은 어느 덱의 카드). 덱이 한 행이고 카드는 따로 서지 않는다. 카드 하나짜리 덱은 그 세션 이름으로
+// 보여 보통 터미널과 구분되지 않는다. 행 클릭 = 탭으로 열기(이미 열려 있으면 그 탭 앞으로, 카드까지 함께), 우클릭 = 새 탭으로·
+// 이름 바꾸기·종료(덱 통째).
 // 데몬이 tmux 를 못 써 plain 으로 동작 중이면 위에 사유를 보인다. 상단은 클라이언트 tmux.conf 프로필
 // 폼(ticket config-editors) — select 로 적용 프로필을 고르면 접속 중인 모든 데몬에 즉시 적용되고,
 // 편집은 편집기 탭(openTmuxConf)에서. default 는 내장 기본값(읽기 전용)이고 + 는 그것을 복사해 시작, 복제는 선택된
@@ -8,7 +10,7 @@
 import { computed, onMounted, ref } from 'vue';
 import type { TerminalInfo } from '../../backend/types';
 import {
-  terminalState, terminals, refreshTerminals, attachTerminal, killListedTerminal, renameListedTerminal,
+  terminalState, terminals, refreshTerminals, attachTerminal, killDeckListed, renameDeckTerminal, renameListedTerminal,
 } from '../../model/terminal';
 import {
   configEnabled, openTmuxConf, refreshTmuxProfiles, selectTmuxProfile, tmuxProfiles, updateTmuxProfiles,
@@ -26,36 +28,59 @@ onMounted(() => {
   if (configEnabled()) refreshTmuxProfiles().catch((e) => notify('error', `tmux profiles: ${errText(e)}`));
 });
 
-/** 표시 순서 — 카드 세션(host 있음)은 그 탭의 터미널 세션 아래에 들여쓴다 (ticket superlite-card-control). 들여쓰기는 배치일
- *  뿐 수명 관계가 아니다 — 삭제는 그 행의 세션 하나만 종료한다. host 세션이 목록에 없으면 같은 host 의 첫 세션 아래로 모은다 */
-const rows = computed(() => {
-  const list = terminalState.list;
-  const ids = new Set(list.map((t) => t.id));
-  const leadOf = (t: TerminalInfo): string => {
-    if (!t.host) return t.id;
-    return ids.has(t.host) ? t.host : list.find((x) => x.host === t.host)!.id;
-  };
-  const children = new Map<string, TerminalInfo[]>();
-  for (const t of list) {
-    const lead = leadOf(t);
-    if (lead !== t.id) children.set(lead, [...(children.get(lead) ?? []), t]);
-  }
-  const out: { info: TerminalInfo; depth: number }[] = [];
-  const seen = new Set<string>();
-  const emit = (t: TerminalInfo, depth: number): void => {
-    if (seen.has(t.id)) return;
-    seen.add(t.id);
-    out.push({ info: t, depth });
-    for (const c of children.get(t.id) ?? []) emit(c, depth + 1);
-  };
-  for (const t of list) if (leadOf(t) === t.id) emit(t, 0);
-  for (const t of list) emit(t, 0); // host 가 서로를 가리키는 고리 — 빠진 것 없이 평평하게
-  return out;
+/** 표시 행 = 덱 (사용자 결정 2026-09-22) — 덱 id 가 같은 세션이 한 행. 구성원은 만든 순서(created)로 — 카드 목록이 카드를 뒤에
+ *  붙이는 순서와 같아 호버 목록이 카드 목록과 나란하다 (tmux ls 는 이름순이라 그대로 쓰면 어긋난다). rep 은 가장 먼저 만든 카드로
+ *  열기·배지·활동 시각의 대표. 카드는 덱에 종속돼 사이드바에 따로 서지 않는다 — tmux 에서 세션은 detach 해도 window 하나만 따로
+ *  올릴 수 없는 것과 같다. 카드는 덱 행에 마우스를 올려 두면 뜨는 목록으로만 보인다 */
+type DeckRow = { deck: string; rep: TerminalInfo; members: TerminalInfo[] };
+const rows = computed<DeckRow[]>(() => {
+  const by = new Map<string, TerminalInfo[]>();
+  for (const t of terminalState.list) by.set(t.deck, [...(by.get(t.deck) ?? []), t]);
+  return [...by].map(([deck, members]) => {
+    const sorted = [...members].sort((a, b) => a.created - b.created);
+    return { deck, rep: sorted[0], members: sorted };
+  });
 });
+/** 덱의 행들 — 카드 목록(CardList)과 같은 순서: 그룹 없는 카드, 그 뒤 그룹마다 헤더 + 구성원 */
+type Line = { kind: 'card'; name: string; grouped: boolean } | { kind: 'group'; name: string };
+function linesOf(r: DeckRow): Line[] {
+  const out: Line[] = r.members.filter((c) => c.group === null).map((c): Line => ({ kind: 'card', name: c.name, grouped: false }));
+  const groups = new Map<string, TerminalInfo[]>();
+  for (const c of r.members) if (c.group !== null) groups.set(c.group, [...(groups.get(c.group) ?? []), c]);
+  for (const [name, members] of groups) {
+    out.push({ kind: 'group', name });
+    for (const c of members) out.push({ kind: 'card', name: c.name, grouped: true });
+  }
+  return out;
+}
+/** 행 이름 — 덱 이름(`deck N`, 사용자가 고친 것)이 있으면 그것, 없으면(카드 하나짜리 덱) 그 세션 이름 */
+function labelOf(r: DeckRow): string {
+  return r.rep.deckName ?? r.rep.name;
+}
+/** 카드가 둘 이상이라 덱이 겉으로 드러난 행인가 — 호버 목록·Kill Deck·덱 이름 변경은 이때만 */
+function isDeck(r: DeckRow): boolean {
+  return r.members.length > 1;
+}
 
-/** 이 창에서 열려 있는 세션인가 */
-function isOpen(t: TerminalInfo): boolean {
-  return terminals.list.some((i) => i.tmux?.id === t.id);
+/** 덱 행 호버 — tooltip 대신 카드 목록이 뜬다 (사용자 결정 2026-09-22). 표시 전용이라 pointer-events 가 없고(마우스가 목록으로
+ *  넘어가 행의 버튼이 막히지 않게) body 로 옮겨 그린다 (목록 영역의 overflow 에 잘리지 않게). 카드 없는 행은 종전 title */
+const hover = ref<{ row: DeckRow; x: number; y: number } | null>(null);
+let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+function onRowEnter(e: MouseEvent, row: DeckRow): void {
+  cancelHover();
+  if (!isDeck(row)) return;
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  hoverTimer = setTimeout(() => { hover.value = { row, x: r.left + 24, y: r.bottom + 2 }; }, 500);
+}
+function cancelHover(): void {
+  if (hoverTimer !== null) clearTimeout(hoverTimer);
+  hoverTimer = null;
+  hover.value = null;
+}
+
+/** 이 창에서 열려 있는 덱인가 — 카드 하나라도 */
+function isOpen(r: DeckRow): boolean {
+  return r.members.some((m) => terminals.list.some((i) => i.tmux?.id === m.id));
 }
 
 function ago(ms: number): string {
@@ -66,28 +91,32 @@ function ago(ms: number): string {
   return `${Math.round(s / 86400)}d`;
 }
 
-// 이름 바꾸기 — 행 자리의 인라인 입력 (Enter 확정, Escape 취소)
+// 이름 바꾸기 — 행 자리의 인라인 입력 (Enter 확정, Escape 취소). 덱이 드러난 행이면 덱 이름을, 카드 하나짜리면 그 세션 이름을 고친다
 const renaming = ref<string | null>(null);
 const renameText = ref('');
-function startRename(t: TerminalInfo): void {
-  renaming.value = t.id;
-  renameText.value = t.name;
+function startRename(r: DeckRow): void {
+  renaming.value = r.deck;
+  renameText.value = labelOf(r);
 }
-function commitRename(t: TerminalInfo): void {
+function commitRename(r: DeckRow): void {
   const name = renameText.value.trim();
   renaming.value = null;
-  if (name && name !== t.name) void renameListedTerminal(t.id, name);
+  if (!name || name === labelOf(r)) return;
+  if (isDeck(r)) void renameDeckTerminal(r.deck, name).catch((e: unknown) => notify('error', `Rename deck: ${errText(e)}`));
+  else void renameListedTerminal(r.rep.id, name);
 }
 
-function onContextMenu(e: MouseEvent, t: TerminalInfo): void {
+// 종료는 덱 통째 (사용자 결정 2026-09-22) — 카드는 사이드바에서 따로 지울 수 없다. 카드 하나짜리 덱도 같은 길 (그 하나가 곧 덱)
+function onContextMenu(e: MouseEvent, r: DeckRow): void {
   e.preventDefault();
+  cancelHover();
   openContextMenu(e.clientX, e.clientY, [
-    { label: 'Open', run: () => attachTerminal(t) },
-    { label: 'Open in New Tab', run: () => attachTerminal(t, { newTab: true }) },
+    { label: 'Open', run: () => attachTerminal(r.rep) },
+    { label: 'Open in New Tab', run: () => attachTerminal(r.rep, { newTab: true }) },
     { separator: true },
-    { label: 'Rename', run: () => startRename(t) },
+    { label: 'Rename', run: () => startRename(r) },
     { separator: true },
-    { label: 'Kill Terminal', run: () => void killListedTerminal(t.id) },
+    { label: isDeck(r) ? 'Kill Deck' : 'Kill Terminal', run: () => void killDeckListed(r.deck) },
   ]);
 }
 
@@ -170,38 +199,51 @@ async function askDelete(name: string): Promise<void> {
         No live terminals in this workspace. Ctrl+` opens a new one.
       </div>
       <div
-        v-for="{ info: t, depth } in rows"
-        :key="t.id"
+        v-for="r in rows"
+        :key="r.deck"
         class="row"
-        :class="{ open: isOpen(t) }"
-        :style="{ paddingLeft: `${4 + depth * 16}px` }"
-        :title="`${t.name} — ${t.command}${t.attached ? ` · ${t.attached} attached` : ' · detached'}${agentStateOfListed(t.id) ? ` · ${t.agent?.agent ?? 'agent'} ${agentStateOfListed(t.id)}` : ''}`"
-        @click="attachTerminal(t)"
-        @contextmenu="onContextMenu($event, t)"
+        :class="{ open: isOpen(r) }"
+        :title="isDeck(r) ? undefined : `${r.rep.name} — ${r.rep.command}${r.rep.attached ? ` · ${r.rep.attached} attached` : ' · detached'}${agentStateOfListed(r.rep.id) ? ` · ${r.rep.agent?.agent ?? 'agent'} ${agentStateOfListed(r.rep.id)}` : ''}`"
+        @click="cancelHover(); attachTerminal(r.rep)"
+        @contextmenu="onContextMenu($event, r)"
+        @mouseenter="onRowEnter($event, r)"
+        @mouseleave="cancelHover()"
       >
         <span class="codicon codicon-terminal type-icon" />
         <input
-          v-if="renaming === t.id"
+          v-if="renaming === r.deck"
           v-model="renameText"
           class="rename"
           @click.stop
-          @keydown.enter.prevent="commitRename(t)"
+          @keydown.enter.prevent="commitRename(r)"
           @keydown.escape.prevent="renaming = null"
-          @blur="commitRename(t)"
+          @blur="commitRename(r)"
           @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
         />
         <template v-else>
-          <span class="row-name">{{ t.name }}</span>
-          <span class="row-desc">{{ t.command }}</span>
+          <span class="row-name">{{ labelOf(r) }}</span>
+          <span class="row-desc">{{ r.rep.command }}</span>
           <span class="row-meta">
-            <TerminalBadge :inst="terminals.list.find((i) => i.tmux?.id === t.id)" :dot="listedDot(t.id)" />
-            <span v-if="t.attached" class="codicon codicon-eye" :title="`${t.attached} attached`" />
-            <span class="ago">{{ ago(t.activity) }}</span>
-            <span class="codicon codicon-trash kill" title="Kill Terminal" @click.stop="void killListedTerminal(t.id)" />
+            <TerminalBadge :inst="terminals.list.find((i) => i.tmux?.id === r.rep.id)" :dot="listedDot(r.rep.id)" />
+            <span v-if="r.rep.attached" class="codicon codicon-eye" :title="`${r.rep.attached} attached`" />
+            <span class="ago">{{ ago(r.rep.activity) }}</span>
+            <span class="codicon codicon-trash kill" :title="isDeck(r) ? 'Kill Deck' : 'Kill Terminal'" @click.stop="cancelHover(); void killDeckListed(r.deck)" />
           </span>
         </template>
       </div>
     </div>
+    <Teleport to="body">
+      <div v-if="hover" class="deck-pop" :style="{ left: `${hover.x}px`, top: `${hover.y}px` }">
+        <div class="pop-title">{{ labelOf(hover.row) }}</div>
+        <template v-for="(line, i) in linesOf(hover.row)" :key="i">
+          <div v-if="line.kind === 'group'" class="pop-group">{{ line.name }}</div>
+          <div v-else class="pop-card" :class="{ grouped: line.grouped }">
+            <span class="codicon codicon-terminal" />
+            <span>{{ line.name }}</span>
+          </div>
+        </template>
+      </div>
+    </Teleport>
   </div>
 </template>
 
@@ -254,6 +296,48 @@ async function askDelete(name: string): Promise<void> {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 덱 호버 목록 (ticket card-hierarchy) — 표시 전용: pointer-events 없음, 행 아래에 뜬다 */
+.deck-pop {
+  position: fixed;
+  z-index: 1000;
+  pointer-events: none;
+  min-width: 140px;
+  max-width: 320px;
+  padding: 4px 0;
+  font-size: 12px;
+  background: var(--vscode-editorHoverWidget-background, var(--vscode-editorWidget-background));
+  color: var(--vscode-editorHoverWidget-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border));
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow);
+  white-space: nowrap;
+}
+.pop-title {
+  padding: 2px 8px 4px;
+  font-weight: 600;
+  border-bottom: 1px solid var(--vscode-editorHoverWidget-border, var(--vscode-widget-border));
+  margin-bottom: 2px;
+}
+.pop-group {
+  padding: 2px 8px 0;
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--vscode-descriptionForeground);
+}
+.pop-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 1px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pop-card.grouped {
+  padding-left: 20px;
+}
+.pop-card .codicon {
+  font-size: 13px;
+  color: var(--vscode-icon-foreground);
 }
 .row-desc {
   flex: 0 1000 auto;

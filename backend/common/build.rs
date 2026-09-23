@@ -40,8 +40,23 @@ fn main() {
     println!("cargo:rerun-if-env-changed=SUPERLITE_CHANNEL");
     let channel = std::env::var("SUPERLITE_CHANNEL").unwrap_or_default();
     println!("cargo:rustc-env=SUPERLITE_CHANNEL={channel}");
-    let slug = if channel.is_empty() { "superlite".into() } else { format!("superlite-{channel}") };
+    // "stable" 은 build.sh --stable 이 명시적으로 준다 — 채널 미지정(맨 cargo build)과 갈라, 아래 tmux 서버
+    // 이름이 개발 빌드를 stable 서버에 섞지 않게 한다. SLUG 는 둘 다 접미 없음 (캐시·설정·IPC 는 종전대로)
+    let named = if channel == "stable" { "" } else { channel.as_str() };
+    let slug = if named.is_empty() { "superlite".into() } else { format!("superlite-{named}") };
     println!("cargo:rustc-env=SUPERLITE_SLUG={slug}");
+    // 내장 tmux 서버 이름(-L) — stable `superlite`, 채널 `superlite-<channel>`, 채널 미지정(맨 cargo build:
+    // 워커 데모·테스트) `superlite-dev-<저장소 폴더명>`. 데모·테스트 세션이 사용자 서버(145개까지 쌓였다)에 섞이지
+    // 않게 (사용자 결정 2026-09-22, ticket card-hierarchy)
+    let tmux_server = if channel.is_empty() {
+        let top = git(&["rev-parse", "--show-toplevel"])
+            .and_then(|t| std::path::Path::new(&t).file_name().map(|f| f.to_string_lossy().into_owned()))
+            .unwrap_or_else(|| "local".into());
+        format!("superlite-dev-{top}")
+    } else {
+        slug.clone()
+    };
+    println!("cargo:rustc-env=SUPERLITE_TMUX_SERVER={tmux_server}");
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

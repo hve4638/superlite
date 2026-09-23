@@ -99,7 +99,11 @@ fn reap_sessions(sessions: &Sessions) {
 /// tmuxConf{content}. attach 전(root 없음)의 listTerminals 는 all 로만 동작한다.
 /// listAgents·agentRegister{id,name,role?,lane?,parent?}(와이어 v23)는 에이전트 등록부 — 세션 환경변수
 /// (tmux::ENV_AGENT)에 저장·조회, 서버 전체 범위. plain·unsupported 는 등록 단위가 없어 에러.
-/// tmuxCapture{id,lines?}·tmuxSend{id,text,enter?}(와이어 v25)는 카드 제어 — 화면 읽기·입력 전송
+/// tmuxCapture{id,lines?}·tmuxSend{id,text,enter?}(와이어 v25)는 카드 제어 — 화면 읽기·입력 전송.
+/// groupTerminal{id,group?}(와이어 v28)는 카드 그룹 — 세션 환경변수 SUPERLITE_TMUX_GROUP 지정·해제.
+/// renameDeck{deck,name?}(와이어 v29)는 덱 이름 — 덱 구성원 전부의 SUPERLITE_TMUX_DECK 지정·해제.
+/// killDeck{deck}(와이어 v29)은 덱 통째 — 덱 id 가 같은 카드 세션 전부. killTerminal{id} 는 세션 하나.
+/// terminalInfo{id}(와이어 v28)는 세션 한 장의 카드 사실 + 등록 — 목록 전체를 훑지 않는다
 /// termCwd{term}(와이어 v21)은 tmux_id(호출자가 terms 락에서 꺼낸 그 터미널의 tmux 세션 id)로
 /// 활성 pane 의 cwd — plain·unsupported 는 root 를 cwd 로 돌려준다 (에러 아님, 터미널 경로 링크의
 /// 상대 경로 기준). home 은 이 머신의 홈 — 링크의 `~` 해석
@@ -137,8 +141,27 @@ async fn tmux_request(method: &str, p: &Value, root: Option<&Path>, tmux_id: Opt
             tmux::kill(bin, p["id"].as_str().ok_or("id 없음")?).await?;
             Ok(json!({"ok": true}))
         }
+        // 덱 통째 (와이어 v29, ticket card-hierarchy, 사용자 결정 2026-09-22) — 덱 id 가 같은 카드 세션 전부
+        "killDeck" => {
+            tmux::kill_deck(bin, p["deck"].as_str().ok_or("deck 없음")?).await?;
+            Ok(json!({"ok": true}))
+        }
         "renameTerminal" => {
             tmux::rename(bin, p["id"].as_str().ok_or("id 없음")?, p["name"].as_str().ok_or("name 없음")?).await?;
+            Ok(json!({"ok": true}))
+        }
+        // 자기 카드 한 장 (와이어 v28, ticket card-hierarchy) — 서버 전체를 훑지 않고 그 세션만 읽는다
+        "terminalInfo" => tmux::self_info(bin, p["id"].as_str().ok_or("id 없음")?).await,
+        // 카드 그룹 (와이어 v28, ticket card-hierarchy) — group 이 없거나 빈 문자열이면 해제
+        "groupTerminal" => {
+            let group = p["group"].as_str().filter(|g| !g.is_empty());
+            tmux::set_group(bin, p["id"].as_str().ok_or("id 없음")?, group).await?;
+            Ok(json!({"ok": true}))
+        }
+        // 덱 이름 (와이어 v29, ticket card-hierarchy) — 구성원 전부에. name 이 없거나 빈 문자열이면 해제
+        "renameDeck" => {
+            let name = p["name"].as_str().filter(|d| !d.is_empty());
+            tmux::set_deck(bin, p["deck"].as_str().ok_or("deck 없음")?, name).await?;
             Ok(json!({"ok": true}))
         }
         "listAgents" => tmux::agent_list(bin).await.map(Value::Array),
@@ -963,7 +986,7 @@ async fn handle_conn(
             // 서브프로세스라 태스크로. tmuxConf 는 relay 가 attach 직후 id 없이 밀어 넣는 것도 받는다
             // (응답은 id 가 있을 때만). plain·unsupported 면 목록은 비고 나머지는 에러
             "listTerminals" | "killTerminal" | "renameTerminal" | "tmuxConf" | "termCwd" | "listAgents" | "agentRegister"
-            | "tmuxCapture" | "tmuxSend" => {
+            | "tmuxCapture" | "tmuxSend" | "groupTerminal" | "renameDeck" | "killDeck" | "terminalInfo" => {
                 let (id, params) = (req["id"].clone(), req["params"].clone());
                 let root = cleanup.session.as_ref().map(|s| s.root.clone());
                 // termCwd (와이어 v21): 터미널 → tmux 세션 id 는 read 루프에서 terms 락으로 바로 (짧다)

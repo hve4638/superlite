@@ -38,7 +38,7 @@ clean=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --clean) clean=true ;;
-        --stable) channel= ;;
+        --stable) channel=stable ;;
         --channel) channel=$2; shift ;;
         *) echo "알 수 없는 인자: $1" >&2; exit 2 ;;
     esac
@@ -70,12 +70,14 @@ fi
 # stable 은 기본 설정의 productName — 채널과 같은 sed 로 읽어 출처를 하나로
 product=$(sed -n 's/.*"productName": *"\([^"]*\)".*/\1/p' app/tauri.conf.json)
 tauri_cfg="--config tauri.bundle.conf.json"
-if [ -n "$channel" ]; then
+# stable 도 SUPERLITE_CHANNEL=stable 로 명시한다 — 맨 cargo build(채널 미지정)와 갈라 내장 tmux 서버 이름을
+# 나눈다 (common/build.rs). overlay 는 stable 이 아닐 때만
+export SUPERLITE_CHANNEL=$channel
+if [ "$channel" != stable ]; then
     overlay=app/tauri.$channel.conf.json
     [ -f "$overlay" ] || { echo "채널 overlay 없음: $overlay" >&2; exit 2; }
     product=$(sed -n 's/.*"productName": *"\([^"]*\)".*/\1/p' "$overlay")
     tauri_cfg="$tauri_cfg --config tauri.$channel.conf.json"
-    export SUPERLITE_CHANNEL=$channel
 fi
 
 # 정적 tmux — mjakob-gh/build-static-tmux 릴리스(musl·ncurses·libevent 정적, ISC/BSD/MIT — THIRD-PARTY.md)

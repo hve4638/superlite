@@ -461,7 +461,7 @@ function cycleCard(dir: 1 | -1): void {
   const g = activeGroup();
   const t = activeTab();
   if (!t?.cards) return;
-  const ids = [null, ...t.cards.tabs.map((c) => c.id)];
+  const ids = [...(t.kind === 'deck' ? [] : [null]), ...t.cards.tabs.map((c) => c.id)]; // 덱은 자기 본문이 없다
   const idx = ids.indexOf(t.cards.activeTabId);
   setActiveCard(g.id, t.id, ids[(idx + dir + ids.length) % ids.length]);
 }

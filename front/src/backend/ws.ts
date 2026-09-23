@@ -13,7 +13,7 @@
  */
 import type {
   AgentInfo, AgentStatus,
-  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitCommitFile, GitLogItem, GitStatus, QuickOpenResult, TerminalInfo, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitCommitFile, GitLogItem, GitStatus, QuickOpenResult, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
 } from './types';
 
 interface Pending {
@@ -501,12 +501,12 @@ export class WsBackend implements ThinBackend {
     this.requestHandler = cb;
   }
 
-  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, host?: string): TerminalSession {
+  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, deck?: string): TerminalSession {
     // WHY: 계약이 동기 반환이라 term id 는 클라이언트가 발급하고 생성은 fire-and-forget
     const term = this.nextTerm++;
     this.markTermEpoch(term);
-    // attach·cwd·host 가 undefined 면 JSON.stringify 가 키를 떨군다 — 데몬은 새 세션·root·묶음 없음으로 본다
-    this.send({ method: 'createTerminal', params: { term, cols, rows, attach, cwd, host } });
+    // attach·cwd·deck 이 undefined 면 JSON.stringify 가 키를 떨군다 — 데몬은 새 세션·root·혼자인 새 덱으로 본다
+    this.send({ method: 'createTerminal', params: { term, cols, rows, attach, cwd, deck } });
     return this.termHandle(term);
   }
 
@@ -536,8 +536,20 @@ export class WsBackend implements ThinBackend {
   killTerminal(id: string): Promise<void> {
     return this.call('killTerminal', { id });
   }
+  killDeck(deck: string): Promise<void> {
+    return this.call('killDeck', { deck });
+  }
   renameTerminal(id: string, name: string): Promise<void> {
     return this.call('renameTerminal', { id, name });
+  }
+  terminalInfo(id: string): Promise<TerminalSelf> {
+    return this.call('terminalInfo', { id });
+  }
+  async groupTerminal(id: string, group: string | null): Promise<void> {
+    await this.call('groupTerminal', { id, group: group ?? undefined });
+  }
+  async renameDeck(deck: string, name: string | null): Promise<void> {
+    await this.call('renameDeck', { deck, name: name ?? undefined });
   }
   async applyTmuxConf(content: string): Promise<string> {
     const r = await this.call<{ message?: string }>('tmuxConf', { content });

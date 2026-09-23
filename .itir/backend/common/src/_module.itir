@@ -6,6 +6,8 @@ export val COMMIT
 export val BUILT_AT
 export val CHANNEL
 export val SLUG
+// 데몬 내장 tmux 서버 이름(-L) — stable superlite, 채널 superlite-<channel>, 채널 미지정(맨 cargo build: 워커 데모·테스트) superlite-dev-<저장소 폴더명>. SLUG 와 달리 미지정을 stable 과 가른다 — 데모·테스트 세션이 사용자 서버에 쌓이지 않게 (2026-09-22 사용자 서버에 145개, ticket card-hierarchy). build.sh --stable 은 SUPERLITE_CHANNEL=stable 을 명시한다
+export val TMUX_SERVER
 // TMUX_BASE_CONF: 내장 tmux 기본 설정 원문(tmux-base.conf) — 데몬이 프로필 없이 뜰 때의 설정, relay 가 읽기 전용 default 프로필로 보이고 새 프로필의 템플릿으로 복사한다 (config-editors)
 export val TMUX_BASE_CONF
 export fn version_line(bin) -> String {

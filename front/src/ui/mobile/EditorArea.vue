@@ -15,7 +15,13 @@ import FullscreenButton from './FullscreenButton.vue';
 // 붙여 카드가 생기지 않는다)
 const group = computed(() => activeGroup());
 const tabs = computed(() => group.value.tabs);
-const active = computed<Tab | null>(() => tabs.value.find((t) => t.id === group.value.activeTabId) ?? null);
+const activeTabOf = computed<Tab | null>(() => tabs.value.find((t) => t.id === group.value.activeTabId) ?? null);
+// 덱 탭(터미널은 전부 덱의 카드, 사용자 결정 2026-09-23)은 본문이 활성 카드 — 모바일은 카드 목록을 그리지 않으므로 그 카드만 보인다
+const active = computed<Tab | null>(() => {
+  const t = activeTabOf.value;
+  if (t?.kind !== 'deck') return t;
+  return t.cards.tabs.find((c) => c.id === t.cards.activeTabId) ?? t.cards.tabs[0] ?? null;
+});
 const strip = ref<HTMLElement | null>(null);
 
 const doc = computed(() => (active.value?.kind === 'file' ? editors.docs.get(active.value.path) : undefined));
@@ -39,7 +45,7 @@ watch(
     <div class="strip">
       <div ref="strip" class="tabs">
         <div v-for="t in tabs" :key="t.id" class="tab" :class="{ active: t.id === group.activeTabId, preview: t.preview }" @click="select(t)">
-          <span v-if="t.kind === 'terminal'" class="codicon codicon-terminal kind" />
+          <span v-if="t.kind === 'terminal' || t.kind === 'deck'" class="codicon codicon-terminal kind" />
           <span class="label">{{ t.name }}</span>
           <button class="close" :class="{ dirty: t.dirty }" @click.stop="close(t)"><span class="codicon" :class="t.dirty ? 'codicon-circle-filled' : 'codicon-close'" /></button>
         </div>

@@ -153,9 +153,17 @@ export interface TerminalInfo {
   /** 활성 pane 의 현재 폴더 (와이어 v25) — 사라진 워크트리에 앉은 카드 대조(`superlite card close --cwd`). 삭제된 폴더는
    *  proc cwd 규칙대로 ' (deleted)' 접미가 붙는다 */
   cwd: string;
-  /** 카드로 만들 때 붙은 탭의 터미널 세션 id (와이어 v25, 세션 환경 SUPERLITE_TMUX_HOST) — 사이드바 목록이 같은 탭의 카드를
-   *  한 묶음으로 보이고, 목록에서 붙이면 그 탭의 카드로 연다. 배치 정보일 뿐 수명 관계는 없다. 없으면 null */
-  host: string | null;
+  /** 덱 id (와이어 v29, 세션 환경 SUPERLITE_TMUX_DECK_ID, ticket card-hierarchy — 사용자 결정 2026-09-22: 덱은 일급 객체이고 모든
+   *  세션은 카드다). 덱 id 가 같은 세션이 한 덱 — 탭 하나에 함께 붙고, 사이드바엔 덱이 한 행으로 선다. 값은 그 덱을 처음 연
+   *  세션의 id 지만 불투명한 열쇠일 뿐이라 그 세션이 죽어도 덱은 남는다. 혼자인 세션은 자기 id. 늘 있다 */
+  deck: string;
+  /** 덱 이름 (와이어 v29, 세션 환경 SUPERLITE_TMUX_DECK — 구성원 전부에 같은 값) — 둘째 카드가 생길 때 `deck N` 이 붙고 사용자가
+   *  고친다. 사이드바 행·탭 제목이 세션 이름 대신 이것을 보인다. 카드 하나짜리 덱은 없어(null) 세션 이름이 그대로 보인다 */
+  deckName: string | null;
+  /** 카드 그룹 이름 (와이어 v28, 세션 환경 SUPERLITE_TMUX_GROUP, ticket card-hierarchy) — `superlite group` 이 붙인다.
+   *  뜻이 있는 범위는 한 덱(deck 이 같은 카드 묶음)뿐이다 — 같은 이름이라도 덱이 다르면 다른 그룹이다 (사용자 결정 2026-09-22).
+   *  카드 목록·사이드바가 같은 이름끼리 헤더 아래 모아 보인다. 표시 정보일 뿐 수명 관계 없음. 없으면 null */
+  group: string | null;
   /** 에이전트 마지막 상태 (와이어 v24) — 데몬 캐시에 있을 때만. 아무 탭도 안 붙은 세션의 사이드바 행도 같은 값을 본다 */
   agent?: AgentStatus;
 }
@@ -184,6 +192,20 @@ export interface AgentInfo {
   role: string | null;
   lane: string | null;
   parent: string | null;
+}
+
+/** 세션 한 장의 카드 사실 + 등록 (와이어 v28, ticket card-hierarchy) — listTerminals 항목과 같은 값에 등록부 한 줄이 붙는다.
+ *  서버 전체를 훑는 listTerminals·listAgents 와 달리 그 세션만 읽어 프로세스 둘로 끝난다 (`superlite whoami`·카드 생성의
+ *  그룹 상속). root·deckName·group·registration 은 세션 환경변수라 없으면 null. deck 은 덱 id (늘 있다, 와이어 v29) */
+export interface TerminalSelf {
+  id: string;
+  name: string;
+  root: string | null;
+  cwd: string;
+  deck: string;
+  deckName: string | null;
+  group: string | null;
+  registration: AgentInfo | null;
 }
 
 /** 원격 접속 단계 (relay 의 connectStage 이벤트) — ssh: 원격 정보 조회(인증 포함) → helper: 헬퍼
@@ -287,15 +309,23 @@ export interface ThinBackend {
   /** attach (와이어 v17): 새 셸 대신 기존 tmux 세션(TerminalInfo.id)에 붙는다 — 같은 세션을 여러
    *  탭·창이 동시에 볼 수 있다 */
   /** cwd (와이어 v25): 새 셸의 작업 폴더 — 카드 생성(`superlite card new --cwd`)이 워크트리를 준다. 없으면 root.
-   *  없는 폴더는 spawn 실패(termData 사유 + termExit null). host (와이어 v25): 카드가 붙는 탭의 터미널 세션 id — 새 세션
-   *  환경에 남아 listTerminals 의 host 로 돌아온다 */
-  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, host?: string): TerminalSession;
+   *  없는 폴더는 spawn 실패(termData 사유 + termExit null). deck (와이어 v29): 새 카드가 속할 덱 id — 새 세션 환경에 남아
+   *  listTerminals 의 deck 으로 돌아온다. 없으면 혼자인 새 덱 (deck = 자기 id) */
+  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, deck?: string): TerminalSession;
   /** 살아 있는 tmux 세션 목록 (와이어 v17, 옵셔널 — WsBackend 만). 기본은 이 워크스페이스 것, all 이면
    *  이 서버의 전부. plain·unsupported 데몬은 빈 배열 */
   listTerminals?(all?: boolean): Promise<TerminalInfo[]>;
-  /** tmux 세션 종료 (강제 닫기 — 실행 중인 프로세스가 죽는다). 탭 닫기는 detach 라 세션이 남는다 */
+  /** tmux 세션 하나 종료 (강제 닫기 — 실행 중인 프로세스가 죽는다). 탭 닫기는 detach 라 세션이 남는다. 덱의 다른 카드는 산다 */
   killTerminal?(id: string): Promise<void>;
+  /** 덱 통째 종료 (와이어 v29, 옵셔널 — WsBackend 만, ticket card-hierarchy) — 덱 id 가 같은 세션 전부. 없는 덱은 에러 */
+  killDeck?(deck: string): Promise<void>;
   renameTerminal?(id: string, name: string): Promise<void>;
+  /** 세션 한 장의 카드 사실 + 등록 (와이어 v28, 옵셔널 — WsBackend 만) — 목록 전체를 훑지 않는다. 없는 세션은 에러 */
+  terminalInfo?(id: string): Promise<TerminalSelf>;
+  /** 카드 그룹 지정·해제 (와이어 v28, 옵셔널 — WsBackend 만) — group 이 null 이면 해제. 세션 환경변수에 남아 재접속·다른 창에서도 같다 */
+  groupTerminal?(id: string, group: string | null): Promise<void>;
+  /** 덱 이름 지정·해제 (와이어 v29, 옵셔널 — WsBackend 만) — 덱 구성원 전부의 환경변수. name 이 null 이면 해제 */
+  renameDeck?(deck: string, name: string | null): Promise<void>;
   /** 클라이언트 tmux.conf 를 이 데몬에 적용 — 반환은 tmux 가 낸 경고·오류 문자열 (없으면 '') */
   applyTmuxConf?(content: string): Promise<string>;
   /** 터미널의 현재 작업 디렉토리 (와이어 v21, 옵셔널 — WsBackend 만). tmux 는 활성 pane 의 cwd, plain 은 root */

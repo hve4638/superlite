@@ -43,10 +43,13 @@ export interface WorkspaceState {
   /** active: 저장 시점에 그 그룹의 활성 탭이 이 터미널이었다 (groups 의 activeTabId 는 문서 탭으로 대체돼 있다) */
   terminals: {
     tmux: string; groupId: number; index: number; active?: boolean;
-    /** 카드였으면 붙어 있던 탭 — host 는 탭 id, 그 탭이 터미널이면 hostTmux (ticket terminal-tab-panes) */
+    /** 카드였으면 붙어 있던 탭 — host 는 보통 탭의 id, 덱 탭이면 hostTmux(그 덱의 첫 터미널 카드의 세션 — 옛 저장본의 "탭을 든
+     *  터미널" 과 같은 자리라 그대로 읽힌다) (ticket terminal-tab-panes·card-hierarchy) */
     host?: string; hostTmux?: string;
-    /** 터미널 탭에 붙어 있던 터미널 아닌 카드들 */
+    /** 덱의 첫 터미널 카드 항목에 — 그 덱의 터미널 아닌 카드들 */
     cards?: CardSet;
+    /** 덱의 첫 터미널 카드 항목에 — 저장 시점에 이 카드가 덱의 활성 카드였다 (뒤 카드는 active 로 표시) */
+    cardActive?: boolean;
   }[];
 }
 
@@ -75,8 +78,30 @@ function serialize(ctx: SessionCtx, sub: boolean): SubSnapshot {
     // 그룹의 터미널 탭과 탭에 붙은 터미널 카드 모두 tmux 세션 id 로 바꿔 싣는다. 카드는 host(탭 id) — 그 탭이 터미널이면
     // hostTmux(재시작 후 인스턴스 id 는 무의미). 터미널 탭의 터미널 아닌 카드는 탭이 걷히므로 항목의 cards 에 싣는다
     const tmuxOf = (term: number) => ctx.terminals.terminals.list.find((x) => x.id === term)?.tmux?.id;
-    for (const t of g.tabs) {
-      if (!t.cards) continue;
+    g.tabs.forEach((t, tabIndex) => {
+      if (!t.cards) return;
+      if (t.kind === 'deck') {
+        // 덱 탭 — 첫 터미널 카드가 탭 자리 항목(index = 탭 위치, active = 그룹 활성, cards = 터미널 아닌 카드), 나머지 터미널
+        // 카드는 그것을 hostTmux 로 하는 카드 항목. 옛 저장본(탭을 든 터미널 + hostTmux 카드)과 같은 모양이라 복원이 하나다
+        const terms = t.cards.tabs.filter((c): c is Extract<typeof c, { kind: 'terminal' }> => c.kind === 'terminal');
+        const [first, ...rest] = terms;
+        const firstTmux = first ? tmuxOf(first.term) : undefined;
+        if (first && firstTmux) {
+          const others = { tabs: t.cards.tabs.filter((c) => c.kind !== 'terminal'), activeTabId: t.cards.activeTabId };
+          if (others.activeTabId !== null && !others.tabs.some((c) => c.id === others.activeTabId)) others.activeTabId = null;
+          terminals.push({
+            tmux: firstTmux, groupId: g.id, index: tabIndex,
+            ...(g.activeTabId === t.id ? { active: true } : {}),
+            ...(others.tabs.length ? { cards: others } : {}),
+            ...(t.cards.activeTabId === first.id ? { cardActive: true } : {}),
+          });
+          for (const c of rest) {
+            const tmux = tmuxOf(c.term);
+            if (tmux) terminals.push({ tmux, groupId: g.id, index: t.cards.tabs.indexOf(c), ...(t.cards.activeTabId === c.id ? { active: true } : {}), hostTmux: firstTmux });
+          }
+        }
+        return;
+      }
       const hostRef = t.kind === 'terminal' ? { hostTmux: tmuxOf(t.term) } : { host: t.id };
       t.cards.tabs.forEach((c, index) => {
         if (c.kind !== 'terminal') return;
@@ -86,13 +111,14 @@ function serialize(ctx: SessionCtx, sub: boolean): SubSnapshot {
       t.cards.tabs = t.cards.tabs.filter((c) => c.kind !== 'terminal');
       if (t.cards.tabs.length === 0) delete t.cards;
       else if (t.cards.activeTabId !== null && !t.cards.tabs.some((c) => c.id === t.cards!.activeTabId)) t.cards.activeTabId = null;
-    }
+    });
+    // 옛 저장본 호환 — 그룹에 직접 선 터미널 탭 (지금은 만들어지지 않는다)
     g.tabs.forEach((t, index) => {
       if (t.kind !== 'terminal') return;
       const tmux = tmuxOf(t.term);
       if (tmux) terminals.push({ tmux, groupId: g.id, index, ...(g.activeTabId === t.id ? { active: true } : {}), ...(t.cards ? { cards: t.cards } : {}) });
     });
-    g.tabs = g.tabs.filter((t) => t.kind !== 'terminal');
+    g.tabs = g.tabs.filter((t) => t.kind !== 'terminal' && t.kind !== 'deck'); // 덱 탭은 terminals 항목이 다시 만든다
     if (g.activeTabId !== null && !g.tabs.some((t) => t.id === g.activeTabId)) g.activeTabId = g.tabs[0]?.id ?? null;
     // MRU 도 터미널 id 를 뺀다 — 인스턴스 id 는 창마다 달라 복원 때 의미가 없다 (ticket tab-open-next-mru-close)
     g.mru = g.mru?.filter((id) => g.tabs.some((t) => t.id === id));
@@ -230,28 +256,42 @@ export async function applyWorkspaceState(ctx: SessionCtx, s: WorkspaceState): P
       const ed = ctx.editors.editors;
       const active = ed.activeGroupId;
       const termActive = new Set<number>();
-      // 탭(카드 아닌 것)을 먼저 붙여 tmux id → 새 탭 id 대응을 만들고, 카드였던 것을 그 탭(hostTmux)·host 탭의 카드로
+      // 탭(카드 아닌 것)을 먼저 붙여 tmux id → 새 탭 id 대응을 만들고, 카드였던 것을 그 탭(hostTmux)·host 탭의 카드로.
+      // 덱은 일급 객체다 (와이어 v29, 사용자 결정 2026-09-22) — 같은 덱의 카드가 이미 앉은 탭이 있으면 저장된 자리 대신 그 탭으로
+      // 모은다: 저장 때 탭 자리였던 세션이 그새 죽었어도 남은 카드들이 흩어지지 않고 한 탭에 선다
       const tabIdByTmux = new Map<string, string>();
+      const instByTmux = new Map<string, number>();
+      const seatByDeck = new Map<string, { tabId: string; inst: number }>();
       const isCard = (t: WorkspaceState['terminals'][number]) => t.host !== undefined || t.hostTmux !== undefined;
       for (const t of [...s.terminals.filter((t) => !isCard(t)), ...s.terminals.filter(isCard)]) {
         const info = list.find((i) => i.id === t.tmux);
         if (!info) continue;
-        const host = t.host ?? (t.hostTmux !== undefined ? tabIdByTmux.get(t.hostTmux) : undefined);
+        const host = seatByDeck.get(info.deck)?.tabId ?? t.host ?? (t.hostTmux !== undefined ? tabIdByTmux.get(t.hostTmux) : undefined);
         // newTab 없음 — 창 이동 핸드오프가 같은 tmux 세션을 먼저 붙였으면 중복 탭 대신 그 탭으로
-        const inst = ctx.terminals.attachTerminal(info, { at: { groupId: t.groupId, index: t.index, host } });
+        // deck:false — 복원은 스냅샷이 가진 카드를 제 자리에 되돌린다. 덱 자동 부착을 켜면 같은 카드가 두 번 열린다 (빠진 구성원은 아래서)
+        const inst = ctx.terminals.attachTerminal(info, { at: { groupId: t.groupId, index: t.index, host }, deck: false });
         if (!inst) continue;
-        if (!isCard(t)) {
-          tabIdByTmux.set(t.tmux, `terminal:${inst.id}`);
-          if (t.cards) ctx.editors.attachCards(`terminal:${inst.id}`, t.cards);
+        instByTmux.set(t.tmux, inst.id);
+        if (host === undefined) {
+          // 자리 없는 항목은 새 덱 탭을 만들었다 — 그 탭 id 가 hostTmux 카드들과 덱 통째 규칙의 자리
+          const seat = ctx.terminals.hostTabFor(inst.id)?.tabId ?? `terminal:${inst.id}`;
+          tabIdByTmux.set(t.tmux, seat);
+          seatByDeck.set(info.deck, { tabId: seat, inst: inst.id });
+          if (t.cards) ctx.editors.attachCards(seat, t.cards);
         }
         if (t.active && !isCard(t)) termActive.add(t.groupId);
       }
-      // 터미널 탭의 카드 목록 — 터미널 카드가 활성이 아니었으면 저장된 활성 카드(null = 탭 자신)로 되돌린다
+      // 저장에 없던 구성원(다른 창·명령이 그새 만든 카드)도 덱 통째 규칙대로 그 탭에 데려온다
+      for (const [deck, seat] of seatByDeck) ctx.terminals.attachDeck(deck, seat.inst);
+      // 덱의 활성 카드 — 저장된 것(첫 카드 cardActive / 뒤 카드 active / 터미널 아닌 카드 cards.activeTabId)으로, 없으면 첫 카드
       for (const t of s.terminals) {
         if (isCard(t)) continue;
         const tab = ed.groups.flatMap((g) => g.tabs).find((x) => x.id === tabIdByTmux.get(t.tmux));
-        if (!tab?.cards || s.terminals.some((e) => e.hostTmux === t.tmux && e.active)) continue;
-        tab.cards.activeTabId = t.cards?.activeTabId ?? null;
+        if (!tab?.cards) continue;
+        const activeCard = s.terminals.find((e) => e.hostTmux === t.tmux && e.active);
+        const activeInst = activeCard ? instByTmux.get(activeCard.tmux) : undefined;
+        const want = t.cardActive ? `terminal:${instByTmux.get(t.tmux)}` : activeInst !== undefined ? `terminal:${activeInst}` : t.cards?.activeTabId ?? (tab.kind === 'deck' ? `terminal:${instByTmux.get(t.tmux)}` : null);
+        if (want === null || tab.cards.tabs.some((c) => c.id === want)) tab.cards.activeTabId = want;
       }
       // 터미널 탭 열기는 그 탭·그룹을 활성으로 만든다 — 저장 시점에 터미널이 활성이 아니었던 그룹은 저장된
       // 활성 탭으로, 활성 그룹도 저장된 것으로 되돌린다
@@ -261,7 +301,7 @@ export async function applyWorkspaceState(ctx: SessionCtx, s: WorkspaceState): P
         // 카드 목록도 같은 되돌림 — 터미널 카드가 활성이 아니었던 탭은 저장된 활성 카드(없으면 null = 탭 자신)로
         for (const t of g?.tabs ?? []) {
           // 터미널 탭은 위의 터미널 루프가 되돌렸다 (저장본 s.groups 에 없다)
-          if (t.kind === 'terminal' || !t.cards || s.terminals.some((e) => e.host === t.id && e.active)) continue;
+          if (t.kind === 'terminal' || t.kind === 'deck' || !t.cards || s.terminals.some((e) => e.host === t.id && e.active)) continue;
           const want = savedCardActive.get(`${g!.id}:${t.id}`) ?? null;
           if (want === null || t.cards.tabs.some((c) => c.id === want)) t.cards.activeTabId = want;
         }
