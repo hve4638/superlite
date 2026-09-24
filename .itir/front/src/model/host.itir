@@ -10,6 +10,7 @@ import { credential, CredentialRequest } from './gitauth'
 import { requestDownload } from './downloads'
 import { ensureWebAuth } from './auth'
 import { SessionCtx } from './session'
+import { dispatch, registerVerb, VerbCtx } from './verbs'
 
 import { boot } from './boot'
 import { tauri } from './tauri'
@@ -24,39 +25,26 @@ export val backend
 export val openRootDefault
 
 fn handleRequest(tab, ctx, method, params) {
-  role: 데몬 소켓 요청자(셸 심 `superlite <동사> [인자…]` backend/cli, 데몬 credential helper)가 세션에 보낸 요청의 처리기 (와이어 v9). 심은 동사를 해석하지 않고 params {args, cwd} 를 실어 보낸다 — 동사의 이름·인자·확인 여부는 전부 여기서 정한다 (ticket cli-control-discussion). 내장 동사: notify(알림 표시)·open(경로 열기 — stat 성공이면 파일로 그 세션 편집기에, 아니면 browseDir 로 폴더 확인 후 openFolder)·download <경로…> [--wait](경로마다 stat 으로 file/directory 판정 → downloads.requestDownload 항목 하나, 글로브는 셸이 펼친다 — 기본은 대기열 등록 후 즉시 'queued [n]', --wait 면 전부의 사용자 확인·전송이 끝나야 응답, 하나라도 취소·실패면 에러)·credential(gitauth 중계)·agent register|list|whoami(에이전트 등록부 — agentVerb)·card new|read|send|close(카드 제어 — cardVerb)·group|ungroup(카드 그룹 — groupVerb, 최상위 동사: 그룹은 여러 카드를 아우르는 단위라 card 아래에 두지 않는다, 사용자 결정 2026-09-18)·whoami(자기 카드 — whoamiVerb). 새 내장 동사는 case 추가, 플러그인 등록 방식은 ticket plugin-architecture 결정을 따른다. 상대 경로는 argPath 가 cwd 기준으로 절대화
+  role: 데몬 소켓 요청자(셸 심 `superlite <동사> [인자…]` backend/cli, 데몬 credential helper)가 세션에 보낸 요청의 처리기 (와이어 v9). 심은 동사를 해석하지 않고 params {args, cwd} 를 실어 보낸다 — 동사의 이름·인자·확인 여부는 전부 프론트가 정한다 (ticket cli-control-discussion). 처리는 동사 레지스트리 verbs.dispatch 로 넘긴다 (ticket plugin-verbs): method 와 args 로 항목을 찾아 args 스키마로 해석하고 run 을 부른다. 내장 동사는 이 파일이 모듈 평가 때 registerVerb 로 등록한다 — notify(알림)·open <path>(stat 성공이면 파일로 그 세션 편집기에, 아니면 browseDir 로 폴더 확인 후 openFolder)·download <path...> [--wait](경로마다 stat 으로 file/directory 판정 → downloads.requestDownload 항목 하나, 글로브는 셸이 펼친다 — 기본은 대기열 등록 후 즉시 'queued [n]', --wait 면 전부의 사용자 확인·전송이 끝나야 응답, 하나라도 취소·실패면 에러)·credential(gitauth 중계, 인자는 params 원본)·agent.register|list|whoami(에이전트 등록부)·card.new|read|send|close(카드 제어)·group|ungroup(카드 그룹 — 최상위 동사: 그룹은 여러 카드를 아우르는 단위라 card 아래에 두지 않는다, 사용자 결정 2026-09-18)·whoami(자기 카드). 플러그인 동사는 api.verbs.register 로 같은 형식. 옛 `superlite <경로>`(params.path) 형태는 폐기 — `superlite open <경로>` 만 (사용자 결정 2026-09-23). 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로 가져오는 의미 — OS 창 포커스는 없음). 상대 경로는 resolveAgainst 가 cwd 기준으로 절대화. 결과는 요청자에게 돌아가고 throw(경로 부재·미지 동사·사용법)는 에러로 돌아간다
 }
-fn agentVerb(ctx, p) {
-  role: 에이전트 등록부 동사 (ticket superlite-agent-registry, 와이어 v23) — 등록 단위는 요청자의 tmux 세션 id(데몬이 request params 에 동봉한 tmux). register <이름> [--role] [--lane] [--parent <이름|$id>] 는 backend.registerAgent(덮어쓰기 — 저장은 데몬의 tmux 세션 환경변수라 세션과 함께 사라진다, 사용자 결정 2026-09-13), list 는 서버 전체를 한 줄씩(agentLine — `이름 ($id)` 뒤 있는 필드만, parent 는 이름으로 풀어), whoami 는 자기 세션의 등록 한 줄(미등록은 에러). --parent 의 이름이 여럿에 맞으면 에러로 $id 지목을 요구(resolveAgent). tmux 없는 터미널(plain·Windows)은 register·whoami 가 에러. 하위 워커 자동 등록(superlite-card-control)은 같은 registerAgent 를 새 세션 id + 요청자 id(parent)로 부른다
+fn agentBackend(v) -> backend {
+  role: 에이전트 등록부 동사 agent.register|list|whoami 의 백엔드 확인 (ticket superlite-agent-registry, 와이어 v23) — 등록 단위는 요청자의 tmux 세션 id(데몬이 request params 에 동봉한 tmux). register <name> [--role] [--lane] [--parent <name|$id>] 는 backend.registerAgent(덮어쓰기 — 저장은 데몬의 tmux 세션 환경변수라 세션과 함께 사라진다, 사용자 결정 2026-09-13), list 는 서버 전체를 한 줄씩(agentLine — `이름 ($id)` 뒤 있는 필드만, parent 는 이름으로 풀어), whoami 는 자기 세션의 등록 한 줄(미등록은 에러). --parent 의 이름이 여럿에 맞으면 에러로 $id 지목을 요구(resolveAgent). tmux 없는 터미널(plain·Windows)은 register·whoami 가 에러. 하위 워커 자동 등록(superlite-card-control)은 같은 registerAgent 를 새 세션 id + 요청자 id(parent)로 부른다
 }
-fn whoamiVerb(ctx, p) {
-  role: 자기 카드 (ticket card-hierarchy, 사용자 결정 2026-09-19) — 요청자의 tmux 세션(p.tmux)을 terminalInfo 로 그 한 장만 읽어(와이어 v28 — 목록 전체를 훑던 종전 방식은 세션 수만큼 프로세스를 띄워 1초대가 걸렸다, 2026-09-21) 카드 사실과 등록 정보를 JSON 한 줄로: {id, name, group?, deck(덱 id, 늘 있다 — 와이어 v29), deckName?, cwd, root, agent?, role?, lane?, parent?}. 없는 값은 키를 내지 않는다 (`jq -r .group` 은 없어도 null). parent 는 상위의 tmux 세션 id 그대로 — 이름은 `agent list` 가 안다. JSON 인 이유는 jq 등 도구로 파이프를 잇기 위함 (사용자 결정 2026-09-19). `agent whoami`(등록부 한 줄)와 별개 — 그룹은 등록부가 아니라 세션 환경에 살아 그쪽 출력에 없다. 미등록 카드도 답을 받는다. tmux 밖(plain·Windows)은 에러
+fn cardBackend(v) -> backend {
+  role: 카드 제어 동사 card.new|read|send|close 의 백엔드 확인 (ticket superlite-card-control, 와이어 v25). 카드 식별자는 tmux 세션 id `$N`(등록부와 같은 단위), 대상은 늘 명시 — "활성 터미널" 암묵 대상 없음 (사용자 결정 2026-09-13). new [--cwd] [--name] [--role] [--lane] [--group] [-- <command...>]: 요청자 터미널(tmux)이 앉은 탭(terminals.hostTabFor)의 카드로 createTerminal({host}, {cwd — 없으면 요청자 셸 cwd}), 보던 카드를 되돌려 뒤에서 만들고(옛 훅의 -d), ready 로 세션 id 를 받아 --name 이면 renameListed, registerAgent(parent=요청자, lane 은 요청자 등록 상속, role 기본 worker), `--` 뒤 인자를 shellQuote 로 인용해 sendTerminal 한 줄 + Enter (옛 post-create 훅의 send-keys 와 같다). 출력 `$N`. read <target> [--lines N]: captureTerminal. send <target> [--no-enter] [-- <text...>]: 글자 그대로 + Enter. close <target...> | close --cwd <dir>: 즉시 종료가 아니라 terminals.requestClose([D] + 방문 시 닫기/유지 확인) — --cwd 는 이 워크스페이스 listTerminals 의 cwd 가 그 폴더(사라진 워크트리, ' (deleted)' 접미 포함)에 앉은 카드 전부 (post-destroy 훅용, 옛 훅의 on_dead_path 규칙). new 의 그룹은 --group <이름>, 없으면 요청자의 그룹(terminalInfo 로 그 자리에서 읽어 — 직전 `superlite group` 반영)을 물려받아 (요청자가 탭에 앉지 못해 카드가 아니면 덱이 없어 그룹도 없다 — --group 을 줬으면 에러) terminals.groupListed (lane 상속과 같은 감각 — 오케스트레이터가 그룹 안에서 워커를 만들면 그 워커도 같은 그룹, 사용자 결정 2026-09-18, ticket card-hierarchy). 대상 해석은 resolveCard — `$id` 또는 맨 숫자(셸이 `$154` 를 `$1`+`54` 로 펼치므로 `154` 도 받는다) 그대로(존재 확인), 등록 이름(resolveAgent, 모호하면 에러), 없으면 tmux 세션 이름(서버 전체, 유일할 때만); 숫자뿐인 이름은 id 와 겹치므로 `name:7` 접두사로 id 해석을 건너뛴다 (사용자 지적 2026-09-23). whoami(최상위, ticket card-hierarchy, 사용자 결정 2026-09-19): 요청자의 tmux 세션을 terminalInfo 로 그 한 장만 읽어(와이어 v28 — 목록 전체를 훑던 종전 방식은 세션 수만큼 프로세스를 띄워 1초대가 걸렸다, 2026-09-21) 카드 사실과 등록 정보를 JSON 한 줄로 {id, name, group?, deck(덱 id, 늘 있다 — 와이어 v29), deckName?, cwd, root, agent?, role?, lane?, parent?} — 없는 값은 키를 내지 않는다, jq 등으로 파이프를 잇기 위함. `agent whoami`(등록부 한 줄)와 별개 — 그룹은 등록부가 아니라 세션 환경에 산다. 미등록 카드도 답을 받는다
 }
-fn groupVerb(ctx, p, verb) {
-  role: 카드 그룹 동사 (ticket card-hierarchy, 와이어 v28) — 그룹은 한 덱(탭 하나에 붙은 카드 묶음) 안에서만 뜻이 있고 전역이 아니다 (사용자 결정 2026-09-22): 같은 이름을 다른 덱에서 써도 다른 그룹이다. 덱의 어느 카드든 들어간다 — 탭 자리를 맡은 카드도 예외가 아니다 (덱은 일급 객체, 와이어 v29). `superlite group <이름> <대상…>` 은 대상 카드들을 그 그룹에(없으면 생성, 다른 그룹이면 이동), `superlite ungroup <대상…>` 은 뺀다. terminals.groupListed — 그룹은 별도 객체가 아니라 카드의 tmux 세션 환경변수에 남는 이름이라 마지막 카드가 빠지면 사라진다. 카드 목록(CardList)·사이드바(TerminalsView)가 같은 이름끼리 헤더 아래 모아 보인다. 부모·자식 관계는 없다 (사용자 결정 2026-09-15 — 등록부 parent 는 그대로, 표시에 쓰지 않는다). 최상위 동사인 이유: 그룹은 여러 카드를 아우르는 단위이고 이후 동사도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 resolveCard
-}
-fn cardVerb(ctx, p) {
-  role: 카드 제어 동사 (ticket superlite-card-control, 와이어 v25). 카드 식별자는 tmux 세션 id `$N`(등록부와 같은 단위), 대상은 늘 명시 — "활성 터미널" 암묵 대상 없음 (사용자 결정 2026-09-13). new [--cwd] [--name] [--role] [--lane] [-- <초기 명령…>]: 요청자 터미널(p.tmux)이 앉은 탭(terminals.hostTabFor)의 카드로 createTerminal({host}, {cwd — 없으면 요청자 셸 cwd}), 보던 카드를 되돌려 뒤에서 만들고(옛 훅의 -d), ready 로 세션 id 를 받아 --name 이면 renameListed, registerAgent(parent=요청자, lane 은 요청자 등록 상속, role 기본 worker), `--` 뒤 인자를 shellQuote 로 인용해 sendTerminal 한 줄 + Enter (옛 post-create 훅의 send-keys 와 같다). 출력 `$N`. read <대상> [--lines N]: captureTerminal. send <대상> [--no-enter] -- <텍스트…>: 글자 그대로 + Enter. close <대상…> | close --cwd <폴더>: 즉시 종료가 아니라 terminals.requestClose([D] + 방문 시 닫기/유지 확인) — --cwd 는 이 워크스페이스 listTerminals 의 cwd 가 그 폴더(사라진 워크트리, ' (deleted)' 접미 포함)에 앉은 카드 전부 (post-destroy 훅용, 옛 훅의 on_dead_path 규칙). new 의 그룹은 --group <이름>, 없으면 요청자의 그룹(terminalInfo 로 그 자리에서 읽어 — 직전 `superlite group` 반영)을 물려받아 (요청자가 탭에 앉지 못해 카드가 아니면 덱이 없어 그룹도 없다 — --group 을 줬으면 에러) terminals.groupListed (lane 상속과 같은 감각 — 오케스트레이터가 그룹 안에서 워커를 만들면 그 워커도 같은 그룹, 사용자 결정 2026-09-18, ticket card-hierarchy). 대상 해석은 resolveCard — `$id` 또는 맨 숫자(셸이 `$154` 를 `$1`+`54` 로 펼치므로 `154` 도 받는다) 그대로(존재 확인), 등록 이름(resolveAgent, 모호하면 에러), 없으면 tmux 세션 이름(서버 전체, 유일할 때만); 숫자뿐인 이름은 id 와 겹치므로 `name:7` 접두사로 id 해석을 건너뛴다 (사용자 지적 2026-09-23)
+fn groupCards(v, group?, targets) -> lines {
+  role: 카드 그룹 동사 group·ungroup 의 본체 (ticket card-hierarchy, 와이어 v28) — 그룹은 한 덱(탭 하나에 붙은 카드 묶음) 안에서만 뜻이 있고 전역이 아니다 (사용자 결정 2026-09-22): 같은 이름을 다른 덱에서 써도 다른 그룹이다. 덱의 어느 카드든 들어간다 — 탭 자리를 맡은 카드도 예외가 아니다 (덱은 일급 객체, 와이어 v29). `superlite group <group> <target...>` 은 대상 카드들을 그 그룹에(없으면 생성, 다른 그룹이면 이동), `superlite ungroup <target...>` 은 뺀다(group null). terminals.groupListed — 그룹은 별도 객체가 아니라 카드의 tmux 세션 환경변수에 남는 이름이라 마지막 카드가 빠지면 사라진다. 카드 목록(CardList)·사이드바(TerminalsView)가 같은 이름끼리 헤더 아래 모아 보인다. 부모·자식 관계는 없다 (사용자 결정 2026-09-15 — 등록부 parent 는 그대로, 표시에 쓰지 않는다). 최상위 동사인 이유: 그룹은 여러 카드를 아우르는 단위이고 이후 동사도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 resolveCard
 }
 fn resolveCard(ctx, ref) -> tmux_id
 fn onDeadPath(cwd, dead) -> Bool
-fn resolveAgainst(cwd, p) -> abs
 fn shellQuote(a) -> quoted {
   role: 초기 명령 인자 하나를 대화형 셸이 같은 argv 로 되읽게 인용 — 안전 문자만이면 그대로, 아니면 작은따옴표(내부 ' 는 '\'' — 옛 post-create 훅 규칙)
 }
 fn agentLine(a, all) -> line
 fn resolveAgent(list, ref) -> AgentInfo
-fn argOpts(p) -> positional_and_opts {
-  role: 심 args 를 위치 인자와 `--키 값` 옵션으로 나눈다 (값 없는 --키 는 'true') — 값 옵션이 필요한 동사용, argFlags 와 별개
-}
-fn argFlags(p) -> set {
-  role: 심 params 의 `--플래그` 인자 집합
-}
-fn argPaths(p) -> paths {
-  role: 심 params 의 경로 인자들 — `--플래그` 를 뺀 args (종전 path 도 받는다). 상대 경로는 cwd 로 절대화
-}
-fn argPath(p) -> path {
-  role: 첫 경로 인자 (open 등 단일 경로 동사) — 없으면 ''. 상대 경로는 cwd 로 절대화, 빈 값이면 ''. 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로 가져오는 의미 — OS 창 포커스는 없음). credential(와이어 v18 — git credential helper 중계 get/store/erase, 데몬이 띄운 git 과 터미널 git 모두, gitauth.credential 이 답한다). 이후 전용 명령은 여기에 method 를 더한다. 결과는 요청자에게 돌아가고 throw(경로 부재·미지 method)는 에러로 돌아간다
+fn resolveAgainst(cwd, p) -> abs {
+  role: 상대 경로를 요청자 cwd 기준으로 절대화 (Windows 드라이브 경로 포함) — open·download·card 공통. 절대 경로·cwd 없음은 그대로. 종전 argOpts·argFlags·argPaths·argPath 파싱 헬퍼 넷은 verbs 의 args 스키마 해석(parseArgs)이 대체했다
 }
 fn requestPath(rootPath, abs) {
   role: 요청자의 절대 경로 → full('/' 구분 절대 경로 — 폴더 열기·browseDir 용)과 wire(파일 단건 RPC 용 — 루트 안이면 상대화, 밖이면 절대 경로 그대로, OS 드롭과 같은 규칙). 드라이브 경로(Windows)만 '\\' 정규화

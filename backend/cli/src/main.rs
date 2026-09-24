@@ -2,8 +2,8 @@
 //! cli-control-discussion). 동사를 해석하지 않는다: argv 를 그대로 데몬의 frontRequest 에 실어
 //! 그 터미널을 보는 프론트 세션으로 보내고, 응답 한 줄을 기다린다 (와이어 v9 통로 —
 //! `{"id","method":"frontRequest","params":{"session","tty","method":<동사>,"params":{args,cwd}}}`).
-//! 동사 목록과 의미는 프론트(front/src/model/host.ts handleRequest)가 정한다 — 새 동사는 심을
-//! 고치지 않고 프론트에만 더한다. 좌표는 데몬이 PTY 환경에 심은 SUPERLITE_SOCK(이 터미널의
+//! 동사 목록과 의미는 프론트(front/src/model/host.ts handleRequest → verbs 레지스트리)가 정한다 — 새 동사는 심을
+//! 고치지 않고 프론트에만 더한다. 동사 없음·--help 는 method "help" 로 보내 레지스트리가 만든 사용법을 받는다. 좌표는 데몬이 PTY 환경에 심은 SUPERLITE_SOCK(이 터미널의
 //! 데몬 — 원격이면 원격 데몬)·SUPERLITE_SESSION(폴백)과 자기 tty (데몬 resolve_requester 가
 //! "지금 이 터미널을 보는 세션" 을 고른다). 데몬 바이너리와 별개의 소형 바이너리 — 데몬 옆
 //! `cli/` 폴더에 `superlite` 와 `sl` 링크로 놓이고 데몬이 그 폴더를 PATH 앞에 넣는다.
@@ -18,18 +18,31 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
 
+/// 프론트에 닿지 못할 때(앱 터미널 밖)의 사용법 — 동사 목록은 프론트만 안다
+const USAGE: &str = "Usage: superlite <verb> [args...]  (superlite --help inside a superlite terminal lists the verbs)";
+
 fn main() {
     let mut args = std::env::args().skip(1);
-    let Some(verb) = args.next().filter(|v| !v.starts_with('-')) else {
-        eprintln!("Usage: superlite <verb> [args...]  (e.g. superlite open <path>, superlite download <path...> [--wait])");
-        std::process::exit(2);
+    // 동사 없음·--help·-h·help 는 프론트의 동사 레지스트리에 사용법을 묻는다 (method "help" — 심은 동사 목록을 모른다,
+    // ticket plugin-verbs). 그 밖의 `-…` 첫 인자는 사용법 exit 2
+    let (verb, rest): (String, Vec<String>) = match args.next() {
+        None => ("help".into(), Vec::new()),
+        Some(v) if v == "--help" || v == "-h" || v == "help" => ("help".into(), Vec::new()),
+        Some(v) if v.starts_with('-') => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+        Some(v) => (v, args.collect()),
     };
-    let rest: Vec<String> = args.collect();
     if verb == "agent-event" {
         agent_event(&rest);
         return;
     }
     let Ok(sock) = std::env::var("SUPERLITE_SOCK") else {
+        if verb == "help" {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
         eprintln!("superlite: SUPERLITE_SOCK 없음 — superlite 앱의 터미널 안에서만 쓸 수 있다");
         std::process::exit(1);
     };

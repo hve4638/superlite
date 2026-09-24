@@ -3,7 +3,7 @@ import type { ThinBackend } from '../backend/types';
 import { activeCtx, ctx, viewOf } from './ctx';
 import { subWindow } from './window';
 
-export type ViewletId = 'explorer' | 'search' | 'scm' | 'remote' | 'terminals';
+export type ViewletId = 'explorer' | 'search' | 'scm' | 'remote' | 'terminals' | 'plugins';
 /** 퀵인풋 모드 — 파일 퀵오픈 / 커맨드 팔레트 / 폴더 경로 입력 */
 export type QuickInputMode = 'files' | 'commands' | 'folder';
 

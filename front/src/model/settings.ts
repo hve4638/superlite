@@ -20,6 +20,9 @@ export interface Settings {
   /** HTML 파일을 열 때 기본 탭 종류 (ticket html-open-as-preview) — preview 미리보기 탭 / source 편집기 탭.
    *  Ctrl+Shift+V 제자리 전환은 어느 쪽이든 그대로 */
   htmlOpen: HtmlOpen;
+  /** 플러그인 (ticket plugin-core) — disabled 는 다음 로드부터 제외할 플러그인 id, devFolders 는 relay 머신의 절대 경로
+   *  (플러그인 폴더 자체 또는 그 부모 — 파일이 바뀌면 재로드). 로더는 model/plugin */
+  plugins: { disabled: string[]; devFolders: string[] };
 }
 export type RestoreWindows = 'none' | 'one' | 'all';
 export type HtmlOpen = 'preview' | 'source';
@@ -29,6 +32,7 @@ export const DEFAULTS: Settings = {
   wordWrap: { markdown: true },
   restoreWindows: 'one',
   htmlOpen: 'preview',
+  plugins: { disabled: [], devFolders: [] },
 };
 
 function cloneDefaults(): Settings {
@@ -64,6 +68,11 @@ export function applySettingsText(text: string): void {
   settings.restoreWindows = r === 'none' || r === 'one' || r === 'all' ? r : d.restoreWindows;
   const h = raw.htmlOpen;
   settings.htmlOpen = h === 'preview' || h === 'source' ? h : d.htmlOpen;
+  const pl = raw.plugins as { disabled?: unknown; devFolders?: unknown } | undefined;
+  settings.plugins = {
+    disabled: strList(pl?.disabled) ?? d.plugins.disabled,
+    devFolders: strList(pl?.devFolders) ?? d.plugins.devFolders,
+  };
 }
 
 /** 기본값과 다른 항목만 담은 JSON 원문 — 저장 형태 */

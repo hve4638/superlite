@@ -228,3 +228,121 @@ pub fn write_settings(content: &str) -> Result<(), String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::write(&p, content).map_err(|e| format!("{}: {e}", p.display()))
 }
+
+// ---- 플러그인 (ticket plugin-core) — `config_dir()/plugins/<폴더>/` 마다 plugin.json + main.js. relay 는 목록(매니페스트
+// 원문·mtime)과 파일 서빙, 플러그인별 storage 파일 IO 만 하고 내용은 해석하지 않는다 (로더·매니페스트 검증은 프론트
+// model/plugin). 개발 폴더는 프론트가 settings 에서 읽어 절대 경로로 넘긴다 — 폴더 하나가 플러그인 하나(plugin.json 보유)
+// 이거나 플러그인 폴더들의 부모다. 앱·웹·원격 모두 사용자 PC 의 relay 를 거치므로 플러그인 코드는 늘 사용자 PC 프론트에서
+// 돈다 (decision/plugin-architecture B)
+
+pub fn plugins_dir() -> Option<PathBuf> {
+    superlite_common::config_dir().map(|d| d.join("plugins"))
+}
+
+/// GET /plugins 응답 항목 — dir 은 절대 경로(파일 끝점의 키), manifest 는 plugin.json 원문, mtime 은 폴더 안 파일들의 최신
+/// 수정 시각(ms, 개발 폴더 폴링용 — 한 단계 하위까지)
+#[derive(Serialize)]
+pub struct PluginEntry {
+    pub dir: String,
+    pub manifest: String,
+    pub mtime: u64,
+    pub dev: bool,
+}
+
+fn mtime_ms(p: &std::path::Path) -> u64 {
+    std::fs::metadata(p)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 폴더 안 파일들의 최신 mtime — 직계 + 한 단계 하위 (번들 산출물이 dist/ 에 놓이는 경우)
+fn newest_mtime(dir: &std::path::Path) -> u64 {
+    let mut best = mtime_ms(dir);
+    let Ok(rd) = std::fs::read_dir(dir) else { return best };
+    for e in rd.flatten() {
+        let p = e.path();
+        best = best.max(mtime_ms(&p));
+        if p.is_dir() && p.file_name().is_some_and(|n| n != "node_modules") {
+            if let Ok(sub) = std::fs::read_dir(&p) {
+                for s in sub.flatten() {
+                    best = best.max(mtime_ms(&s.path()));
+                }
+            }
+        }
+    }
+    best
+}
+
+fn plugin_entry(dir: &std::path::Path, dev: bool) -> Option<PluginEntry> {
+    let manifest = std::fs::read_to_string(dir.join("plugin.json")).ok()?;
+    Some(PluginEntry { dir: dir.to_string_lossy().into_owned(), manifest, mtime: newest_mtime(dir), dev })
+}
+
+/// 설치 폴더의 하위 폴더 전부 + 개발 폴더(plugin.json 이 있으면 그 자체, 없으면 하위 폴더들). plugin.json 이 없는
+/// 폴더는 조용히 건너뛴다. 설치 폴더가 없으면 빈 목록 (오류 아님)
+pub fn list_plugins(dev_dirs: &[String]) -> Vec<PluginEntry> {
+    let mut out = Vec::new();
+    let scan = |root: &std::path::Path, dev: bool, out: &mut Vec<PluginEntry>| {
+        let Ok(rd) = std::fs::read_dir(root) else { return };
+        let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+        dirs.sort();
+        for d in dirs {
+            if let Some(e) = plugin_entry(&d, dev) {
+                out.push(e);
+            }
+        }
+    };
+    if let Some(root) = plugins_dir() {
+        scan(&root, false, &mut out);
+    }
+    for d in dev_dirs {
+        let p = PathBuf::from(d);
+        if p.join("plugin.json").is_file() {
+            if let Some(e) = plugin_entry(&p, true) {
+                out.push(e);
+            }
+        } else {
+            scan(&p, true, &mut out);
+        }
+    }
+    out
+}
+
+/// GET /plugins/file — dir(절대 경로) 아래의 상대 path. `..` 와 절대 상대경로는 거부
+pub fn plugin_file_path(dir: &str, rel: &str) -> Result<PathBuf, String> {
+    let rel_p = std::path::Path::new(rel);
+    if rel_p.is_absolute() || rel_p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return Err(format!("잘못된 경로: {rel}"));
+    }
+    Ok(PathBuf::from(dir).join(rel_p))
+}
+
+// ---- 플러그인 storage — `config_dir()/plugin-storage/<id>.json`. api.storage.get/set 의 원장 (창·브라우저 무관)
+
+fn storage_path(id: &str) -> Result<PathBuf, String> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
+        return Err(format!("잘못된 플러그인 id: {id}"));
+    }
+    let dir = superlite_common::config_dir().ok_or("설정 폴더 없음")?.join("plugin-storage");
+    Ok(dir.join(format!("{id}.json")))
+}
+
+/// 없으면 빈 객체 `{}`
+pub fn read_plugin_storage(id: &str) -> Result<String, String> {
+    let p = storage_path(id)?;
+    match std::fs::read_to_string(&p) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok("{}".to_string()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+pub fn write_plugin_storage(id: &str, content: &str) -> Result<(), String> {
+    let p = storage_path(id)?;
+    let dir = p.parent().unwrap();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(&p, content).map_err(|e| format!("{}: {e}", p.display()))
+}

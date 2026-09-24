@@ -33,6 +33,7 @@ import {
   sessions,
   type SessionTab,
 } from './sessions';
+import { dispatch, registerVerb, type VerbCtx } from './verbs';
 import { bootActiveSession, subWindow } from './window';
 
 // WHY: 백엔드 구현체 선택이 일어나는 유일한 지점 (itir boundary assembly) — 세션 관리자에
@@ -108,16 +109,10 @@ if (injected) {
  * 데몬 소켓 요청자(셸 심 `superlite <동사> [인자…]`, backend/cli — ticket cli-control-discussion,
  * 데몬 credential helper 모드)가 세션에 보낸 요청의 처리 (와이어 v9). 심은 동사를 해석하지
  * 않고 params 에 {args: 나머지 인자, cwd: 셸의 작업 폴더} 를 실어 보낸다 — 동사의 이름·인자·
- * 확인 여부는 전부 여기서 정한다. 내장 동사: notify(알림)·open(경로 열기: 파일은 그 세션 편집기,
- * 폴더는 폴더 열기)·download(Download 뷰 대기열에 넣고 바로 'queued' — `--wait` 면 사용자 확인·전송이
- * 끝나야 돌아간다)·credential(git helper 중계)·agent register|list|whoami(에이전트 등록부 — agentVerb)·
- * card new|read|send|close(카드 제어 — cardVerb)·group|ungroup(카드 그룹 — groupVerb, 최상위 동사: 그룹은 카드 하나의
- * 속성이 아니라 여러 카드를 아우르는 단위라 card 아래에 두지 않는다, 사용자 결정 2026-09-18)·whoami(자기 카드 —
- * whoamiVerb).
- * 새 내장 동사는 case 를 더한다; 플러그인이 동사를 등록하는 방식은 ticket plugin-architecture 의 결정을 따른다. 결과는 요청자에게 돌아가고
- * throw 는 에러로 돌아간다. 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로
- * 가져오는 것과 같은 의미 — OS 수준 창 포커스는 없음). 상대 경로는 cwd 기준 (에이전트는
- * `superlite open src/a.ts` 처럼 친다)
+ * 확인 여부는 전부 프론트가 정한다. 동사 레지스트리(model/verbs — ticket plugin-verbs)가 method 와 args 로 항목을
+ * 찾아 args 스키마로 해석하고 run 을 부른다. 내장 동사는 아래에서 registerVerb 로 등록하고 플러그인은 api.verbs.register 로
+ * 더한다 — 같은 항목 형식 {name, args, run}. 결과는 요청자에게 돌아가고 throw 는 에러로 돌아간다. 옛 `superlite <경로>`
+ * (params.path) 형태는 폐기 — `superlite open <경로>` 만 있다 (사용자 결정 2026-09-23)
  */
 async function handleRequest(
   tab: SessionTab,
@@ -126,129 +121,156 @@ async function handleRequest(
   params: unknown,
 ): Promise<unknown> {
   const p = (typeof params === 'object' && params !== null ? params : {}) as Record<string, unknown>;
-  switch (method) {
-    case 'notify': {
-      const sev = p.severity === 'error' || p.severity === 'warning' ? p.severity : 'info';
-      notify(sev, String(p.message ?? ''));
-      return null;
-    }
-    case 'open': {
-      const abs = argPath(p);
-      if (!abs) throw new Error('경로 필요: superlite open <경로>');
-      const { full, wire } = requestPath(ctx.workbench.workbench.rootPath, abs);
-      // 파일인가 — stat 은 정규 파일만 성공한다. 아니면 폴더 나열(browseDir, 절대 경로)로
-      // 확인, 그것도 실패하면 그 에러(경로 부재 등)가 요청자에게 돌아간다
-      const isFile = await ctx.backend.stat(wire).then(() => true, () => false);
-      if (!isFile) {
-        if (!ctx.backend.browseDir) throw new Error('폴더 열기 미지원');
-        await ctx.backend.browseDir(full);
-      }
-      activateSession(tab.id);
-      if (isFile) {
-        if (!(await ctx.editors.openFile(wire))) throw new Error(`열 수 없다: ${abs}`);
-        return { kind: 'file' };
-      }
-      openFolder(full); // 활성 세션 기준 원격 판정 — 방금 전환했으므로 이 세션의 호스트다
-      return { kind: 'folder' };
-    }
-    // download [--wait]: 기본은 Download 뷰 대기열에 넣고 바로 돌아온다 (에이전트가 막히지 않는다 — 사용자
-    // 결정 2026-09-12). --wait 면 사용자의 확인·전송이 끝나야 돌아오고 취소·실패는 에러
-    // 경로는 여럿 가능 (`superlite download a b c`, 글로브는 셸이 펼친다) — 경로마다 대기열 항목 하나
-    case 'download': {
-      const paths = argPaths(p);
-      if (paths.length === 0) throw new Error('경로 필요: superlite download <경로…> [--wait]');
-      activateSession(tab.id);
-      const jobs: Promise<void>[] = [];
-      for (const abs of paths) {
-        const { wire } = requestPath(ctx.workbench.workbench.rootPath, abs);
-        // 정규 파일이면 file, 아니면 폴더로 본다 — 부재는 전송 단계에서 에러로 돌아간다
-        const isFile = await ctx.backend.stat(wire).then(() => true, () => false);
-        jobs.push(requestDownload(ctx.backend, tab.name, wire, isFile ? 'file' : 'directory'));
-      }
-      if (argFlags(p).has('--wait')) {
-        await Promise.all(jobs); // 하나라도 취소·실패면 에러
-        return null;
-      }
-      for (const j of jobs) j.catch(() => {}); // 결과는 뷰가 보여 준다 — 요청자는 이미 떠났다
-      return paths.length === 1 ? 'queued' : `queued ${paths.length}`;
-    }
-    // git credential helper 중계 (와이어 v18 — 데몬이 띄운 git 과 터미널 git 모두): get 은 {username,
-    // password} 또는 null, store/erase 는 null
-    case 'credential':
-      return credential(p as unknown as CredentialRequest);
-    case 'agent':
-      return agentVerb(ctx, p);
-    case 'card':
-      return cardVerb(ctx, p);
-    case 'group':
-    case 'ungroup':
-      return groupVerb(ctx, p, method);
-    case 'whoami':
-      return whoamiVerb(ctx, p);
-    default:
-      throw new Error(`미지 요청: ${method}`);
-  }
+  return dispatch(tab, ctx, method, p);
 }
 
-const AGENT_USAGE =
-  'Usage: superlite agent register <name> [--role <role>] [--lane <lane>] [--parent <name|$id>] | list | whoami';
+// ---- 내장 동사 — 레지스트리 항목 {name, help, args, run} (ticket plugin-verbs). 모듈 평가 시점에 등록한다. 사용법은 스키마에서
+// 나온다 (`superlite card` → card.* 한 줄씩, `superlite card send --help` → 그 항목). 문구는 영어 (좁은 터미널에서 접히지 않게
+// 하위 동사마다 한 줄 — 사용자 지적 2026-09-14)
+
+registerVerb({
+  name: 'notify',
+  help: 'Show a notification toast in the editor',
+  args: [
+    { name: 'severity', kind: 'option', value: 'info|warning|error' },
+    { name: 'message', kind: 'positional', variadic: true },
+  ],
+  run(a, v) {
+    const sevRaw = a.severity ?? v.raw.severity;
+    const sev = sevRaw === 'error' || sevRaw === 'warning' ? sevRaw : 'info';
+    notify(sev, Array.isArray(a.message) ? a.message.join(' ') : String(v.raw.message ?? ''));
+    return null;
+  },
+});
+
+// open <path>: 파일은 그 세션 편집기, 폴더는 폴더 열기. 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로
+// 가져오는 것과 같은 의미 — OS 수준 창 포커스는 없음). 상대 경로는 cwd 기준 (에이전트는 `superlite open src/a.ts` 처럼 친다)
+registerVerb({
+  name: 'open',
+  help: 'Open a file in this session\'s editor, or a folder as a workspace',
+  args: [{ name: 'path', kind: 'positional', required: true }],
+  async run(a, v) {
+    const { tab, ctx } = v;
+    const abs = resolveAgainst(v.cwd, a.path as string);
+    const { full, wire } = requestPath(ctx.workbench.workbench.rootPath, abs);
+    // 파일인가 — stat 은 정규 파일만 성공한다. 아니면 폴더 나열(browseDir, 절대 경로)로
+    // 확인, 그것도 실패하면 그 에러(경로 부재 등)가 요청자에게 돌아간다
+    const isFile = await ctx.backend.stat(wire).then(() => true, () => false);
+    if (!isFile) {
+      if (!ctx.backend.browseDir) throw new Error('폴더 열기 미지원');
+      await ctx.backend.browseDir(full);
+    }
+    activateSession(tab.id);
+    if (isFile) {
+      if (!(await ctx.editors.openFile(wire))) throw new Error(`열 수 없다: ${abs}`);
+      return { kind: 'file' };
+    }
+    openFolder(full); // 활성 세션 기준 원격 판정 — 방금 전환했으므로 이 세션의 호스트다
+    return { kind: 'folder' };
+  },
+});
+
+// download <path...> [--wait]: 기본은 Download 뷰 대기열에 넣고 바로 돌아온다 (에이전트가 막히지 않는다 — 사용자
+// 결정 2026-09-12). --wait 면 사용자의 확인·전송이 끝나야 돌아오고 취소·실패는 에러
+// 경로는 여럿 가능 (글로브는 셸이 펼친다) — 경로마다 대기열 항목 하나
+registerVerb({
+  name: 'download',
+  help: 'Queue files or folders in the Download view (the user confirms there)',
+  args: [
+    { name: 'path', kind: 'positional', variadic: true, required: true },
+    { name: 'wait', kind: 'flag', help: 'return only after the user confirms and the transfer finishes' },
+  ],
+  async run(a, v) {
+    const { tab, ctx } = v;
+    const paths = (a.path as string[]).map((r) => resolveAgainst(v.cwd, r));
+    activateSession(tab.id);
+    const jobs: Promise<void>[] = [];
+    for (const abs of paths) {
+      const { wire } = requestPath(ctx.workbench.workbench.rootPath, abs);
+      // 정규 파일이면 file, 아니면 폴더로 본다 — 부재는 전송 단계에서 에러로 돌아간다
+      const isFile = await ctx.backend.stat(wire).then(() => true, () => false);
+      jobs.push(requestDownload(ctx.backend, tab.name, wire, isFile ? 'file' : 'directory'));
+    }
+    if (a.wait === true) {
+      await Promise.all(jobs); // 하나라도 취소·실패면 에러
+      return null;
+    }
+    for (const j of jobs) j.catch(() => {}); // 결과는 뷰가 보여 준다 — 요청자는 이미 떠났다
+    return paths.length === 1 ? 'queued' : `queued ${paths.length}`;
+  },
+});
+
+// git credential helper 중계 (와이어 v18 — 데몬이 띄운 git 과 터미널 git 모두): 인자는 심 args 가 아니라 params 원본
+// (action·protocol·host·username·path). get 은 {username, password} 또는 null, store/erase 는 null
+registerVerb({
+  name: 'credential',
+  help: 'git credential helper relay (called by the daemon, not by hand)',
+  run: (_a, v) => credential(v.raw as unknown as CredentialRequest),
+});
 
 /**
- * 에이전트 등록부 동사 (ticket superlite-agent-registry, 와이어 v23). 등록 단위는 요청자의 tmux 세션 id —
+ * 에이전트 등록부 동사 agent.register|list|whoami (ticket superlite-agent-registry, 와이어 v23). 등록 단위는 요청자의 tmux 세션 id —
  * 데몬이 request params 에 동봉한 tmux. 저장은 데몬의 tmux 세션 환경변수라 세션과 함께 사라진다 (사용자 결정
  * 2026-09-13). 이름은 중복될 수 있어 표시는 늘 `이름 ($id)` 이고, --parent 는 이름 또는 `$id` — 이름이 둘 이상에
  * 맞으면 에러로 `$id` 지목을 요구한다. list 는 서버 전체(모든 워크트리), whoami 는 자기 세션의 등록 한 줄.
  * plain·Windows 터미널(tmux 없음)은 register·whoami 가 에러 — 등록 단위가 없다. 하위 워커 자동 등록
  * (superlite-card-control)은 같은 registerAgent 를 새 세션의 id 와 요청자의 id(parent)로 부르면 된다
  */
-async function agentVerb(ctx: SessionCtx, p: Record<string, unknown>): Promise<unknown> {
-  const { positional, opts } = argOpts(p);
-  const sub = positional[0];
-  const be = ctx.backend;
+function agentBackend(v: VerbCtx): ThinBackend & Required<Pick<ThinBackend, 'listAgents' | 'registerAgent'>> {
+  const be = v.ctx.backend;
   if (!be.listAgents || !be.registerAgent) throw new Error('이 세션의 백엔드는 에이전트 등록을 지원하지 않는다');
-  const me = typeof p.tmux === 'string' ? p.tmux : null;
-  switch (sub) {
-    case 'list': {
-      const list = await be.listAgents();
-      return list.length === 0 ? '(등록된 에이전트 없음)' : list.map((a) => agentLine(a, list)).join('\n');
-    }
-    case 'whoami': {
-      if (me === null) throw new Error('tmux 세션 밖 — 등록 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다');
-      const list = await be.listAgents();
-      const self = list.find((a) => a.id === me);
-      if (!self) throw new Error(`미등록 (tmux 세션 ${me}) — superlite agent register <이름> 으로 등록한다`);
-      return agentLine(self, list);
-    }
-    case 'register': {
-      const name = positional[1];
-      if (!name) throw new Error(AGENT_USAGE);
-      if (me === null) throw new Error('tmux 세션 밖 — 등록 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다');
-      let parent: string | undefined;
-      if (opts.parent !== undefined) {
-        parent = resolveAgent(await be.listAgents(), opts.parent).id;
-        if (parent === me) throw new Error('자기 자신을 parent 로 둘 수 없다');
-      }
-      await be.registerAgent({ id: me, name, role: opts.role, lane: opts.lane, parent });
-      return `registered ${name} (${me})`;
-    }
-    default:
-      throw new Error(AGENT_USAGE);
-  }
+  return be as ThinBackend & Required<Pick<ThinBackend, 'listAgents' | 'registerAgent'>>;
 }
 
-// 한 줄에 다 넣으면 좁은 터미널에서 접혀 읽을 수 없다 (사용자 지적 2026-09-14) — 하위 동사마다 한 줄, 문구는 영어
-const CARD_USAGE = [
-  'Usage:',
-  '  superlite card new [--cwd <dir>] [--name <name>] [--role <role>] [--lane <lane>] [--group <group>] [-- <command...>]',
-  '  superlite card read <id|name:name|name> [--lines N]',
-  '  superlite card send <id|name:name|name> [--no-enter] -- <text...>',
-  '  superlite card close <id|name:name|name...>',
-  '  superlite card close --cwd <dir>',
-].join('\n');
+const NO_TMUX = 'tmux 세션 밖 — 등록 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다';
+
+registerVerb({
+  name: 'agent.list',
+  help: 'List registered agents on this server (all worktrees)',
+  async run(_a, v) {
+    const list = await agentBackend(v).listAgents();
+    return list.length === 0 ? '(등록된 에이전트 없음)' : list.map((a) => agentLine(a, list)).join('\n');
+  },
+});
+
+registerVerb({
+  name: 'agent.whoami',
+  help: 'Show this terminal\'s registration line',
+  async run(_a, v) {
+    const be = agentBackend(v);
+    if (v.tmux === null) throw new Error(NO_TMUX);
+    const list = await be.listAgents();
+    const self = list.find((a) => a.id === v.tmux);
+    if (!self) throw new Error(`미등록 (tmux 세션 ${v.tmux}) — superlite agent register <이름> 으로 등록한다`);
+    return agentLine(self, list);
+  },
+});
+
+registerVerb({
+  name: 'agent.register',
+  help: 'Register this terminal\'s tmux session as an agent (overwrites)',
+  args: [
+    { name: 'name', kind: 'positional', required: true },
+    { name: 'role', kind: 'option' },
+    { name: 'lane', kind: 'option' },
+    { name: 'parent', kind: 'option', value: 'name|$id' },
+  ],
+  async run(a, v) {
+    const be = agentBackend(v);
+    if (v.tmux === null) throw new Error(NO_TMUX);
+    let parent: string | undefined;
+    if (a.parent !== undefined) {
+      parent = resolveAgent(await be.listAgents(), a.parent as string).id;
+      if (parent === v.tmux) throw new Error('자기 자신을 parent 로 둘 수 없다');
+    }
+    await be.registerAgent({ id: v.tmux, name: a.name as string, role: a.role as string | undefined, lane: a.lane as string | undefined, parent });
+    return `registered ${a.name} (${v.tmux})`;
+  },
+});
 
 /**
- * 카드 제어 동사 (ticket superlite-card-control, 와이어 v25). 카드의 식별자는 tmux 세션 id(`$N`, 등록부와 같은 단위) —
- * 대상은 늘 명시한다 ("활성 터미널" 같은 암묵 대상 없음). new 는 요청자 터미널이 앉은 탭의 카드로 새 셸을 띄우고(cwd 는
+ * 카드 제어 동사 card.new|read|send|close (ticket superlite-card-control, 와이어 v25). 카드의 식별자는 tmux 세션 id(`$N`, 등록부와 같은
+ * 단위) — 대상은 늘 명시한다 ("활성 터미널" 같은 암묵 대상 없음). new 는 요청자 터미널이 앉은 탭의 카드로 새 셸을 띄우고(cwd 는
  * --cwd, 없으면 요청자 셸의 cwd), 새 세션 id 로 registerAgent(parent = 요청자, lane 은 요청자 것 상속, role 기본
  * worker)한 뒤 `--` 뒤의 인자를 셸 인용해 한 줄로 넣는다 — 옛 wtree post-create 훅의 tmux new-window + send-keys
  * 와 같은 동작. 뒤에서 만든다 — 요청자 탭이 보던 카드를 되돌려 화면을 빼앗지 않는다 (훅의 -d 와 같다). 출력은 `$N`.
@@ -256,116 +278,161 @@ const CARD_USAGE = [
  * 닫기 요청(terminals.requestClose — [D] 표시 + 사용자가 그 카드로 가면 닫기/유지 확인, 사용자 결정 2026-09-13).
  * close --cwd <폴더> 는 그 폴더(사라진 워크트리)에 앉은 이 워크스페이스의 카드 전부 — post-destroy 훅이 쓴다.
  * new 의 그룹은 --group <이름>, 없으면 요청자의 그룹을 물려받는다 (lane 상속과 같은 감각 — 오케스트레이터가 그룹 안에서
- * 워커를 만들면 그 워커도 같은 그룹에 선다, 사용자 결정 2026-09-18). 요청자도 그룹이 없으면 그룹 없음. 지정은 groupVerb 와
+ * 워커를 만들면 그 워커도 같은 그룹에 선다, 사용자 결정 2026-09-18). 요청자도 그룹이 없으면 그룹 없음. 지정은 group 동사와
  * 같은 groupListed (ticket card-hierarchy)
  */
-async function cardVerb(ctx: SessionCtx, p: Record<string, unknown>): Promise<unknown> {
-  const be = ctx.backend;
+type CardBackend = ThinBackend & Required<Pick<ThinBackend, 'listTerminals' | 'captureTerminal' | 'sendTerminal' | 'listAgents' | 'registerAgent'>>;
+function cardBackend(v: VerbCtx): CardBackend {
+  const be = v.ctx.backend;
   if (!be.listTerminals || !be.captureTerminal || !be.sendTerminal || !be.listAgents || !be.registerAgent) {
     throw new Error('이 세션의 백엔드는 카드 제어를 지원하지 않는다');
   }
-  const rawArgs = (Array.isArray(p.args) ? p.args : []).filter((a): a is string => typeof a === 'string');
-  const dash = rawArgs.indexOf('--');
-  const head = dash === -1 ? rawArgs : rawArgs.slice(0, dash);
-  const tail = dash === -1 ? [] : rawArgs.slice(dash + 1);
-  const { positional, opts } = argOpts({ args: head });
-  const sub = positional[0];
-  const me = typeof p.tmux === 'string' ? p.tmux : null;
-  const cwd = typeof p.cwd === 'string' ? p.cwd : '';
-  switch (sub) {
-    case 'new': {
-      if (me === null) throw new Error('tmux 세션 밖 — 카드 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다');
-      const dir = opts.cwd !== undefined ? resolveAgainst(cwd, opts.cwd) : cwd;
-      const mine = ctx.terminals.terminals.list.find((t) => t.tmux?.id === me);
-      const place = mine ? ctx.terminals.hostTabFor(mine.id) : null;
-      const inst = ctx.terminals.createTerminal(place ? { host: place.tabId, groupId: place.groupId } : undefined, { cwd: dir });
-      // 뒤에서 — 요청자 탭이 보던 카드(또는 탭 자신)를 되돌린다
-      if (place) ctx.editors.setActiveCard(place.groupId, place.tabId, place.activeCard);
-      const created = await inst.ready;
-      if (opts.name !== undefined) await ctx.terminals.renameListed(created.id, opts.name);
-      // 그룹은 --group, 없으면 요청자 것을 물려받는다 — 캐시가 아니라 지금 읽는다 (바로 앞에 `superlite group` 으로
-      // 요청자를 옮겼을 수 있다). 요청자 한 장만 읽어 목록 전체 훑기를 피한다 (와이어 v28)
-      // 카드로 앉지 못했으면(place 없음 — 요청자가 탭에 없다) 덱이 없어 그룹도 없다
-      const group = place === null ? null : (opts.group ?? (be.terminalInfo ? (await be.terminalInfo(me)).group : null));
-      if (opts.group !== undefined && place === null) throw new Error('요청자가 탭에 앉아 있지 않아 덱이 없다 — --group 을 쓸 수 없다');
-      if (group !== null) await ctx.terminals.groupListed(created.id, group);
-      const agents = await be.listAgents();
-      const parent = agents.find((a) => a.id === me);
-      await be.registerAgent({ id: created.id, name: opts.name ?? created.name, role: opts.role ?? 'worker', lane: opts.lane ?? parent?.lane ?? undefined, parent: me });
-      if (tail.length > 0) await be.sendTerminal(created.id, tail.map(shellQuote).join(' '), true);
-      return created.id;
-    }
-    case 'read': {
-      const target = positional[1];
-      if (!target) throw new Error(CARD_USAGE);
-      const id = await resolveCard(ctx, target);
-      const lines = opts.lines !== undefined ? Number(opts.lines) : undefined;
-      if (lines !== undefined && !(lines > 0)) throw new Error('--lines 는 양의 정수');
-      return await be.captureTerminal(id, lines);
-    }
-    case 'send': {
-      const target = positional[1];
-      if (!target) throw new Error(CARD_USAGE);
-      const id = await resolveCard(ctx, target);
-      const text = (tail.length > 0 ? tail : positional.slice(2)).join(' ');
-      await be.sendTerminal(id, text, opts['no-enter'] === undefined);
-      return null;
-    }
-    case 'close': {
-      let ids: string[];
-      if (opts.cwd !== undefined) {
-        const dead = resolveAgainst(cwd, opts.cwd);
-        const list = await be.listTerminals();
-        ids = list.filter((t) => onDeadPath(t.cwd, dead)).map((t) => t.id);
-        if (ids.length === 0) return `(그 폴더에 앉은 카드 없음: ${dead})`;
-      } else {
-        if (positional.length < 2) throw new Error(CARD_USAGE);
-        ids = await Promise.all(positional.slice(1).map((t) => resolveCard(ctx, t)));
-      }
-      const reason = opts.cwd !== undefined ? `워크트리가 삭제되었습니다: ${opts.cwd}` : '에이전트가 닫기를 요청했습니다';
-      for (const id of ids) await ctx.terminals.requestClose(id, reason);
-      return ids.map((id) => `close requested ${id}`).join('\n');
-    }
-    default:
-      throw new Error(CARD_USAGE);
-  }
+  return be as CardBackend;
 }
 
+const NO_TMUX_CARD = 'tmux 세션 밖 — 카드 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다';
+const TARGET_HELP = '$id, a registered agent name, or a tmux session name (name:<n> forces a name)';
+
+registerVerb({
+  name: 'card.new',
+  help: 'Open a new shell card next to this terminal and register it as a child agent; prints its $id',
+  args: [
+    { name: 'cwd', kind: 'option', value: 'dir', help: 'working folder (default: this shell\'s cwd)' },
+    { name: 'name', kind: 'option' },
+    { name: 'role', kind: 'option', help: 'default: worker' },
+    { name: 'lane', kind: 'option', help: 'default: inherited from the requester' },
+    { name: 'group', kind: 'option', help: 'default: inherited from the requester' },
+    { name: 'command', kind: 'rest', help: 'initial command typed into the new shell' },
+  ],
+  async run(a, v) {
+    const be = cardBackend(v);
+    const { ctx } = v;
+    const me = v.tmux;
+    if (me === null) throw new Error(NO_TMUX_CARD);
+    const dir = a.cwd !== undefined ? resolveAgainst(v.cwd, a.cwd as string) : v.cwd;
+    const mine = ctx.terminals.terminals.list.find((t) => t.tmux?.id === me);
+    const place = mine ? ctx.terminals.hostTabFor(mine.id) : null;
+    const inst = ctx.terminals.createTerminal(place ? { host: place.tabId, groupId: place.groupId } : undefined, { cwd: dir });
+    // 뒤에서 — 요청자 탭이 보던 카드(또는 탭 자신)를 되돌린다
+    if (place) ctx.editors.setActiveCard(place.groupId, place.tabId, place.activeCard);
+    const created = await inst.ready;
+    if (a.name !== undefined) await ctx.terminals.renameListed(created.id, a.name as string);
+    // 그룹은 --group, 없으면 요청자 것을 물려받는다 — 캐시가 아니라 지금 읽는다 (바로 앞에 `superlite group` 으로
+    // 요청자를 옮겼을 수 있다). 요청자 한 장만 읽어 목록 전체 훑기를 피한다 (와이어 v28)
+    // 카드로 앉지 못했으면(place 없음 — 요청자가 탭에 없다) 덱이 없어 그룹도 없다
+    const group = place === null ? null : ((a.group as string | undefined) ?? (be.terminalInfo ? (await be.terminalInfo(me)).group : null));
+    if (a.group !== undefined && place === null) throw new Error('요청자가 탭에 앉아 있지 않아 덱이 없다 — --group 을 쓸 수 없다');
+    if (group !== null) await ctx.terminals.groupListed(created.id, group);
+    const agents = await be.listAgents();
+    const parent = agents.find((x) => x.id === me);
+    await be.registerAgent({
+      id: created.id,
+      name: (a.name as string | undefined) ?? created.name,
+      role: (a.role as string | undefined) ?? 'worker',
+      lane: (a.lane as string | undefined) ?? parent?.lane ?? undefined,
+      parent: me,
+    });
+    const command = a.command as string[] | undefined;
+    if (command !== undefined) await be.sendTerminal(created.id, command.map(shellQuote).join(' '), true);
+    return created.id;
+  },
+});
+
+registerVerb({
+  name: 'card.read',
+  help: 'Print a card\'s screen (or its scrollback with --lines)',
+  args: [
+    { name: 'target', kind: 'positional', required: true, help: TARGET_HELP },
+    { name: 'lines', kind: 'option', value: 'N', help: 'include the last N lines of scrollback' },
+  ],
+  async run(a, v) {
+    const be = cardBackend(v);
+    const id = await resolveCard(v.ctx, a.target as string);
+    const lines = a.lines !== undefined ? Number(a.lines) : undefined;
+    if (lines !== undefined && !(lines > 0)) throw new Error('--lines 는 양의 정수');
+    return await be.captureTerminal(id, lines);
+  },
+});
+
+registerVerb({
+  name: 'card.send',
+  help: 'Type text into a card followed by Enter',
+  args: [
+    { name: 'target', kind: 'positional', required: true, help: TARGET_HELP },
+    { name: 'no-enter', kind: 'flag', help: 'do not press Enter after the text' },
+    { name: 'text', kind: 'rest' },
+  ],
+  async run(a, v) {
+    const be = cardBackend(v);
+    const id = await resolveCard(v.ctx, a.target as string);
+    await be.sendTerminal(id, ((a.text as string[] | undefined) ?? []).join(' '), a['no-enter'] !== true);
+    return null;
+  },
+});
+
+registerVerb({
+  name: 'card.close',
+  help: 'Ask cards to close (marks [D]; the user confirms when visiting the card)',
+  args: [
+    { name: 'target', kind: 'positional', variadic: true, help: TARGET_HELP },
+    { name: 'cwd', kind: 'option', value: 'dir', help: 'instead of targets: every card of this workspace sitting in that (deleted) folder' },
+  ],
+  async run(a, v) {
+    const be = cardBackend(v);
+    const { ctx } = v;
+    let ids: string[];
+    if (a.cwd !== undefined) {
+      const dead = resolveAgainst(v.cwd, a.cwd as string);
+      const list = await be.listTerminals();
+      ids = list.filter((t) => onDeadPath(t.cwd, dead)).map((t) => t.id);
+      if (ids.length === 0) return `(그 폴더에 앉은 카드 없음: ${dead})`;
+    } else {
+      const targets = a.target as string[] | undefined;
+      if (targets === undefined) throw new Error('missing <target...> or --cwd <dir>');
+      ids = await Promise.all(targets.map((t) => resolveCard(ctx, t)));
+    }
+    const reason = a.cwd !== undefined ? `워크트리가 삭제되었습니다: ${a.cwd}` : '에이전트가 닫기를 요청했습니다';
+    for (const id of ids) await ctx.terminals.requestClose(id, reason);
+    return ids.map((id) => `close requested ${id}`).join('\n');
+  },
+});
+
 /**
- * 자기 카드 (ticket card-hierarchy, 사용자 결정 2026-09-19) — 요청자 자신의 tmux 세션(p.tmux)을 listTerminals 에서 찾아 카드
+ * 자기 카드 (ticket card-hierarchy, 사용자 결정 2026-09-19) — 요청자 자신의 tmux 세션을 terminalInfo 로 읽어 카드
  * 사실(id·name·group·deck(덱 id, 늘 있다)·deckName·cwd·root)과 등록 정보(agent·role·lane·parent)를 JSON 한 줄로 낸다 — jq 등 JSON 도구로 파이프를
  * 잇기 위함이다 (사용자 결정 2026-09-19). 없는 값은 키 자체를 내지 않는다 (`jq -r .group` 은 없어도 null 을 준다). parent 는
  * 상위의 tmux 세션 id 그대로 — 이름은 `agent list` 가 안다. `agent whoami` 와 별개다: 그쪽은 등록부 한 줄이라 그룹을 모른다
  * (그룹은 등록부가 아니라 세션 환경에 산다). 미등록 카드도 답을 받는다
  */
-async function whoamiVerb(ctx: SessionCtx, p: Record<string, unknown>): Promise<unknown> {
-  const be = ctx.backend;
-  if (!be.terminalInfo) throw new Error('이 세션의 백엔드는 카드 조회를 지원하지 않는다');
-  const me = typeof p.tmux === 'string' ? p.tmux : null;
-  if (me === null) throw new Error('tmux 세션 밖 — 카드 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다');
-  // 목록 전체가 아니라 이 세션만 읽는다 (와이어 v28) — listTerminals·listAgents 는 세션 수만큼 프로세스를 띄워
-  // 자기 한 장을 묻는 데 1초대가 걸렸다 (2026-09-21 whoami 지연)
-  const self = await be.terminalInfo(me);
-  const reg = self.registration;
-  return JSON.stringify({
-    id: self.id,
-    name: self.name,
-    ...(self.group ? { group: self.group } : {}),
-    deck: self.deck,
-    ...(self.deckName ? { deckName: self.deckName } : {}),
-    cwd: self.cwd,
-    ...(self.root ? { root: self.root } : {}),
-    ...(reg ? { agent: reg.name } : {}),
-    ...(reg?.role ? { role: reg.role } : {}),
-    ...(reg?.lane ? { lane: reg.lane } : {}),
-    ...(reg?.parent ? { parent: reg.parent } : {}),
-  });
-}
-
-const GROUP_USAGE = ['Usage:', '  superlite group <group> <id|name:name|name...>', '  superlite ungroup <id|name:name|name...>'].join('\n');
+registerVerb({
+  name: 'whoami',
+  help: 'Print this terminal\'s card facts and registration as one JSON line',
+  async run(_a, v) {
+    const be = v.ctx.backend;
+    if (!be.terminalInfo) throw new Error('이 세션의 백엔드는 카드 조회를 지원하지 않는다');
+    if (v.tmux === null) throw new Error(NO_TMUX_CARD);
+    // 목록 전체가 아니라 이 세션만 읽는다 (와이어 v28) — listTerminals·listAgents 는 세션 수만큼 프로세스를 띄워
+    // 자기 한 장을 묻는 데 1초대가 걸렸다 (2026-09-21 whoami 지연)
+    const self = await be.terminalInfo(v.tmux);
+    const reg = self.registration;
+    return JSON.stringify({
+      id: self.id,
+      name: self.name,
+      ...(self.group ? { group: self.group } : {}),
+      deck: self.deck,
+      ...(self.deckName ? { deckName: self.deckName } : {}),
+      cwd: self.cwd,
+      ...(self.root ? { root: self.root } : {}),
+      ...(reg ? { agent: reg.name } : {}),
+      ...(reg?.role ? { role: reg.role } : {}),
+      ...(reg?.lane ? { lane: reg.lane } : {}),
+      ...(reg?.parent ? { parent: reg.parent } : {}),
+    });
+  },
+});
 
 /**
- * 카드 그룹 동사 (ticket card-hierarchy, 와이어 v28) — 그룹은 한 덱(탭 하나에 붙은 카드 묶음) 안에서만 뜻이 있고 전역이
+ * 카드 그룹 동사 group·ungroup (ticket card-hierarchy, 와이어 v28) — 그룹은 한 덱(탭 하나에 붙은 카드 묶음) 안에서만 뜻이 있고 전역이
  * 아니다 (사용자 결정 2026-09-22): 같은 이름을 다른 덱에서 써도 서로 다른 그룹이다. 덱의 어느 카드든 들어간다 — 탭 자리를 맡은
  * 카드도 예외가 아니다 (덱은 일급 객체, 호스트라는 특별한 카드는 없다 — 사용자 결정 2026-09-22 후반).
  * `superlite group <이름> <대상…>` 은 대상 카드들을 그 그룹에(없으면 생성,
@@ -374,17 +441,30 @@ const GROUP_USAGE = ['Usage:', '  superlite group <group> <id|name:name|name...>
  * 관계는 없다 (사용자 결정 2026-09-15). 최상위 동사인 이유: 그룹은 카드 하나의 속성이 아니라 여러 카드를 아우르는 단위이고
  * 이후 동사(orchestrate 등)도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 resolveCard
  */
-async function groupVerb(ctx: SessionCtx, p: Record<string, unknown>, verb: string): Promise<unknown> {
-  const be = ctx.backend;
+async function groupCards(v: VerbCtx, group: string | null, targets: string[]): Promise<string> {
+  const be = v.ctx.backend;
   if (!be.listTerminals || !be.listAgents || !be.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
-  const { positional } = argOpts(p);
-  const group = verb === 'group' ? positional[0] : null;
-  const targets = positional.slice(verb === 'group' ? 1 : 0);
-  if ((verb === 'group' && !group) || targets.length === 0) throw new Error(GROUP_USAGE);
-  const ids = await Promise.all(targets.map((t) => resolveCard(ctx, t)));
-  for (const id of ids) await ctx.terminals.groupListed(id, group);
+  const ids = await Promise.all(targets.map((t) => resolveCard(v.ctx, t)));
+  for (const id of ids) await v.ctx.terminals.groupListed(id, group);
   return ids.map((id) => (group === null ? `ungrouped ${id}` : `grouped ${id} → ${group}`)).join('\n');
 }
+
+registerVerb({
+  name: 'group',
+  help: 'Put cards into a group of this deck (created if missing; moved if in another group)',
+  args: [
+    { name: 'group', kind: 'positional', required: true },
+    { name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP },
+  ],
+  run: (a, v) => groupCards(v, a.group as string, a.target as string[]),
+});
+
+registerVerb({
+  name: 'ungroup',
+  help: 'Take cards out of their group',
+  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
+  run: (a, v) => groupCards(v, null, a.target as string[]),
+});
 
 /** 카드 대상 — `$id`(맨 숫자도 늘 id — 셸이 `$154` 를 `$1`+`54` 로 펼치므로 따옴표 없이 `154` 로 칠 수 있게), 아니면 등록
  *  이름(resolveAgent — 모호하면 에러), 그것도 없으면 tmux 세션 이름 (서버 전체). 이름이 숫자뿐이면(`7`) id 와 구분되지
@@ -413,10 +493,11 @@ function onDeadPath(cwd: string, dead: string): boolean {
   return base === dead || base.startsWith(`${dead}/`);
 }
 
-/** 상대 경로를 요청자 cwd 기준으로 (Windows 드라이브 경로 포함) */
+/** 상대 경로를 요청자 cwd 기준으로 절대화 (Windows 드라이브 경로 포함). 절대 경로·cwd 없음은 그대로 — open·download·card 공통 */
 function resolveAgainst(cwd: string, p: string): string {
-  if (p.startsWith('/') || /^[A-Za-z]:[\\/]/.test(p)) return p;
-  return `${cwd.replace(/\/$/, '')}/${p}`;
+  if (/^([A-Za-z]:|\/)/.test(p)) return p;
+  const base = cwd.replace(/[\\/]+$/, '');
+  return base === '' ? p : `${base}/${p}`;
 }
 
 /** 초기 명령 인자 하나를 대화형 셸이 같은 argv 로 되읽게 인용 — 안전 문자만이면 그대로, 아니면 작은따옴표
@@ -450,46 +531,6 @@ function resolveAgent(list: AgentInfo[], ref: string): AgentInfo {
   if (hits.length === 1) return hits[0];
   if (hits.length === 0) throw new Error(`없는 에이전트: ${ref}`);
   throw new Error(`모호한 이름 ${ref}: ${hits.map((a) => `${a.name} (${a.id})`).join(', ')} — $id 로 지목한다`);
-}
-
-/** 심 params 의 args 를 위치 인자와 `--키 값` 옵션으로 나눈다 (값 없는 `--키` 는 'true') */
-function argOpts(p: Record<string, unknown>): { positional: string[]; opts: Record<string, string> } {
-  const args = (Array.isArray(p.args) ? p.args : []).filter((a): a is string => typeof a === 'string');
-  const positional: string[] = [];
-  const opts: Record<string, string> = {};
-  for (let i = 0; i < args.length; i++) {
-    const a = args[i];
-    if (!a.startsWith('--')) {
-      positional.push(a);
-      continue;
-    }
-    const next = args[i + 1];
-    if (next !== undefined && !next.startsWith('--')) {
-      opts[a.slice(2)] = next;
-      i++;
-    } else opts[a.slice(2)] = 'true';
-  }
-  return { positional, opts };
-}
-
-/** 심 params 의 `--플래그` 인자 집합 */
-function argFlags(p: Record<string, unknown>): Set<string> {
-  return new Set((Array.isArray(p.args) ? p.args : []).filter((a): a is string => typeof a === 'string' && a.startsWith('--')));
-}
-
-/** 심 params 의 경로 인자들 — `--플래그` 를 뺀 args (종전 path 도 받는다). 상대 경로는 cwd 로 절대화 */
-function argPaths(p: Record<string, unknown>): string[] {
-  const positional = (Array.isArray(p.args) ? p.args : []).filter((a): a is string => typeof a === 'string' && !a.startsWith('--'));
-  const raws = typeof p.path === 'string' ? [p.path] : positional;
-  const cwd = typeof p.cwd === 'string' ? p.cwd.replace(/[\\/]+$/, '') : '';
-  return raws
-    .filter((r) => r !== '')
-    .map((raw) => (/^([a-zA-Z]:|\/)/.test(raw) || cwd === '' ? raw : `${cwd}/${raw}`));
-}
-
-/** 첫 경로 인자 (open 등 단일 경로 동사) — 없으면 '' */
-function argPath(p: Record<string, unknown>): string {
-  return argPaths(p)[0] ?? '';
 }
 
 /** 요청자가 준 절대 경로 → full('/' 구분 절대 경로 — 폴더 열기·browseDir 용)과 wire(파일

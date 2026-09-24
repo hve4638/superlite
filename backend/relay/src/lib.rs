@@ -117,6 +117,9 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/tmux-conf/profiles", get(tmux_profiles_get).post(tmux_profiles_post))
         .route("/ssh-config", get(ssh_config_get).put(ssh_config_put).options(conf_options))
         .route("/settings", get(settings_get).put(settings_put).options(conf_options))
+        .route("/plugins", get(plugins_get))
+        .route("/plugins/file", get(plugin_file_get))
+        .route("/plugin-storage", get(plugin_storage_get).put(plugin_storage_put).options(conf_options))
         .route("/version", get(version_handler))
         .route("/github/oauth", axum::routing::post(github_oauth_handler))
         .route("/git/credentials", get(git_credentials_get).post(git_credentials_post))
@@ -374,6 +377,91 @@ async fn settings_put(
     cors(match conf::write_settings(&body) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    })
+}
+
+/// GET /plugins?dev=<JSON 문자열 배열> — 설치 폴더 + 개발 폴더의 플러그인 목록 (매니페스트 원문·mtime, ticket plugin-core).
+/// 해석은 프론트 model/plugin 몫
+async fn plugins_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let dev: Vec<String> = query.get("dev").and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
+    cors(Json(conf::list_plugins(&dev)).into_response())
+}
+
+/// GET /plugins/file?dir=<절대 경로>&path=<상대 경로> — 플러그인 파일 하나 (main.js·css). 프론트가 동적 import 하므로
+/// 모듈 응답에 CORS(앱은 tauri.localhost 오리진)와 no-cache(개발 폴더 재로드는 ?v=mtime 으로 갈라 받는다)가 필요하다
+async fn plugin_file_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let (Some(dir), Some(rel)) = (query.get("dir"), query.get("path")) else {
+        return cors((StatusCode::BAD_REQUEST, "dir·path 필요").into_response());
+    };
+    let p = match conf::plugin_file_path(dir, rel) {
+        Ok(p) => p,
+        Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+    };
+    let body = match std::fs::read(&p) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return cors(StatusCode::NOT_FOUND.into_response()),
+        Err(e) => return cors((StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", p.display())).into_response()),
+    };
+    let ct = match p.extension().and_then(|e| e.to_str()) {
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json") => "application/json; charset=utf-8",
+        Some("html") => "text/html; charset=utf-8",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        _ => "application/octet-stream",
+    };
+    let mut resp = cors(body.into_response());
+    let h = resp.headers_mut();
+    h.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static(ct));
+    h.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache"));
+    resp
+}
+
+/// GET /plugin-storage?id= — 플러그인 storage 원문 (없으면 `{}`)
+async fn plugin_storage_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let id = query.get("id").cloned().unwrap_or_default();
+    cors(match conf::read_plugin_storage(&id) {
+        Ok(text) => text.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    })
+}
+
+/// PUT /plugin-storage?id= — 본문으로 통째 교체
+async fn plugin_storage_put(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let id = query.get("id").cloned().unwrap_or_default();
+    cors(match conf::write_plugin_storage(&id, &body) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     })
 }
 

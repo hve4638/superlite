@@ -424,7 +424,7 @@ struct Program {
 }
 
 fn program(root: &Path, session: Option<&str>, attach: Option<&str>, cwd: &Path, deck: Option<&str>) -> Program {
-    // 셸 심(`superlite <path>`, ticket cli-open-command)이 이 데몬·세션을 찾는 좌표 (와이어 v9).
+    // 셸 심(`superlite <동사> [인자…]`, ticket cli-open-command)이 이 데몬·세션을 찾는 좌표 (와이어 v9).
     // SUPERLITE_SOCK 은 common 의 우회 변수와 같은 이름 — 셸 안에서 띄운 백엔드·심이 socket_path()
     // 만으로 이 데몬(격리 인스턴스 포함)에 붙는다. 원격에서는 원격 데몬이 만드니 자연히 원격 소켓
     let mut env: Vec<(&str, String)> =

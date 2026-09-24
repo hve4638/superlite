@@ -5,6 +5,7 @@ import { scm } from '../model/scm';
 import { remoteEnabled } from '../model/remote';
 import { terminals, terminalState } from '../model/terminal';
 import { openSettings } from '../model/editors';
+import { pluginsEnabled } from '../model/plugin';
 
 // 터미널 뷰 — 데몬이 tmux 방식(또는 tmux 를 못 써 plain 으로 대체 — 경고 배지)일 때만. Windows
 // (unsupported)와 attach 응답 전(unknown)·mock 은 아이콘 자체가 없다 (ticket term-list-reconnect)
@@ -19,6 +20,8 @@ const items = computed<{ id: ViewletId; icon: string; label: string }[]>(() => [
   ...(terminalState.mode === 'tmux' || terminalState.mode === 'plain'
     ? [{ id: 'terminals' as ViewletId, icon: 'codicon-terminal', label: 'Terminals' }]
     : []),
+  // 플러그인 (ticket plugin-core) — VS Code Extensions 자리. relay 가 닿는 환경만 (mock 은 플러그인 폴더가 없다)
+  ...(pluginsEnabled() ? [{ id: 'plugins' as ViewletId, icon: 'codicon-extensions', label: 'Plugins' }] : []),
 ]);
 
 const liveTerminals = computed(() =>

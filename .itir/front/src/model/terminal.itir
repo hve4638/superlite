@@ -70,11 +70,19 @@ export fn renameListedTerminal(tmuxId, name) {
 export fn renameDeckTerminal(deck, name) {
   role: 덱 이름 변경 (와이어 v29 renameDeck — 구성원 전부에, ticket card-hierarchy) — 사이드바 행의 Rename (카드 둘 이상일 때). 세션 이름은 그대로고 탭 제목·사이드바 행이 따라간다
 }
-export fn closeRequestOf(id) -> string? {
-  role: 인스턴스에 걸린 닫기 요청 사유 (없으면 null) — TerminalView 가 카드 안 상자를 그릴지 판정한다 (ticket superlite-card-control)
+export type CardNotice
+export type CardNoticeAction
+export fn cardNotices(id) -> CardNotice[] {
+  role: 인스턴스(카드)에 걸린 알림 목록 (없으면 빈 배열, 오래된 것이 앞) — ui/editor CardNotices 가 카드 본문 우측 상단에 그린다 (ticket card-notification-center, 사용자 결정 2026-09-23: 카드마다 따로·창 상태·전역 토스트와 분리). 항목은 {id, kind, title, message, actions[{label, primary?, danger?, run}] (danger 는 빨강 — 닫기 요청의 삭제)} — 닫기 요청은 kind 'close' 에 삭제/거부, 후속 superlite-show-verb 는 kind 를 추가해 표시/거부를 싣는다. 동작 없는 항목은 x 로 지운다
 }
-export fn answerCloseRequest(id, close) {
-  role: 카드 안 상자의 답 — close 면 killListed(세션 종료), 거절·x 면 요청 기록만 지운다 ([D] 이름은 남고 다시 묻지 않는다)
+export fn cardNoticesCollapsed(id) -> bool {
+  role: 그 카드의 알림 센터를 사용자가 접어 두었는가 — 접히면 대기 수 배지가 붙은 동그란 아이콘만 보인다. 카드별로 기억하되 새 알림이 오면 다시 펼친다 (pushNotice 가 지운다)
+}
+export fn setCardNoticesCollapsed(id, collapsed) {
+  role: 접기(목록 머리의 chevron) / 펼치기(아이콘 클릭)
+}
+export fn runCardNotice(id, noticeId, action?) {
+  role: 항목의 동작 버튼 — 항목을 지우고 action.run. action 없이 부르면 지우기만 (동작 없는 알림의 x). 동작 있는 항목의 x 는 UI 가 마지막 동작(거부 성격)을 넘긴다
 }
 export fn disposeTerminal(id) {
   role: 세션 정리 + 목록 제거 + 탭 닫기 (탭 ×·셸 종료·세션 회수 공통 경로 — 탭 × 는 훅 경유라 탭이 이미 없어 closeTerminalTabs 가 no-op)
@@ -85,4 +93,4 @@ export fn disposeTerminal(id) {
 // ensureDeck(deck) — 카드가 둘이 되는 순간 덱이 겉으로 드러난다 (사용자 결정 2026-09-22: 카드 하나일 때는 덱이 표면에 안 보일 뿐): 카드 생성의 ready 뒤 목록을 읽어 구성원이 둘 이상인데 덱 이름이 없으면 `deck N`(이 워크스페이스의 `deck <숫자>` 중 최대 + 1)을, 이름은 있는데 새 카드에 아직 없으면 같은 이름을 backend.renameDeck(구성원 전부)으로 편다. 하나뿐이면 무동작.
 // syncTitles() — 목록을 읽을 때마다(refreshTerminals·listTerminalsFor) 인스턴스 제목(= 카드 이름)을 세션 이름에, 덱 탭의 deckName 을 목록의 deckName 에 맞춘다(editors.setDeckName — 탭 제목은 deckName ?? 첫 카드 이름). 다른 창·명령이 바꾼 이름도 다음 폴링에 따라온다. 종전 titleFor(덱 이름을 인스턴스 제목에)는 덱 탭으로 대체 (2026-09-23).
 // hostTabFor(id) — 인스턴스가 앉은 탭 {groupId, tabId, activeCard} (보통 덱 탭, 보통 탭의 카드면 그 탭; 옛 저장본의 그룹 직속 터미널 탭이면 자기) — `card new` 가 요청자와 같은 탭에 카드를 붙이고 보던 카드를 되돌린다.
-// requestClose(tmuxId, reason) — 닫기 요청 (사용자 결정 2026-09-13·14: `superlite card close` 는 즉시 종료가 아니다): 세션 이름에 [D] 를 붙이고(옛 wtree post-destroy 훅의 window 표시) 요청을 기록한다. 창 전체 모달이 아니라 그 카드가 보일 때 TerminalView 가 카드 영역 오른쪽 아래에 상자(닫기 / 거절 / x)를 그린다 — closeRequestOf·answerCloseRequest. 이 창의 메모리 상태라 새로고침이면 잊는다 ([D] 이름은 tmux 에 남는다)
+// requestClose(tmuxId, reason) — 닫기 요청 (사용자 결정 2026-09-13·14: `superlite card close` 는 즉시 종료가 아니다): 세션 이름에 [D] 를 붙이고(옛 wtree post-destroy 훅의 window 표시) closeRequested(상태 점의 빨강 근거, agent.ts) 에 기록한 뒤 카드 알림 센터에 kind 'close' 항목(삭제 → killListed / 거부 → 기록만 지움, [D] 는 남는다)을 띄운다 — cardNotices·runCardNotice. 같은 세션에 두 번 오면 항목은 하나. 이 창의 메모리 상태라 새로고침이면 잊는다

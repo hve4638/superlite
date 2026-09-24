@@ -6,6 +6,7 @@ import { LANGUAGES } from '../../model/languages';
 import { saveSettings, settings, settingsEnabled, type HtmlOpen, type RestoreWindows } from '../../model/settings';
 import { openSettingsJson } from '../../model/configfiles';
 import { inApp } from '../../model/window';
+import { loadPlugins, pluginsEnabled } from '../../model/plugin';
 
 const enabled = settingsEnabled();
 
@@ -34,6 +35,14 @@ function setWrap(id: string, e: Event): void {
   if (on) settings.wordWrap[id] = true;
   else delete settings.wordWrap[id];
   void saveSettings();
+}
+
+// 플러그인 개발 폴더 (ticket plugin-core) — 한 줄에 절대 경로 하나. 저장 뒤 바로 재로드. 목록·켜고 끄기는 액티비티바 Plugins 뷰
+const pluginsOn = pluginsEnabled();
+const devFoldersText = computed(() => settings.plugins.devFolders.join('\n'));
+function setDevFolders(e: Event): void {
+  settings.plugins.devFolders = (e.target as HTMLTextAreaElement).value.split('\n').map((l) => l.trim()).filter((l) => l !== '');
+  void saveSettings().then(loadPlugins);
 }
 </script>
 
@@ -100,6 +109,20 @@ function setWrap(id: string, e: Event): void {
           <span>{{ l.label }}</span>
         </label>
       </div>
+    </section>
+
+    <section>
+      <h2>Plugins: Dev Folders</h2>
+      <p class="desc">
+        Plugins are folders with a <code>plugin.json</code> and an ESM <code>main.js</code> under the config folder of
+        this machine (<code>plugins/&lt;id&gt;/</code>). The Plugins view in the activity bar lists them and enables or
+        disables each one. Dev folders (one absolute path per line, a plugin folder or a folder of plugin folders) are
+        also loaded, and reloaded whenever their files change.
+      </p>
+      <p v-if="!pluginsOn" class="warn">Plugins are not available in this window (no backend).</p>
+      <label v-else class="dev">
+        <textarea :value="devFoldersText" spellcheck="false" rows="3" placeholder="/home/me/my-plugin" @change="setDevFolders($event)" />
+      </label>
     </section>
   </div>
 </template>
@@ -201,5 +224,11 @@ textarea:focus {
   align-items: center;
   gap: 6px;
   cursor: pointer;
+}
+.dev {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 800px;
 }
 </style>

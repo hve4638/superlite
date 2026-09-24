@@ -1,0 +1,8 @@
+{
+  "name": "@superlite/plugin",
+  "version": "0.1.0",
+  "description": "superlite plugin API type declarations (activate(api))",
+  "types": "index.d.ts",
+  "license": "MIT",
+  "private": true
+}

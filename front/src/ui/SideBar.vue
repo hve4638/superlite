@@ -8,12 +8,15 @@ import { collapseAll, refreshTree } from '../model/files';
 import { activeSessionEmpty } from '../model/sessions';
 import { createTerminal, refreshTerminals } from '../model/terminal';
 import { openSshConfig, openTmuxConf } from '../model/configfiles';
+import { loadPlugins } from '../model/plugin';
+import { openSettings } from '../model/editors';
 import SideBarTitle from './SideBarTitle.vue';
 import ExplorerView from './views/ExplorerView.vue';
 import SearchView from './views/SearchView.vue';
 import ScmView from './views/ScmView.vue';
 import RemoteView from './views/RemoteView.vue';
 import TerminalsView from './views/TerminalsView.vue';
+import PluginsView from './views/PluginsView.vue';
 
 const TITLES: Record<string, string> = {
   explorer: 'Explorer',
@@ -21,6 +24,7 @@ const TITLES: Record<string, string> = {
   scm: 'Source Control',
   remote: 'Remote Explorer',
   terminals: 'Terminals',
+  plugins: 'Plugins',
 };
 
 const view = computed(() => {
@@ -29,6 +33,7 @@ const view = computed(() => {
     case 'scm': return ScmView;
     case 'remote': return RemoteView;
     case 'terminals': return TerminalsView;
+    case 'plugins': return PluginsView;
     default: return ExplorerView;
   }
 });
@@ -65,6 +70,10 @@ const ACTIONS: Record<string, { icon: string; label: string; run: () => void }[]
     { icon: 'codicon-add', label: 'New Terminal', run: () => void createTerminal() },
     { icon: 'codicon-refresh', label: 'Refresh', run: () => void refreshTerminals() },
     { icon: 'codicon-settings-gear', label: 'Edit tmux.conf (applied profile)', run: () => void openTmuxConf() },
+  ],
+  plugins: [
+    { icon: 'codicon-refresh', label: 'Reload Plugins', run: () => void loadPlugins() },
+    { icon: 'codicon-settings-gear', label: 'Plugin Settings (Dev Folders)', run: openSettings },
   ],
 };
 const actions = computed(() => {

@@ -56,6 +56,24 @@ let nextId = 1;
 /** 탭을 열 자리 — 그룹·index (창 간 드롭 위치), host 면 그 탭(id)의 카드. 없으면 활성 그룹 끝 */
 export type TerminalTabAt = { groupId?: number; index?: number; host?: string };
 
+/** 카드 알림의 동작 버튼 하나 — 누르면 항목이 사라지고 run (ticket card-notification-center). primary 는 강조(파랑),
+ *  danger 는 되돌릴 수 없는 동작(빨강 — 닫기 요청의 삭제, 사용자 지시 2026-09-23) */
+export interface CardNoticeAction {
+  label: string;
+  primary?: boolean;
+  danger?: boolean;
+  run: () => void | Promise<void>;
+}
+/** 카드 알림 항목 — kind 는 종류 식별('close' 닫기 요청, 후속 show 동사가 추가), 동작이 없으면 x 로 지운다.
+ *  동작이 있는 항목의 x 는 마지막 동작(거부 성격)과 같다 */
+export interface CardNotice {
+  id: number;
+  kind: string;
+  title: string;
+  message: string;
+  actions: CardNoticeAction[];
+}
+
 // 강제 종료 확인창의 "다시 묻지 않기" — 창·세션 무관 전역이라 localStorage
 const KILL_NO_CONFIRM_KEY = 'superlite.terminalKillNoConfirm';
 
@@ -387,26 +405,76 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     return null;
   }
 
+  // ---- 카드 알림 센터 (ticket card-notification-center, 사용자 결정 2026-09-23): 카드(터미널 인스턴스)마다 알림 목록을 두고
+  //      TerminalView 가 카드 본문 우측 상단에 그린다 — 알림이 있으면 펼친 목록, 사용자가 접으면 대기 수 배지가 붙은 동그란
+  //      아이콘만 (없으면 아무것도 없다). 항목은 동작 버튼 목록(actions)을 싣는다 — 닫기 요청은 삭제/거부, 후속 show 동사는
+  //      kind 를 추가해 표시/거부를 싣는다. 동작 없는 알림은 x 로 지운다. 접힘은 카드별로 기억하되 새 알림이 오면 다시 펼친다.
+  //      전역 토스트(notifications.ts)와는 별개. 이 창의 상태라 새로고침이면 잊는다. 키는 tmux 세션 id — 인스턴스 id 는 창마다
+  //      다르고 detach·재attach 로 바뀌지만 요청의 대상은 세션이다
+  const notices = reactive(new Map<string, CardNotice[]>()); // tmux id → 알림 (오래된 것이 앞)
+  const noticesCollapsed = reactive(new Set<string>()); // 접어 둔 카드의 tmux id
+  let nextNoticeId = 1;
+  function pushNotice(tmuxId: string, notice: Omit<CardNotice, 'id'>): void {
+    const list = notices.get(tmuxId) ?? [];
+    list.push({ id: nextNoticeId++, ...notice });
+    notices.set(tmuxId, list);
+    noticesCollapsed.delete(tmuxId);
+  }
+  function removeNotice(tmuxId: string, pred: (n: CardNotice) => boolean): void {
+    const list = notices.get(tmuxId);
+    if (!list) return;
+    const kept = list.filter((n) => !pred(n));
+    if (kept.length === 0) notices.delete(tmuxId);
+    else notices.set(tmuxId, kept);
+  }
+  const tmuxOf = (id: number): string | undefined => terminals.list.find((t) => t.id === id)?.tmux?.id;
+  /** 인스턴스(id)의 알림 목록 — 없으면 빈 배열. TerminalView 가 그린다 */
+  function noticesOf(id: number): CardNotice[] {
+    const tmuxId = tmuxOf(id);
+    return tmuxId === undefined ? [] : notices.get(tmuxId) ?? [];
+  }
+  function isNoticesCollapsed(id: number): boolean {
+    const tmuxId = tmuxOf(id);
+    return tmuxId !== undefined && noticesCollapsed.has(tmuxId);
+  }
+  function setNoticesCollapsed(id: number, collapsed: boolean): void {
+    const tmuxId = tmuxOf(id);
+    if (tmuxId === undefined) return;
+    if (collapsed) noticesCollapsed.add(tmuxId);
+    else noticesCollapsed.delete(tmuxId);
+  }
+  /** 항목의 동작 버튼 — 항목을 지우고 run. 동작 없는 항목의 x 는 action 없이 지우기만 */
+  async function runNotice(id: number, noticeId: number, action?: CardNoticeAction): Promise<void> {
+    const tmuxId = tmuxOf(id);
+    if (tmuxId === undefined) return;
+    removeNotice(tmuxId, (n) => n.id === noticeId);
+    if (action) await action.run();
+  }
+
   // ---- 닫기 요청 (ticket superlite-card-control, 사용자 결정 2026-09-13·14): `superlite card close` 는 즉시 종료가 아니라
-  //      요청이다 — 세션 이름에 [D] 를 붙이고(옛 wtree post-destroy 훅의 window 표시와 같다) 요청을 기록한다. 그 카드가
-  //      보이면 TerminalView 가 카드 영역 오른쪽 아래에 작은 상자(닫기 / 거절 / x)를 그린다 — 창 전체 모달이 아니다.
-  //      닫기면 tmux 세션 종료, 거절이면 기록만 지우고 [D] 는 남긴다. 이 창의 상태라 새로고침이면 잊는다
+  //      요청이다 — 세션 이름에 [D] 를 붙이고(옛 wtree post-destroy 훅의 window 표시와 같다) 요청을 기록한 뒤 알림 센터에
+  //      삭제/거부 항목으로 띄운다. 삭제면 tmux 세션 종료, 거부면 기록만 지우고 [D] 는 남긴다. closeRequested 는 상태 점
+  //      (agent.ts, 빨강 우선)이 본다 — 알림 항목과 같이 생기고 같이 사라진다
   const closeRequested = reactive(new Map<string, string>()); // tmux id → 사유
   async function requestClose(tmuxId: string, reason: string): Promise<void> {
     const name = state.list.find((t) => t.id === tmuxId)?.name ?? terminals.list.find((t) => t.tmux?.id === tmuxId)?.title ?? tmuxId;
     if (!name.startsWith('[D]')) await renameListed(tmuxId, `[D]${name}`);
+    if (closeRequested.has(tmuxId)) return; // 같은 세션에 두 번 — 항목은 하나만
     closeRequested.set(tmuxId, reason);
+    pushNotice(tmuxId, {
+      kind: 'close',
+      title: '삭제 요청',
+      message: reason,
+      actions: [
+        { label: '삭제', danger: true, run: () => answerClose(tmuxId, true) },
+        { label: '거부', run: () => answerClose(tmuxId, false) },
+      ],
+    });
   }
-  /** 인스턴스(id)에 걸린 닫기 요청 사유 — 없으면 null. TerminalView 가 상자를 그릴지 판정한다 */
-  function closeRequestOf(id: number): string | null {
-    const tmuxId = terminals.list.find((t) => t.id === id)?.tmux?.id;
-    return tmuxId === undefined ? null : closeRequested.get(tmuxId) ?? null;
-  }
-  /** 상자의 답 — close 면 세션 종료, 아니면(거절·x) 기록만 지운다 */
-  async function answerClose(id: number, close: boolean): Promise<void> {
-    const tmuxId = terminals.list.find((t) => t.id === id)?.tmux?.id;
-    if (tmuxId === undefined) return;
+  /** 닫기 요청의 답 — close 면 세션 종료, 아니면(거부·x) 기록만 지운다 */
+  async function answerClose(tmuxId: string, close: boolean): Promise<void> {
     closeRequested.delete(tmuxId);
+    removeNotice(tmuxId, (n) => n.kind === 'close');
     if (close) await killListed(tmuxId);
   }
 
@@ -559,7 +627,8 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
 
   return {
     terminals, state, agent, createTerminal, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
-    refreshTerminals, listTerminalsFor, requestKill, killListed, killDeck, renameListed, renameDeck, groupListed, groupListedMany, hostTabFor, requestClose, closeRequestOf, answerClose,
+    refreshTerminals, listTerminalsFor, requestKill, killListed, killDeck, renameListed, renameDeck, groupListed, groupListedMany, hostTabFor, requestClose,
+    noticesOf, isNoticesCollapsed, setNoticesCollapsed, runNotice,
   };
 }
 
@@ -613,8 +682,12 @@ export const renameListedTerminal = (tmuxId: string, name: string): Promise<void
   ctx().terminals.renameListed(tmuxId, name);
 export const renameDeckTerminal = (deck: string, name: string): Promise<void> =>
   ctx().terminals.renameDeck(deck, name);
-export const closeRequestOf = (id: number): string | null => ctx().terminals.closeRequestOf(id);
-export const answerCloseRequest = (id: number, close: boolean): Promise<void> => ctx().terminals.answerClose(id, close);
+// 카드 알림 센터 (ticket card-notification-center) — TerminalView 안의 CardNotices 가 쓴다
+export const cardNotices = (id: number): CardNotice[] => ctx().terminals.noticesOf(id);
+export const cardNoticesCollapsed = (id: number): boolean => ctx().terminals.isNoticesCollapsed(id);
+export const setCardNoticesCollapsed = (id: number, collapsed: boolean): void => ctx().terminals.setNoticesCollapsed(id, collapsed);
+export const runCardNotice = (id: number, noticeId: number, action?: CardNoticeAction): Promise<void> =>
+  ctx().terminals.runNotice(id, noticeId, action);
 
 // ---- IME 진단 (ticket term-ime-toggle-stuck, 임시) — Windows 실기에서 터미널 한/영 키가 먹지 않는 원인을 가르기 위해
 //      terminalHost 가 한/영 keydown 때 활성 요소·textarea 위치·버퍼 상태와 native 포커스·IME 열림 상태를 한 줄씩 남긴다.
