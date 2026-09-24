@@ -1,7 +1,7 @@
 // superlite 플러그인 API 타입 선언 (ticket plugin-core, decision/plugin-architecture D).
 // 런타임 코드는 없다 — 로더(front/src/model/plugin.ts)가 이 모양의 객체를 activate 에 넘긴다.
 // 배포는 이 repo 폴더뿐이다: 작성자는 package.json 에 "@superlite/plugin": "file:<repo>/plugin-api" 로 건다.
-// 후속 ticket(event-bus·views·verbs·apps)이 스텁 멤버를 채울 때 이 파일도 같이 고친다.
+// 후속 ticket(event-bus·apps)이 스텁 멤버를 채울 때 이 파일도 같이 고친다 (verbs 는 plugin-verbs, views·sidebar·settings·commands 는 plugin-views 가 채웠다).
 
 /** plugins/<id>/plugin.json — 필수 id·version·main, 나머지는 선택. permissions 는 예약(읽지 않는다) */
 export interface PluginManifest {
@@ -22,8 +22,48 @@ export interface PluginManifest {
 
 export interface PluginAppDef {
   id: string;
+  /** 데몬이 띄울 셸 명령 — 작업 폴더는 플러그인의 backend/ (원격 세션이면 원격에 올린 사본). unix 는 `$SHELL -lc`, Windows 는 `cmd /C` */
   command: string;
+  /** 있으면 `url` 앱 — HTTP 를 서빙하는 프로세스를 URL 탭으로 연다 (plugin-url-app). 없으면 stdio JSON 을 주고받는 `view` 앱 */
   url?: string;
+  /** Sessions 뷰 others 절에서 이 앱을 클릭하면 열 플러그인 뷰 id (이 플러그인이 views.register 한 것, state 는 {app: id}).
+   *  없으면 클릭은 그 앱의 tmux pane 을 터미널 탭으로 붙여 로그를 보인다 (ticket sessions-view, 사용자 확정 2026-09-24) */
+  view?: string;
+}
+
+// ---- 앱 백엔드 (ticket plugin-apps, 결정 B "앱 백엔드"). 매니페스트 apps[] 의 프로세스를 데몬이 tmux 세션 안에서 띄운다 —
+//      superlite 를 재시작해도 살아 있다 (Windows 는 데몬 자식으로 폴백). 앱은 stdin 으로 JSON 한 줄을 받고 stdout 으로 JSON
+//      한 줄을 낸다. JSON 이 아닌 stdout 줄과 stderr 는 그 tmux 세션의 화면에 남는다 (Sessions 뷰 others 절에서 열어 본다)
+
+/** 살아 있는 앱 하나 — id 는 tmux 세션 id (Windows 폴백은 "pid:N"), name 은 세션 이름(기본 `app <plugin>/<app>`), root 는 소속
+ *  워크스페이스, connected 는 데몬↔앱 stdio 통로가 붙어 있는가 (기동 직후·데몬 재시작 직후는 잠시 false) */
+export interface AppInfo {
+  plugin: string;
+  app: string;
+  id: string;
+  name: string;
+  root: string;
+  url: string | null;
+  connected: boolean;
+  /** unix ms */
+  created: number;
+}
+
+/** apps.connect 가 주는 통로 — send 는 앱 stdin 에 JSON 한 줄, onMessage 는 앱 stdout 의 JSON 한 줄마다. close 는 구독
+ *  해제만이고 프로세스는 stop 이 죽인다 */
+export interface AppConnection {
+  send(message: unknown): Promise<void>;
+  onMessage(handler: (message: unknown) => void): () => void;
+  close(): void;
+}
+
+/** plugin-apps — id 는 이 플러그인 매니페스트 apps[].id. 활성 세션의 데몬(원격이면 원격)에 띄운다. start 는 이미 돌고 있으면
+ *  거부(reject), stop 은 tmux 세션을 죽인다. list 는 이 플러그인의 살아 있는 앱만 (정의만 된 앱은 팔레트·`superlite app list`) */
+export interface PluginApps {
+  start(id: string): Promise<AppInfo>;
+  stop(id: string): Promise<void>;
+  list(): Promise<AppInfo[]>;
+  connect(id: string): AppConnection;
 }
 
 export type Severity = 'info' | 'warning' | 'error';
@@ -88,10 +128,112 @@ export interface PluginStorage {
 }
 
 export interface PluginCommand {
+  /** 플러그인 안에서 유일한 id — 팔레트 등록 id 는 `<pluginId>.<id>` 가 된다 */
   id: string;
   /** 팔레트 표시명. "Hello: Say Hi" 처럼 카테고리 접두 포함 */
   title: string;
   run: () => void;
+}
+
+/** plugin-views — 커맨드 팔레트(Ctrl+Shift+P) 명령. 키바인딩은 없다(후속). 등록은 플러그인이 deactivate 될 때 함께 사라진다 */
+export interface PluginCommands {
+  register(cmd: PluginCommand): void;
+}
+
+// ---- 화면 (ticket plugin-views, 결정 C). 탭 kind 는 `plugin` 하나 — 탭·카드는 {pluginId, viewId, state} 를 기억하고, 그리는 것은
+//      플러그인이다. 코어가 준 el 은 Shadow DOM 안의 요소라 플러그인 CSS 가 앱 스타일과 갈린다 (CSS 변수 --vscode-* 는 상속된다).
+//      같은 뷰가 탭·카드·사이드바 뷰릿 세 자리에 다 들어간다
+
+export type ViewSlot = 'tab' | 'card' | 'sidebar';
+
+/** mount 가 받는 컨텍스트 — 자기 자리(탭·카드)의 state·메타를 바꾼다 (사용자 확정 2026-09-24: ctx 개별 함수).
+ *  사이드바 뷰릿은 탭이 없어 tabId 가 null 이고 set* 은 무동작이다 */
+export interface PluginViewCtx {
+  slot: ViewSlot;
+  /** 이 뷰가 든 탭·카드의 id — notify 의 card 대상, views.open 의 deck 자리 등에 쓴다. 사이드바는 null */
+  tabId: string | null;
+  /** 열 때 준 state (복원이면 저장돼 있던 것). 없으면 undefined */
+  state: unknown;
+  /** 탭의 state 교체 — 세션 전환·재실행 뒤 복원 때 같은 값이 mount 의 ctx.state 로 돌아온다. JSON 으로 저장되므로 JSON 값만 */
+  setState(state: unknown): void;
+  /** 탭·카드 제목 */
+  setTitle(title: string): void;
+  /** 탭·카드 아이콘 — codicon 이름 (`table` → codicon-table). 기본 extensions */
+  setIcon(codicon: string): void;
+  /** 탭·카드 라벨 옆 상태 배지 (짧은 글자·숫자). null 이면 없앤다 */
+  setBadge(badge: string | number | null): void;
+}
+
+export interface PluginViewDef {
+  /** 기본 탭 제목 — 없으면 뷰 id */
+  title?: string;
+  /** 기본 아이콘 (codicon 이름) */
+  icon?: string;
+  /** 이 뷰가 맡는 파일 glob (`**\/*.csv`, 워크스페이스 상대 경로에 대응) — 탐색기·퀵오픈으로 그 파일을 열면 편집기 대신 이 뷰가
+   *  탭으로 열린다 (HTML 프리뷰와 같은 감각, state 는 {path}). 사용자 확정 2026-09-24: register 옵션이 대응 규칙이다 */
+  files?: string[];
+  /** 코어가 만든 빈 요소에 그린다. 탭 전환·닫기·플러그인 재로드 때 unmount 뒤 다시 mount 된다 — 남길 것은 setState 로 */
+  mount(el: HTMLElement, ctx: PluginViewCtx): void | Promise<void>;
+  unmount?(el: HTMLElement): void;
+}
+
+export interface OpenViewOpts {
+  /** 기본 tab. card 는 덱 탭의 카드로 (ticket card-hierarchy 의 덱 모델 — 부모·자식이 아니라 덱 탭 + 카드) */
+  as?: 'tab' | 'card';
+  /** 같은 뷰의 인스턴스 구분 — 같은 key 의 탭·카드가 이미 있으면 활성화만(state 가 주어지면 갱신). 없으면 뷰당 하나 */
+  key?: string;
+  /** as:'card' — 붙일 덱: 덱 탭 id('deck:N') 또는 덱 이름. 없으면 이 카드로 새 덱 탭을 만든다 */
+  deck?: string;
+  /** 새로 열리는 탭·카드의 제목 — 없으면 뷰의 title, 그것도 없으면 뷰 id */
+  title?: string;
+}
+
+export interface PluginViews {
+  /** 뷰 등록 — id 는 플러그인 안에서 유일. 같은 id 를 다시 등록하면 교체(개발 재로드) */
+  register(id: string, def: PluginViewDef): void;
+  /** 등록한 뷰를 탭(기본)·카드로 연다 */
+  open(id: string, state?: unknown, opts?: OpenViewOpts): void;
+  /** files glob 이 path 에 맞는 뷰(어느 플러그인이든, 등록 순)를 탭으로 연다 — state {path}, key path. 대기(waiting) 플러그인 중
+   *  activate 에 `file:<glob>` 이 맞는 것은 깨운 뒤 다시 찾는다. 맞는 뷰가 없으면 false */
+  openFor(path: string): Promise<boolean>;
+}
+
+export interface SidebarItem {
+  /** codicon 이름 — 액티비티바 아이콘 */
+  icon: string;
+  /** 액티비티바 툴팁·사이드바 제목 */
+  title: string;
+  /** 이 플러그인의 뷰 id — 사이드바 뷰릿 자리에 그 뷰가 mount 된다 (slot 'sidebar', tabId null) */
+  view: string;
+}
+
+/** plugin-views — 액티비티바 항목 + 사이드바 뷰릿. 뷰릿 id 는 `plugin:<pluginId>/<id>` */
+export interface PluginSidebar {
+  register(id: string, item: SidebarItem): void;
+}
+
+/** 설정 항목 하나 — 설정 탭의 플러그인 절에 폼으로 그려진다. 값은 plugin-storage 의 `$settings` 키에 저장 (사용자 확정 2026-09-24) */
+export type SettingItem = { key: string; label: string; description?: string } & (
+  | { type: 'string'; default?: string }
+  | { type: 'boolean'; default?: boolean }
+  | { type: 'number'; default?: number }
+  | { type: 'enum'; options: string[]; default?: string }
+);
+
+export interface SettingsSection {
+  /** 절 제목 — 설정 탭에 "Plugin: <title>" 로 */
+  title: string;
+  description?: string;
+  items: SettingItem[];
+}
+
+export interface PluginSettings {
+  /** 설정 절 등록 — 플러그인당 하나 (다시 부르면 교체) */
+  register(section: SettingsSection): void;
+  /** 저장된 값, 없으면 항목의 default. 저장소 읽기라 비동기 */
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  /** 설정 탭에서 값이 바뀔 때 */
+  onChange(fn: (key: string, value: unknown) => void): void;
 }
 
 /** 동사 인자 하나 (ticket plugin-verbs, 사용자 확정 2026-09-24) — 네 종류. positional 은 순서대로 받고 variadic 이면 남은 전부(string[]),
@@ -137,32 +279,77 @@ export interface PluginVerbs {
   run(name: string, argv?: string[]): Promise<unknown>;
 }
 
-/** 아직 채워지지 않은 표면 — 호출하면 Error('not yet') (후속 ticket 이 교체) */
-export interface NotYet {
-  [fn: string]: (...args: unknown[]) => never;
+/** 파일시스템 변경 하나 — 경로는 워크스페이스 루트 기준 상대 */
+export interface FileChange {
+  path: string;
+  kind: 'create' | 'change' | 'delete';
+}
+
+/** 에이전트 상태 (데몬이 훅 사건을 정규화한 것) — agent 는 종류(claude·codex…), at 은 데몬 시각(unix ms) */
+export interface AgentStatusInfo {
+  agent: string;
+  state: 'unknown' | 'running' | 'needsInput' | 'idle' | 'exited';
+  detail: { hook?: string; tool?: string; type?: string; message?: string };
+  at: number;
+}
+
+/** 플러그인이 구독할 수 있는 사건 (ticket plugin-event-bus, 사용자 확정 2026-09-24). 활성 세션의 사건만 온다 — fs·editor 가 활성
+ *  세션에 묶여 있어 배경 세션의 사건은 주지 않는다 (세션 전환은 editor.opened/closed 의 차이로 보인다). 원본 고빈도 스트림(키 입력·
+ *  터미널 출력 바이트)은 없다 — 문서 변경은 디바운스 배치, 터미널은 구조화 사건만. app.* 은 plugin-apps 가 낸다 */
+export type PluginEvent =
+  /** 데몬 워처 배치 — glob 구독은 changes 가 맞는 것만 남은 사본을 받는다. overflow 는 워처가 넘쳐 전체 재동기화가 필요한 배치(changes 비어 있음) */
+  | { kind: 'file.changed'; changes: FileChange[]; overflow: boolean }
+  | { kind: 'editor.opened'; path: string }
+  | { kind: 'editor.closed'; path: string }
+  /** 활성 파일 탭이 바뀜 — 파일 탭이 아니면 null */
+  | { kind: 'editor.active'; path: string | null }
+  /** 에이전트 상태 전이 (tmux 세션 단위) — prev 는 첫 보고면 null */
+  | { kind: 'terminal.agent'; tmuxId: string; status: AgentStatusInfo; prev: AgentStatusInfo | null }
+  /** BEL 수신 — term 은 데몬 쪽 터미널 id, tmuxId 는 tmux 세션이면 그 id */
+  | { kind: 'terminal.bell'; term: number; tmuxId?: string }
+  /** 셸 종료 — code 는 종료 코드, spawn 실패면 null */
+  | { kind: 'terminal.exit'; term: number; tmuxId?: string; code: number | null }
+  | { kind: 'plugin.activated'; id: string }
+  | { kind: 'app.started'; id: string }
+  | { kind: 'app.stopped'; id: string };
+
+export type PluginEventKind = PluginEvent['kind'];
+export type PluginEventOf<K extends PluginEventKind> = Extract<PluginEvent, { kind: K }>;
+
+/** 구독 필터 — 코어가 kind 버킷 → glob(path 또는 changes[].path) 순으로 거른 뒤 pred 로 플러그인이 더 거른다.
+ *  debounce(ms) 가 있으면 첫 사건에서 ms 뒤 한 번, 창에 모인 사건 배열로 온다 (연장 없음). 생략하면 file.changed 만 100ms 배치 */
+export interface PluginEventFilter<K extends PluginEventKind = PluginEventKind> {
+  kind: K;
+  glob?: string;
+  pred?: (ev: PluginEventOf<K>) => boolean;
+  debounce?: number;
+}
+
+export interface PluginEvents {
+  /** 구독 — 반환값은 해제 함수. 플러그인이 deactivate 되면 남은 구독은 코어가 해제한다 */
+  on<K extends PluginEventKind>(filter: PluginEventFilter<K> & { debounce: number }, handler: (evs: PluginEventOf<K>[]) => void): () => void;
+  on(filter: PluginEventFilter<'file.changed'> & { debounce?: undefined }, handler: (evs: PluginEventOf<'file.changed'>[]) => void): () => void;
+  on<K extends Exclude<PluginEventKind, 'file.changed'>>(filter: PluginEventFilter<K> & { debounce?: undefined }, handler: (ev: PluginEventOf<K>) => void): () => void;
 }
 
 export interface PluginApi {
   /** 다른 플러그인의 activate 반환값 — depends 에 적은 플러그인만 보장된다. 없으면 undefined */
   plugins: { get<T = unknown>(id: string): T | undefined };
   storage: PluginStorage;
-  notify(severity: Severity, message: string, action?: NotifyAction): void;
+  /** 토스트 알림. opts.card 가 있으면 토스트 대신 그 탭·카드(id — ctx.tabId 또는 터미널 카드 'terminal:N')의 알림 센터에 항목으로
+   *  (ticket card-notification-center). 없는 id 면 토스트 */
+  notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): void;
   fs: PluginFs;
   editor: PluginEditor;
-  /** plugin-event-bus: events.on(filter, handler) */
-  events: NotYet;
-  /** plugin-views: views.register/open/openFor */
-  views: NotYet;
-  /** plugin-views: sidebar.register */
-  sidebar: NotYet;
-  /** plugin-views: settings.register/get */
-  settings: NotYet;
+  /** 코어 사건 구독 (ticket plugin-event-bus) — 활성 세션의 사건만 */
+  events: PluginEvents;
+  views: PluginViews;
+  sidebar: PluginSidebar;
+  settings: PluginSettings;
   /** 동사 레지스트리 — `superlite <이름>` 으로 부르는 동사 등록·실행 (ticket plugin-verbs) */
   verbs: PluginVerbs;
-  /** plugin-apps: apps.start/stop/list/connect */
-  apps: NotYet;
-  /** commands.register({id, title, run}) — 팔레트 명령 (범위 추가 대기, plugin-manager 2026-09-20) */
-  commands: NotYet;
+  apps: PluginApps;
+  commands: PluginCommands;
 }
 
 /** main.js 의 계약 — activate 는 필수, 반환값은 plugins.get 으로 다른 플러그인에 노출된다.

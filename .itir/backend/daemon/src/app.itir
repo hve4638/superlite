@@ -1,0 +1,56 @@
+// crate::err·sock·broadcast_root·Sessions(main.rs) 참조 — crate:: 는 크레이트 루트 좌표 '.'
+import { err, sock, broadcast_root, Sessions } from '.'
+import { mode, Mode, new_session_with, app_session_name, list_apps, kill, ENV_APP, ENV_APP_URL, ENV_ROOT } from './tmux'
+
+role: 플러그인 앱 백엔드 (와이어 v30, ticket plugin-apps, ws decision/plugin-architecture B "앱 백엔드"·"앱 등록·기동") — 매니페스트 apps[] 의 프로세스를 데몬이 띄우고 죽인다 (spawn 모델만 — 외부 프로세스 attach 는 agent-core-spike 뒤 결정). 프로세스는 tmux 세션 안에서 돌아 데몬·앱을 내렸다 올려도 살아 있다 (터미널과 같은 원장, 표식은 세션 환경변수 tmux::ENV_APP=`<플러그인 id>/<앱 id>`; 이름은 `app <플러그인>/<앱>`, 사용자 확정 대기 2026-09-24 권장안). Windows·tmux 없는 unix 는 헬퍼를 데몬 자식으로 폴백 (데몬과 함께 죽는다). pane 안 프로세스의 stdio 는 pty 에 묶여 데몬이 직접 못 읽으므로 pane 에서 앱 명령을 바로 띄우지 않고 이 바이너리의 헬퍼 모드 `--app-host`(host_main)를 띄운다: 헬퍼가 앱을 자식으로(`$SHELL -lc <command>` — 로그인 셸이라 터미널과 같은 PATH, Windows 는 `cmd /C`, stdin/stdout 파이프·stderr 는 pane) 띄우고 앱 stdout 의 JSON 한 줄을 데몬 소켓으로(appOut), 데몬이 보낸 줄을 앱 stdin 으로(appIn) 옮긴다 — `--pipe`·`--credential` 과 같은 "헬퍼가 곧 데몬 바이너리" 방식. 데몬이 죽으면 헬퍼는 1초마다 재접속하며 앱은 그대로 돈다 (끊긴 동안 출력은 BACKLOG_MAX 1000줄까지 보관). JSON 이 아닌 stdout 줄과 stderr 는 pane 에 그대로 남는다 — tmux 스크롤백이 곧 앱 로그 (폴백은 daemon.log). 데몬 쪽 원장 HOSTS 는 key(root + app) → 헬퍼 연결 tx; 헬퍼 연결은 attach 없이 appHost 로 자기를 알린다. 프론트 와이어는 appStart·appStop·appList·appSend 요청과 appState(started·connected·disconnected·stopped)·appMessage 이벤트 — 같은 root 에 attach 된 세션 전부에 방송(main::broadcast_root). 앱의 소속은 터미널과 같이 워크스페이스 root 단위. 헬퍼의 소켓은 자기 빌드의 sock() 이라 데몬이 다른 빌드로 바뀌면 옛 헬퍼는 못 붙는다 (목록엔 남고 connected false → stop 뒤 start; ponytail 빌드 간 인계는 후속)
+
+// 헬퍼에 앱 명령을 넘기는 환경변수 SUPERLITE_APP_CMD — 셸 문자열 그대로
+val ENV_CMD
+// 데몬 끊김 중 헬퍼가 들고 있는 앱 출력 줄 상한 (1000, 오래된 것부터 버림)
+val BACKLOG_MAX
+// 붙어 있는 헬퍼 연결 원장 — key → Host{tx}
+val HOSTS
+// 폴백(plain·Windows) 자식 원장 — key → Fallback{child, root, app, name, url, created}
+val CHILDREN
+export fn key(root, app) -> str {
+  role: 원장 키 — root 와 `<플러그인>/<앱>` 을 NUL 로 이어 붙인다 (같은 앱이 다른 워크스페이스에서 따로 돈다)
+}
+fn app_id(plugin, app) -> id {
+  role: `<플러그인 id>/<앱 id>` 검사 — 두 조각 모두 영숫자·-·_·. 만 (세션 환경변수·경로 조각). 아니면 에러
+}
+export fn request(method, p, root, sessions) -> result {
+  role: 프론트 요청 디스패치 (와이어 v30) — appStart{plugin,app,command,cwd,url?} → start 뒤 started 방송·{id,name}, appStop{plugin,app} → stop 뒤 stopped 방송, appList{all?} → list(기본 이 root), appSend{plugin,app,message} → send. attach 된 연결의 root 가 앱의 소속
+}
+fn start(root, id, command, cwd, url?) -> id_and_name {
+  role: 앱 기동 — 이미 돌고 있으면(list 대조) 에러, cwd 없으면 에러. 세션 환경변수 ENV_ROOT·ENV_APP·ENV_CMD·SUPERLITE_SOCK(·ENV_APP_URL)을 -e 로 실어 tmux::new_session_with 로 `<자기 exe> --app-host` 를 첫 pane 명령으로 하는 세션(이름 app_session_name)을 만든다 — 명령이 끝나면 pane·세션이 함께 끝난다. tmux 가 아니면 헬퍼를 데몬 자식으로(stdout·stderr 는 daemon_log_file) 띄워 CHILDREN 에 두고 id 는 "pid:N"
+}
+fn stop(root, id) {
+  role: 앱 중지 — HOSTS 에서 먼저 지우고(뒤따르는 appExit 가 stopped 를 두 번 방송하지 않게) 헬퍼에 appKill(자식을 죽이고 나간다)을 보낸 뒤, 폴백이면 300ms 뒤 남아 있는 헬퍼를 kill, tmux 면 list_apps 에서 그 앱 세션을 찾아 kill-session (헬퍼가 죽어 있어도 pane 이 남지 않게). 돌고 있지 않으면 에러. 락 가드를 if let 임시값으로 두지 않는다 — 블록 끝까지 살아 await 를 건너면 Send 가 깨진다
+}
+fn list(root?) -> items[] {
+  role: 살아 있는 앱 [{plugin, app, id, name, root, url, connected, created}] — tmux 면 tmux::list_apps(ENV_APP 표식 세션), 폴백은 CHILDREN(죽은 자식은 걷는다). connected 는 HOSTS 에 헬퍼 연결이 있는가
+}
+fn send(root, id, message) {
+  role: 프론트 → 앱 stdin — HOSTS 의 헬퍼 연결로 appIn{message} 한 줄. 헬퍼가 없으면(기동 직후·데몬 재시작 직후·다른 빌드) 에러
+}
+export fn host_attach(p, tx, sessions) -> key {
+  role: appHost{app, root} — 이 연결이 그 앱의 헬퍼. HOSTS 에 넣고 connected 방송. 반환 키는 연결 정리(ConnCleanup.app)용
+}
+export fn host_out(key, p, sessions) {
+  role: appOut{message} — 앱 stdout 의 JSON 한 줄을 같은 root 세션들에 appMessage{plugin, app, root, message} 로
+}
+export fn host_exit(key, p, sessions) {
+  role: appExit{code} — 앱 프로세스 종료. HOSTS 에 아직 있으면(stop 이 먼저 지우지 않았으면) 지우고 stopped{code} 방송
+}
+export fn host_gone(key, tx, sessions) {
+  role: 헬퍼 연결 소실 (appExit 없이 — 헬퍼 쪽이 끊겼다) — 내 연결(same_channel)일 때만 HOSTS 에서 지우고 disconnected 방송. ConnCleanup drop 이 부른다
+}
+export fn host_main() -> exit_code {
+  role: 헬퍼 모드 `--app-host` 본체 — 환경변수 ENV_APP·ENV_ROOT·ENV_CMD 로 앱을 자식으로 띄우고(없으면 exit 2, 실행 실패 exit 1) 세 태스크: 앱 stdout 리더(JSON 객체·배열 한 줄 → appOut, 그 밖은 자기 stdout=pane 에 그대로), 앱 stdin 라이터, link_loop. SIGHUP·SIGTERM(tmux kill-session)과 데몬의 appKill 은 자식 kill. 자식이 끝나면 pane 에 종료 줄을 찍고 appExit{code} 를 보낸 뒤 300ms 뒤 그 코드로 나간다
+}
+fn link_loop(app, root, out_rx, in_tx, kill_tx) {
+  role: 데몬 소켓 접속 루프 — 붙으면 appHost{app, root} 로 알리고 backlog 를 보낸 뒤 select: 데몬의 appIn 은 앱 stdin 으로·appKill 은 kill_tx 로, 앱 출력은 데몬으로 (쓰기 실패는 backlog 로). 끊기면 1초 뒤 재접속 (데몬 재시작·다른 빌드 대기), 접속 불가 중의 앱 출력은 push_backlog
+}
+fn push_backlog(backlog, line) {
+  role: BACKLOG_MAX 를 넘으면 오래된 것부터 버리고 뒤에 붙인다
+}

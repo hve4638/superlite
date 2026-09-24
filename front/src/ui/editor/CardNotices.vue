@@ -2,17 +2,28 @@
 import { computed } from 'vue';
 import { cardNotices, cardNoticesCollapsed, runCardNotice, setCardNoticesCollapsed } from '../../model/terminal';
 import type { CardNotice, CardNoticeAction } from '../../model/terminal';
+import { pluginCardNotices, pluginCardNoticesCollapsed, runPluginCardNotice, setPluginCardNoticesCollapsed } from '../../model/pluginViews';
 import { focusTerminal } from './terminalHost';
 
 // 카드 알림 센터 (ticket card-notification-center) — 카드 본문 우측 상단. 알림이 있으면 펼친 목록, 접으면 대기 수 배지가
 // 붙은 동그란 아이콘만. 알림이 없으면 아무것도 그리지 않는다. 항목의 버튼·x 는 model 의 runCardNotice 로 가고 뒤에
-// 터미널로 포커스를 돌려준다 (종전 닫기 요청 상자의 거절과 같다 — 삭제로 세션이 죽으면 focus 는 무동작)
-const props = defineProps<{ term: number }>();
+// 터미널로 포커스를 돌려준다 (종전 닫기 요청 상자의 거절과 같다 — 삭제로 세션이 죽으면 focus 는 무동작).
+// term 은 터미널 카드(모델 terminal.ts), card 는 플러그인 뷰 탭·카드 id(모델 pluginViews — ticket plugin-views) — 둘 중 하나
+const props = defineProps<{ term?: number; card?: string }>();
 
-const list = computed(() => cardNotices(props.term));
-const collapsed = computed(() => cardNoticesCollapsed(props.term));
+const list = computed(() => (props.card !== undefined ? pluginCardNotices(props.card) : props.term !== undefined ? cardNotices(props.term) : []));
+const collapsed = computed(() => (props.card !== undefined ? pluginCardNoticesCollapsed(props.card) : props.term !== undefined && cardNoticesCollapsed(props.term)));
 
+function setCollapsed(on: boolean): void {
+  if (props.card !== undefined) setPluginCardNoticesCollapsed(props.card, on);
+  else if (props.term !== undefined) setCardNoticesCollapsed(props.term, on);
+}
 function run(n: CardNotice, action?: CardNoticeAction): void {
+  if (props.card !== undefined) {
+    void runPluginCardNotice(props.card, n.id, action);
+    return;
+  }
+  if (props.term === undefined) return;
   void runCardNotice(props.term, n.id, action);
   focusTerminal(props.term);
 }
@@ -24,14 +35,14 @@ function close(n: CardNotice): void {
 
 <template>
   <div v-if="list.length > 0" class="card-notices" :class="{ collapsed }">
-    <button v-if="collapsed" class="notices-fab" title="알림 펼치기" @click="setCardNoticesCollapsed(term, false)">
+    <button v-if="collapsed" class="notices-fab" title="알림 펼치기" @click="setCollapsed(false)">
       <span class="codicon codicon-bell" />
       <span class="notices-badge">{{ list.length }}</span>
     </button>
     <template v-else>
       <div class="notices-head">
         <span class="notices-count">알림 {{ list.length }}</span>
-        <span class="codicon codicon-chevron-up notices-collapse" title="접기" @click="setCardNoticesCollapsed(term, true)" />
+        <span class="codicon codicon-chevron-up notices-collapse" title="접기" @click="setCollapsed(true)" />
       </div>
       <div v-for="n in list" :key="n.id" class="notice" :title="n.message">
         <span class="codicon codicon-close notice-x" :title="n.actions.length > 0 ? n.actions[n.actions.length - 1].label : '지우기'" @click="close(n)" />

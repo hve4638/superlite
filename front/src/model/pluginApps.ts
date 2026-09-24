@@ -1,0 +1,316 @@
+// 플러그인 앱 백엔드의 프론트 쪽 (ticket plugin-apps, decision/plugin-architecture B "앱 백엔드"·"앱 등록·기동"·"원격 배치").
+// 앱 정의는 로드된 플러그인 목록(plugins.list)의 매니페스트 apps[] 에서 그때그때 읽는다 — 별도 등록부가 없어 플러그인이
+// deactivate 되면 정의는 사라지고 도는 프로세스는 남는다 (앱 수명은 tmux 세션이 쥔다). 켜는 길 셋(api.apps.start·
+// `superlite app start`·팔레트 "App: Start …")은 모두 startApp 하나를 부른다. 대상은 활성 세션의 데몬 — 원격 세션이면
+// relay POST /plugins/deploy 로 그 플러그인의 backend/ 를 원격에 올린(내용 해시 폴더, 이미 있으면 그대로) 뒤 그 경로를
+// cwd 로 appStart 한다. 로컬은 플러그인 폴더의 backend/ 가 곧 cwd. 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자
+// 집합 — 세션마다 백엔드가 달라 활성 세션(activeCtx)이 바뀔 때마다 그 백엔드에 한 번 건다 (아직 활성화된 적 없는 배경
+// 세션의 앱 이벤트는 받지 않는다 — 플러그인은 활성 세션에 앱을 띄운다). 앱 started 이벤트는 `app:<id>` 필터의 대기
+// 플러그인을 깨우고(pluginBus.wakePlugins) 버스에 app.started·app.stopped 를 넣는다(emitEvent). 이 모듈은 최상위에 부작용을 두지 않는다 —
+// plugin ↔ verbs ↔ pluginApps 가 순환이라 최상위에서 plugins·registry 를 만지면 TDZ 다. host.ts 가 부팅 끝에 initPluginApps
+import { reactive, watch } from '@vue/reactivity';
+import type { AppConnection, AppInfo, PluginAppDef, PluginApps } from '../../../plugin-api';
+import type { AppEvent, TerminalInfo, ThinBackend } from '../backend/types';
+import { registerCommand, unregisterCommands } from './commands';
+import { activeCtx, ctx } from './ctx';
+import { backendApiUrl } from './host';
+import { errText, notify } from './notifications';
+import { plugins } from './plugin';
+import { openView } from './pluginViews';
+import { remoteHost, sessions } from './sessions';
+import { attachTerminal, renameListedTerminal } from './terminal';
+import { emitEvent, wakePlugins } from './pluginBus';
+import { registerVerb } from './verbs';
+
+/** 매니페스트에서 읽은 앱 정의 한 장 — dir 은 relay 머신의 플러그인 폴더 */
+export interface AppDef {
+  plugin: string;
+  dir: string;
+  def: PluginAppDef;
+}
+
+/** 켜진 플러그인(disabled·error 제외 — activate 진행 중인 것도 포함) 전부의 앱 정의 — 정의만 된 앱도 포함 (팔레트·`superlite app list`) */
+export function appDefs(): AppDef[] {
+  const out: AppDef[] = [];
+  for (const rec of plugins.list) {
+    if (rec.status === 'disabled' || rec.status === 'error') continue;
+    for (const def of rec.manifest.apps ?? []) out.push({ plugin: rec.id, dir: rec.dir, def });
+  }
+  return out;
+}
+
+/** `<plugin>/<app>` 또는 앱 id 만(하나에만 맞을 때) → 정의. 없거나 여럿이면 에러 */
+export function resolveApp(ref: string): AppDef {
+  const all = appDefs();
+  const slash = ref.indexOf('/');
+  if (slash > 0) {
+    const [p, a] = [ref.slice(0, slash), ref.slice(slash + 1)];
+    const hit = all.find((d) => d.plugin === p && d.def.id === a);
+    if (!hit) throw new Error(`unknown app: ${ref}`);
+    return hit;
+  }
+  const hits = all.filter((d) => d.def.id === ref);
+  if (hits.length === 1) return hits[0];
+  if (hits.length === 0) throw new Error(`unknown app: ${ref}`);
+  throw new Error(`ambiguous app id "${ref}" — use one of: ${hits.map(keyOf).join(', ')}`);
+}
+
+function keyOf(d: AppDef): string {
+  return `${d.plugin}/${d.def.id}`;
+}
+
+type AppBackend = ThinBackend & Required<Pick<ThinBackend, 'appStart' | 'appStop' | 'appList' | 'appSend'>>;
+
+function appBackend(): AppBackend {
+  const be = ctx().backend;
+  if (!be.appStart || !be.appStop || !be.appList || !be.appSend) throw new Error('this session\'s backend does not support plugin apps');
+  return be as AppBackend;
+}
+
+/** 활성 세션 탭의 root 문자열 — 원격이면 ssh://host/… */
+function activeRoot(): string {
+  return sessions.list.find((t) => t.id === sessions.activeId)?.root ?? '';
+}
+
+/** 원격 세션이면 backend/ 를 원격에 올리고(relay, 내용 해시 폴더) 그 절대 경로를, 로컬이면 플러그인 폴더의 backend/ 를 */
+async function backendCwd(d: AppDef): Promise<string> {
+  const host = remoteHost(activeRoot());
+  if (host === null) return `${d.dir}/backend`;
+  const url = backendApiUrl('/plugins/deploy', { host, id: d.plugin, dir: d.dir });
+  if (url === null) throw new Error('relay is not reachable — cannot upload the app backend');
+  const res = await fetch(url, { method: 'POST' });
+  if (!res.ok) throw new Error(`backend upload failed: ${await res.text()}`);
+  return (await res.text()).trim();
+}
+
+/** 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수를 부른다. 데몬이 이미 돌고 있으면 거부한다 */
+export async function startApp(d: AppDef): Promise<AppInfo> {
+  const be = appBackend();
+  const cwd = await backendCwd(d);
+  const r = await be.appStart(d.plugin, d.def.id, d.def.command, cwd, d.def.url);
+  return {
+    plugin: d.plugin,
+    app: d.def.id,
+    id: r.id,
+    name: r.name,
+    root: ctx().workbench.workbench.rootPath,
+    url: d.def.url ?? null,
+    connected: false,
+    created: Date.now(),
+  };
+}
+
+export function stopApp(plugin: string, app: string): Promise<void> {
+  return appBackend().appStop(plugin, app);
+}
+
+/** 살아 있는 앱 — 활성 세션의 워크스페이스 것 (all 이면 그 데몬 서버 전부) */
+export function listApps(all = false): Promise<AppInfo[]> {
+  return appBackend().appList(all);
+}
+
+// ---- Sessions 뷰 others 절의 원장 (ticket sessions-view) — 활성 세션의 살아 있는 앱. 갱신은 refreshApps: 뷰가 열릴 때·3초 폴링(뷰가
+//      열려 있는 동안, 터미널 목록과 같은 주기)·appState 이벤트·활성 세션 전환. 앱을 지원하지 않는 백엔드(mock)면 빈 목록
+export const appsState = reactive({ list: [] as AppInfo[] });
+
+export async function refreshApps(): Promise<void> {
+  const be = activeCtx.value?.backend;
+  if (!be?.appList) {
+    appsState.list = [];
+    return;
+  }
+  try {
+    appsState.list = await be.appList();
+  } catch {
+    appsState.list = [];
+  }
+}
+
+/** Sessions 뷰 others 항목 클릭 — 매니페스트 apps[].view 가 있으면 그 플러그인 뷰(state {app}), 없으면 앱의 tmux pane 을 터미널
+ *  탭으로 붙여 로그를 본다 (사용자 확정 2026-09-24). 폴백 "pid:N"(Windows·plain) 은 pane 이 없어 열 수 없다 */
+export function openApp(info: AppInfo): void {
+  const view = appDefs().find((d) => d.plugin === info.plugin && d.def.id === info.app)?.def.view;
+  if (view !== undefined) {
+    openView(info.plugin, view, { app: info.app }, { as: 'tab', key: info.app });
+    return;
+  }
+  if (info.id.startsWith('pid:')) throw new Error('this app has no tmux pane to show (fallback mode)');
+  attachTerminal(appAsTerminal(info));
+}
+
+/** 앱 세션을 터미널 목록 항목 모양으로 — attachTerminal 이 tmux 세션 id·이름·덱만 본다 (혼자인 덱) */
+function appAsTerminal(info: AppInfo): TerminalInfo {
+  return {
+    id: info.id, name: info.name, root: info.root, attached: 0, activity: info.created, created: info.created, command: '', cwd: '',
+    deck: info.id, deckName: null, group: null,
+  };
+}
+
+/** 앱 세션 이름 바꾸기 — tmux 세션이라 renameTerminal 그대로 (표식 SUPERLITE_TMUX_APP 은 이름과 무관) */
+export function renameApp(info: AppInfo, name: string): Promise<void> {
+  return renameListedTerminal(info.id, name);
+}
+
+// ---- 메시지 통로. 구독자는 `<plugin>/<app>` 키 — 어느 세션의 앱이든 같은 키면 받는다 (플러그인 코드는 문서에 하나)
+const listeners = new Map<string, Set<(message: unknown) => void>>();
+const stateListeners = new Set<(ev: Extract<AppEvent, { kind: 'state' }>) => void>();
+
+/** 앱 상태 변화 구독 (sessions-view others 절이 목록을 다시 읽는 신호) — 해제 함수 반환 */
+export function onAppState(cb: (ev: Extract<AppEvent, { kind: 'state' }>) => void): () => void {
+  stateListeners.add(cb);
+  return () => stateListeners.delete(cb);
+}
+
+const hooked = new WeakSet<ThinBackend>();
+
+/** 세션 백엔드의 앱 이벤트를 받는다 — 백엔드마다 한 번 (onAppEvent 는 단일 슬롯) */
+export function watchAppEvents(backend: ThinBackend): void {
+  if (hooked.has(backend)) return;
+  hooked.add(backend);
+  backend.onAppEvent?.((ev) => {
+    if (ev.kind === 'message') {
+      for (const cb of listeners.get(`${ev.plugin}/${ev.app}`) ?? []) {
+        try {
+          cb(ev.message);
+        } catch (e) {
+          console.error(`plugin app ${ev.plugin}/${ev.app} onMessage handler:`, e);
+        }
+      }
+      return;
+    }
+    // 지연 활성화 — `app:<id>` 필터의 플러그인은 그 앱이 뜰 때 깨어난다 (decision D). 버스에는 app.started·app.stopped 만
+    if (ev.state === 'started') {
+      void wakePlugins(`app:${ev.app}`);
+      emitEvent({ kind: 'app.started', id: ev.app });
+    } else if (ev.state === 'stopped') {
+      emitEvent({ kind: 'app.stopped', id: ev.app });
+    }
+    for (const cb of stateListeners) cb(ev);
+    void refreshApps();
+  });
+}
+
+export function connectApp(plugin: string, app: string): AppConnection {
+  const key = `${plugin}/${app}`;
+  const mine = new Set<(message: unknown) => void>();
+  return {
+    send: (message) => appBackend().appSend(plugin, app, message),
+    onMessage(handler) {
+      let set = listeners.get(key);
+      if (!set) listeners.set(key, (set = new Set()));
+      set.add(handler);
+      mine.add(handler);
+      return () => {
+        set?.delete(handler);
+        mine.delete(handler);
+      };
+    },
+    close() {
+      const set = listeners.get(key);
+      for (const h of mine) set?.delete(h);
+      mine.clear();
+    },
+  };
+}
+
+/** api.apps — 플러그인 id 로 닫는다. id 는 그 플러그인 매니페스트의 apps[].id */
+export function createAppsApi(pluginId: string): PluginApps {
+  // 상태와 무관하게 자기 매니페스트에서 (disabled·error 여도 자기 것은 자기 것)
+  const own = (id: string): AppDef => {
+    const rec = plugins.list.find((r) => r.id === pluginId);
+    const def = rec?.manifest.apps?.find((x) => x.id === id);
+    if (!rec || !def) throw new Error(`plugin "${pluginId}" has no app "${id}" in its manifest`);
+    return { plugin: rec.id, dir: rec.dir, def };
+  };
+  return {
+    start: (id) => startApp(own(id)),
+    stop: (id) => stopApp(pluginId, own(id).def.id),
+    list: async () => (await listApps()).filter((a) => a.plugin === pluginId),
+    // 검증 없이 — activate 안에서 부르는 것이 보통인데 로더는 activate 가 끝난 뒤에야 plugins.list 를 채운다 (loadPlugins).
+    // 구독 키는 이름뿐이라 매니페스트가 필요 없고, 잘못된 id 는 send 가 데몬에서 거부된다
+    connect: (id) => connectApp(pluginId, id),
+  };
+}
+
+/** 부팅 끝(host.ts, 내장 동사 뒤)에 한 번 — 심 동사·팔레트 항목·활성 세션 백엔드 훅 */
+export function initPluginApps(): void {
+  registerAppVerbs();
+  watch(
+    () => activeCtx.value?.backend,
+    (be) => {
+      if (be) watchAppEvents(be);
+      void refreshApps();
+    },
+    { immediate: true },
+  );
+  installAppCommands();
+}
+
+// ---- 심 동사 app.start|stop|list
+function registerAppVerbs(): void {
+  registerVerb({
+    name: 'app.start',
+    help: 'Start a plugin app backend (in a tmux session on this session\'s daemon)',
+    args: [{ name: 'id', kind: 'positional', required: true, help: '<plugin>/<app>, or <app> when unique' }],
+    async run(a) {
+      const info = await startApp(resolveApp(a.id as string));
+      return `started ${info.plugin}/${info.app} (${info.name})`;
+    },
+  });
+  registerVerb({
+    name: 'app.stop',
+    help: 'Stop a running plugin app backend',
+    args: [{ name: 'id', kind: 'positional', required: true, help: '<plugin>/<app>, or <app> when unique' }],
+    async run(a) {
+      const d = resolveApp(a.id as string);
+      await stopApp(d.plugin, d.def.id);
+      return `stopped ${keyOf(d)}`;
+    },
+  });
+  registerVerb({
+    name: 'app.list',
+    help: 'List plugin apps — defined ones with their running state',
+    async run() {
+      const defs = appDefs();
+      const live = await listApps();
+      if (defs.length === 0 && live.length === 0) return '(no plugin apps)';
+      const lines = defs.map((d) => {
+        const l = live.find((x) => x.plugin === d.plugin && x.app === d.def.id);
+        return `${keyOf(d)}\t${l ? `running ${l.id} (${l.name})${l.connected ? '' : ', not connected'}` : '-'}`;
+      });
+      // 정의는 사라졌는데(플러그인 꺼짐·재로드) 도는 것
+      for (const l of live) {
+        if (!defs.some((d) => d.plugin === l.plugin && d.def.id === l.app)) lines.push(`${l.plugin}/${l.app}\trunning ${l.id} (${l.name}), no manifest`);
+      }
+      return lines.join('\n');
+    },
+  });
+}
+
+// ---- 팔레트 "App: Start <plugin>/<app>"·"App: Stop <plugin>/<app>" — 정의 목록이 바뀌면(플러그인 로드·재로드) 다시 건다
+function installAppCommands(): void {
+  watch(
+  () => appDefs().map(keyOf).join('\n'),
+  () => {
+    unregisterCommands((c) => c.id.startsWith('apps.'));
+    for (const d of appDefs()) {
+      const k = keyOf(d);
+      registerCommand({
+        id: `apps.start.${k}`,
+        title: `App: Start ${k}`,
+        run: () => {
+          startApp(d).then((i) => notify('info', `app ${k} started (${i.name})`), (e) => notify('error', `app ${k}: ${errText(e)}`));
+        },
+      });
+      registerCommand({
+        id: `apps.stop.${k}`,
+        title: `App: Stop ${k}`,
+        run: () => {
+          stopApp(d.plugin, d.def.id).then(() => notify('info', `app ${k} stopped`), (e) => notify('error', `app ${k}: ${errText(e)}`));
+        },
+      });
+    }
+  },
+  { immediate: true },
+  );
+}

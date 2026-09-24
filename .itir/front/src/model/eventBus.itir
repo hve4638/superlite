@@ -1,0 +1,10 @@
+import { globToRegExp } from './glob'
+
+role: 이벤트 버스 코어 (ticket plugin-event-bus, decision/plugin-architecture A) — 구독은 선언적 필터 {kind, glob?, pred?, debounce?}. kind 별 버킷에서 glob 까지 코어가 거르고 pred 는 구독자가 더 거른다 (방송형은 등록 수에 비례해 느려 버림 — 실측 docs/report/plugin-architecture.md). glob 은 사건에 path 가 있으면 그 경로에, changes 배열이 있으면(file.changed 배치) 원소의 path 에 대응해 맞는 원소만 남긴 사본을 준다 (하나도 없으면 건너뛰되 overflow 배치는 그대로). debounce 는 고정 창 — 첫 사건에서 ms 뒤 한 번 flush, 연장 없음, 핸들러는 창에 모인 사건 배열을 받는다 (종전 watch.consumer 와 같다). 프론트 의존 없음 — `node --test front/test/` 의 단위·bench 테스트가 그대로 import. 세션·플러그인 원장은 없다 — watch.ts 가 세션마다, pluginBus.ts 가 페이지 전역으로 인스턴스를 만든다
+
+export type BusEvent
+export type BusFilter
+export type Bus
+export fn createBus() -> Bus {
+  role: 인스턴스 하나 — on(filter, handler) 은 해제 함수를 돌려주고, emit(ev) 는 맞은 구독 수를 돌려준다 (핸들러 안의 해제·등록이 순회를 흔들지 않게 버킷 사본으로 돈다), size() 는 등록 수
+}

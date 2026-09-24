@@ -14,10 +14,27 @@ const channelPlugin = {
     channel ? html.replace('<html ', `<html data-channel="${channel}" `) : html,
 };
 
+// 플러그인의 `import ... from 'vue'` 를 앱의 vue 인스턴스로 잇는 import map (ticket plugin-views, 결정 C "선택적 import map").
+// 빌드는 src/vendor-vue.ts 를 고정 이름 /vue.js 진입으로 내고(앱 번들과 vue 청크를 공유해 인스턴스가 하나), dev 서버는 그 소스를
+// 그대로 가리킨다. import map 은 문서 단위라 relay 오리진에서 온 플러그인 모듈의 bare specifier 도 여기로 해석된다
+const importMapPlugin = {
+  name: 'superlite-importmap',
+  transformIndexHtml: (html: string, ctx: { server?: unknown }) =>
+    html.replace('<head>', `<head>\n    <script type="importmap">{"imports":{"vue":"${ctx.server ? '/src/vendor-vue.ts' : '/vue.js'}"}}</script>`),
+};
+
 export default defineConfig({
-  plugins: [vue(), channelPlugin],
-  // 진입 둘 — index.html(데스크톱)·mobile.html(모바일 셸, ticket mobile-shell). relay 가 /mobile 을 mobile.html 로 서빙한다
-  build: { rollupOptions: { input: { main: 'index.html', mobile: 'mobile.html' } } },
+  plugins: [vue(), channelPlugin, importMapPlugin],
+  // 진입 셋 — index.html(데스크톱)·mobile.html(모바일 셸, ticket mobile-shell — relay 가 /mobile 을 mobile.html 로 서빙)·
+  // vendor-vue(플러그인용 /vue.js, 위 import map)
+  build: {
+    rollupOptions: {
+      input: { main: 'index.html', mobile: 'mobile.html', vue: 'src/vendor-vue.ts' },
+      // 진입의 export 를 그대로 남긴다 — 기본(앱 빌드)은 진입 export 를 버려 /vue.js 가 빈 모듈이 된다
+      preserveEntrySignatures: 'strict',
+      output: { entryFileNames: (c: { name: string }) => (c.name === 'vue' ? 'vue.js' : 'assets/[name]-[hash].js') },
+    },
+  },
   server: {
     host: true,
     port: 8793,

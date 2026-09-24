@@ -61,6 +61,17 @@ function register(cmd: Command, ...chords: (string | { chord: string; skipShell:
   }
 }
 
+/** 플러그인 명령 등록 (ticket plugin-views, api.commands.register) — 키바인딩 없음. 같은 id 가 있으면 교체 */
+export function registerCommand(cmd: Command): void {
+  unregisterCommands((c) => c.id === cmd.id);
+  commandList.push(cmd);
+}
+
+/** 조건에 맞는 명령 제거 — 플러그인 deactivate 때 그 플러그인의 명령을 걷는다 (chord 는 플러그인 명령에 없다) */
+export function unregisterCommands(pred: (c: Command) => boolean): void {
+  for (let i = commandList.length - 1; i >= 0; i--) if (pred(commandList[i])) commandList.splice(i, 1);
+}
+
 // WHY: e.key 는 Shift 적용 후 문자를 준다 — Ctrl+Shift+` 가 'ctrl+shift+~' 가 되어
 //      등록 chord 와 어긋난다. 구두점 키는 물리 키(e.code)로 정규화한다.
 const CODE_KEYS: Record<string, string> = { Backquote: '`', Backslash: '\\', Equal: '=', Minus: '-', Digit0: '0' };

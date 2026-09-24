@@ -155,6 +155,21 @@ port ThinBackend {
   fn onTerminalMode(cb) {
     role: 데몬의 터미널 방식 구독 — attach 응답마다 (mode, error)
   }
+  fn appStart(plugin, app, command, cwd, url?) -> StartedApp {
+    role: 플러그인 앱 기동 (와이어 v30, 옵셔널 — WsBackend 만, ticket plugin-apps) — command 를 cwd(데몬 머신의 플러그인 backend/ 사본)에서 tmux 세션 안 헬퍼(`superlite-daemon --app-host`)로 띄운다. 이미 돌고 있으면 에러. id 는 tmux 세션 id(폴백 "pid:N"), name 은 세션 이름
+  }
+  fn appStop(plugin, app) {
+    role: 앱 중지 — 헬퍼에 종료를 알린 뒤 tmux 세션을 죽인다. 돌고 있지 않으면 에러
+  }
+  fn appList(all?) -> AppInfo[] {
+    role: 살아 있는 앱 목록 — 기본은 이 워크스페이스, all 이면 서버 전부. listTerminals 에는 앱 세션이 빠진다 (SUPERLITE_TMUX_APP 표식)
+  }
+  fn appSend(plugin, app, message) {
+    role: 앱 stdin 에 JSON 한 줄 — 헬퍼가 붙어 있지 않으면(connected false) 에러
+  }
+  fn onAppEvent(cb) {
+    role: 앱 이벤트 구독 (와이어 v30 appState·appMessage, 옵셔널 — WsBackend 만) — 이 세션 root 의 앱 상태(started·connected·disconnected·stopped{code})·메시지(앱 stdout JSON 한 줄). 구독자는 model/pluginApps.watchAppEvents
+  }
   fn onTermAgent(cb) {
     role: 에이전트 상태 변경 구독 (와이어 v24 termAgent, 옵셔널 — WsBackend 만) — (tmuxId, AgentStatus). 데몬이 attach 된 모든 세션에 방송하므로 이 세션이 열지 않은 tmux 세션의 것도 온다 — 구독자(model/agent)가 tmux 세션 id 로 탭·카드·사이드바 행에 사영한다
   }
@@ -208,3 +223,5 @@ export type FileStat
 export type TermCwd
 export type WriteResult
 export type TerminalSession
+export type AppInfo
+export type AppEvent

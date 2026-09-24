@@ -5,11 +5,14 @@
 // 2026-09-23; permissions 키는 예약만). depends 위상 순서로 activate 하고 plugins.get(id) 가 반환값을 준다. activate 필터가
 // 있는 플러그인은 코드를 로드하지 않고 waiting 으로 목록에만 둔다 (판정·깨우기는 plugin-event-bus). 개발 폴더가 있으면
 // 2초마다 mtime 을 폴링해 바뀐 플러그인만 다시 import(?v=mtime) — relay 에 감시 라이브러리가 없다. api 는 공용 이름공간
-// + 플러그인 id 로 닫은 storage 뿐이고, 스텁 멤버(events·views·sidebar·settings·apps·commands)는 후속 ticket 이 아래
-// 조립 지점(createApi) 한 곳에서 교체한다 (verbs 는 plugin-verbs 가 model/verbs.ts 로 채웠다). 타입은 repo 의 plugin-api/index.d.ts 가 원본이다.
+// + 플러그인 id 로 닫은 storage 이고, 나머지 멤버는 각 모듈(verbs·pluginBus·pluginViews·pluginApps)이 아래 조립 지점(createApi) 한 곳에서 채운다
+// (verbs 는 plugin-verbs 가 model/verbs.ts 로, views·sidebar·settings·commands·notify 의 카드 대상은 plugin-views 가 model/pluginViews.ts 로 채웠다). 타입은 repo 의 plugin-api/index.d.ts 가 원본이다.
 import { reactive } from '@vue/reactivity';
-import type { NotYet, PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api';
+import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api';
 import { createVerbsApi } from './verbs';
+import { createAppsApi } from './pluginApps';
+import { bindLoader, createEvents, emitEvent } from './pluginBus';
+import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
 import { ctx } from './ctx';
 import { activeTab, openFile, openFileAt } from './editors';
 import { showViewlet } from './workbench';
@@ -145,7 +148,7 @@ export function onPluginDeactivate(fn: (id: string) => void): void {
   deactivateHooks.add(fn);
 }
 
-/** 동적 import + activate — waiting 플러그인을 필터로 깨우는 쪽(verbs 의 임시 wakePlugins, 뒤에 plugin-event-bus)도 부른다 */
+/** 동적 import + activate — waiting 플러그인을 필터로 깨우는 pluginBus.wakePlugins 도 부른다. 성공하면 plugin.activated 사건 */
 export async function activateOne(rec: PluginRecord): Promise<void> {
   try {
     const mod = (await import(/* @vite-ignore */ fileUrl(rec, rec.manifest.main))) as PluginModule;
@@ -153,6 +156,7 @@ export async function activateOne(rec: PluginRecord): Promise<void> {
     const exports = await mod.activate(createApi(rec.id));
     loaded.set(rec.id, { mod, exports });
     rec.status = 'active';
+    emitEvent({ kind: 'plugin.activated', id: rec.id });
   } catch (e) {
     rec.status = 'error';
     rec.error = errText(e);
@@ -262,15 +266,7 @@ function scheduleDevPoll(): void {
   }, DEV_POLL_MS);
 }
 
-// ---- api 조립 — 후속 ticket 은 여기의 스텁 멤버만 자기 모듈의 것으로 바꾼다
-
-function notYet(name: string): NotYet {
-  return new Proxy({} as NotYet, {
-    get: (_t, fn) => () => {
-      throw new Error(`not yet: api.${name}.${String(fn)}`);
-    },
-  });
-}
+// ---- api 조립 — 각 모듈의 create*Api 를 여기서 한 번 모은다 (스텁 없음, plugin-apps 가 마지막 2026-09-24)
 
 const fs: PluginFs = {
   async read(path) {
@@ -308,7 +304,7 @@ const editor: PluginEditor = {
   },
 };
 
-function createStorage(id: string): PluginApi['storage'] {
+export function createStorage(id: string): PluginApi['storage'] {
   const url = (): string | null => backendApiUrl('/plugin-storage', { id });
   async function readAll(): Promise<Record<string, unknown>> {
     const u = url();
@@ -338,15 +334,18 @@ function createApi(id: string): PluginApi {
   return {
     plugins: { get: <T>(other: string) => loaded.get(other)?.exports as T | undefined },
     storage: createStorage(id),
-    notify: (severity, message, action) => notify(severity, message, action),
+    notify: (severity, message, action, opts) => notifyFromPlugin(id, severity, message, action, opts),
     fs,
     editor,
-    events: notYet('events'),
-    views: notYet('views'),
-    sidebar: notYet('sidebar'),
-    settings: notYet('settings'),
+    events: createEvents(id),
+    views: createViewsApi(id),
+    sidebar: createSidebarApi(id),
+    settings: createSettingsApi(id),
     verbs: createVerbsApi(id),
-    apps: notYet('apps'),
-    commands: notYet('commands'),
+    apps: createAppsApi(id),
+    commands: createCommandsApi(id),
   };
 }
+
+// 버스가 목록·깨우기·훅에 닿는 seam — 모듈 끝(모든 const 초기화 뒤)에서 붙인다. pluginBus 는 이 모듈을 import 하지 않는다 (순환 회피)
+bindLoader({ list: () => plugins.list, activateOne, onPluginDeactivate });

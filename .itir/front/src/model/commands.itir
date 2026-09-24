@@ -19,6 +19,12 @@ export fn runCommandFromPalette(cmd) {
   role: 팔레트가 고른 명령 실행 + recentCommands(팔레트에서 실행한 명령 id 의 최근 목록 — 최근이 앞, 상한 20, localStorage superlite.recentCommands, 세션·창 무관) 앞에 기록. QuickInput 이 빈 입력·입력 있음 모두 이 순서로 매칭된 명령을 위에 올린다 (VS Code "recently used", 구분 라벨 없음 — 사용자 결정 2026-09-09, ticket palette-recent-commands). 키바인딩 실행(installKeybindings)은 세지 않는다 — Ctrl+S 류가 팔레트 상단을 차지하지 않게 (VS Code 와 같다)
 }
 
+export fn registerCommand(cmd) {
+  role: 플러그인 명령 등록 (ticket plugin-views, api.commands.register 를 pluginViews 가 감싼다) — chord 없음, 같은 id 는 교체
+}
+export fn unregisterCommands(pred) {
+  role: 조건에 맞는 명령 제거 — 플러그인 deactivate 때 그 플러그인 접두(id)의 명령을 걷는다
+}
 export fn isWorkbenchChord(e) -> bool {
   role: 워크벤치가 가로채는 chord 인지 — monaco 에 키를 넘길지 판단
 }

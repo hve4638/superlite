@@ -11,7 +11,8 @@
  * 바닥(agent-status-baseline 합침): 훅 없는 CLI 용 프론트 신호 — 보이지 않는 터미널에 출력이 오면 활동 점, BEL
  *   이 오면 벨 배지 (토스트 없음). tmux 를 통과하는 유일한 시퀀스가 BEL 이라 Codex 의 완료·승인 알림이 여기로 온다.
  *
- * 플러그인 구독 표면(ticket plugin-architecture)은 데몬 와이어가 아니라 이 모듈의 상태 변경 — onAgentChange.
+ * 플러그인 구독 표면(ticket plugin-event-bus)은 데몬 와이어가 아니라 이 모듈의 상태 변경 — apply 가 활성 세션이면 pluginBus 에
+ * terminal.agent {tmuxId, status, prev} 를, noteBell 이 terminal.bell 을 낸다 (종전 onAgentChange 방송은 소비자가 없어 버스로 대체).
  */
 import { reactive, shallowReactive, watch } from '@vue/reactivity';
 import type { AgentState, AgentStatus, TerminalInfo, ThinBackend } from '../backend/types';
@@ -20,13 +21,12 @@ import { confirm } from './dialog';
 import type { createEditors, Tab } from './editors';
 import { errText, notify } from './notifications';
 import type { TerminalInstance } from './terminal';
+import { emitEvent } from './pluginBus';
 
 /** running·needsInput 이 이보다 오래 갱신되지 않으면 unknown — orca AGENT_STATUS_STALE_AFTER_MS 와 같은 30분 */
 const STALE_MS = 30 * 60_000;
 /** pane_current_command 가 이것이면 에이전트가 셸로 돌아온 것 — running·needsInput·idle 을 exited 로 */
 const SHELLS = new Set(['bash', 'zsh', 'fish', 'sh', 'dash', 'ksh', 'tcsh', 'csh']);
-
-export type AgentChange = { tmuxId: string; status: AgentStatus; prev: AgentStatus | null };
 
 /** 상태 점의 색 (사용자 결정 2026-09-14): blue = running, yellow = needsInput, green = stopped(응답 마침, 아직 안 봄),
  *  gray = idle(봄), red = 닫기 요청(`superlite card close`). exited·unknown 은 점 없음. 점 하나(a) 또는 30도 경계로 반
@@ -45,9 +45,8 @@ export function createAgentStatus(
   const agents = shallowReactive(new Map<string, AgentStatus>());
   /** idle 중 사용자가 본(보이는 채로 Stop 을 받았거나, 그 뒤 보거나 입력한) 세션 — 초록(stopped) ↔ 회색(idle) */
   const seen = reactive(new Set<string>());
-  const listeners = new Set<(c: AgentChange) => void>();
   const self = {
-    agents, onAgentChange, stateOf, statusOf, noteOutput, noteBell, noteInput, reconcile, installHooks,
+    agents, stateOf, statusOf, noteOutput, noteBell, noteInput, reconcile, installHooks,
     dotOfTmux, dotOfInstance, dotOfTab, dotOfSession,
   };
 
@@ -74,10 +73,6 @@ export function createAgentStatus(
     return out;
   }
 
-  function onAgentChange(cb: (c: AgentChange) => void): () => void {
-    listeners.add(cb);
-    return () => listeners.delete(cb);
-  }
   function stateOf(tmuxId: string | undefined): AgentState | null {
     return tmuxId === undefined ? null : (agents.get(tmuxId)?.state ?? null);
   }
@@ -144,7 +139,7 @@ export function createAgentStatus(
     } else {
       seen.delete(tmuxId);
     }
-    for (const cb of listeners) cb({ tmuxId, status, prev });
+    if (isActiveSession()) emitEvent({ kind: 'terminal.agent', tmuxId, status, prev });
   }
   function instancesOf(tmuxId: string): TerminalInstance[] {
     return terminals.list.filter((t) => t.tmux?.id === tmuxId);
@@ -178,6 +173,7 @@ export function createAgentStatus(
   }
   function noteBell(inst: TerminalInstance): void {
     if (!watched(inst.id)) inst.bell = true;
+    if (isActiveSession()) emitEvent({ kind: 'terminal.bell', term: inst.session.id, ...(inst.tmux ? { tmuxId: inst.tmux.id } : {}) });
   }
   /** 입력 = 사용자가 보고 있다 — 이 인스턴스의 점·벨을 지우고 그 세션의 stopped 를 idle(회색)로 */
   function noteInput(inst: TerminalInstance, data: string): void {

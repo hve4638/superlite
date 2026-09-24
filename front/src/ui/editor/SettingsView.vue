@@ -7,6 +7,8 @@ import { saveSettings, settings, settingsEnabled, type HtmlOpen, type RestoreWin
 import { openSettingsJson } from '../../model/configfiles';
 import { inApp } from '../../model/window';
 import { loadPlugins, pluginsEnabled } from '../../model/plugin';
+import { pluginSettingValue, setPluginSetting, settingsSections, type PluginSettingsEntry } from '../../model/pluginViews';
+import type { SettingItem } from '../../../../plugin-api';
 
 const enabled = settingsEnabled();
 
@@ -43,6 +45,19 @@ const devFoldersText = computed(() => settings.plugins.devFolders.join('\n'));
 function setDevFolders(e: Event): void {
   settings.plugins.devFolders = (e.target as HTMLTextAreaElement).value.split('\n').map((l) => l.trim()).filter((l) => l !== '');
   void saveSettings().then(loadPlugins);
+}
+
+// 플러그인 설정 절 (api.settings.register, ticket plugin-views) — 항목 type 별 입력, 값은 plugin-storage 의 $settings
+function pluginValue(entry: PluginSettingsEntry, it: SettingItem): string | number | boolean {
+  const v = pluginSettingValue(entry, it.key);
+  if (it.type === 'boolean') return v === true;
+  if (it.type === 'number') return typeof v === 'number' ? v : '';
+  return typeof v === 'string' ? v : '';
+}
+function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): void {
+  const el = e.target as HTMLInputElement | HTMLSelectElement;
+  const v: unknown = it.type === 'boolean' ? (el as HTMLInputElement).checked : it.type === 'number' ? (el.value === '' ? undefined : Number(el.value)) : el.value;
+  void setPluginSetting(entry.pluginId, it.key, v);
 }
 </script>
 
@@ -123,6 +138,24 @@ function setDevFolders(e: Event): void {
       <label v-else class="dev">
         <textarea :value="devFoldersText" spellcheck="false" rows="3" placeholder="/home/me/my-plugin" @change="setDevFolders($event)" />
       </label>
+    </section>
+
+    <!-- 플러그인이 등록한 설정 절 (ticket plugin-views) -->
+    <section v-for="s in settingsSections" :key="s.pluginId">
+      <h2>Plugin: {{ s.section.title }}</h2>
+      <p v-if="s.section.description" class="desc">{{ s.section.description }}</p>
+      <div class="plugin-items">
+        <label v-for="it in s.section.items" :key="it.key" class="plugin-item">
+          <span class="plugin-item-label">{{ it.label }}</span>
+          <input v-if="it.type === 'boolean'" type="checkbox" :checked="pluginValue(s, it) === true" @change="setPluginValue(s, it, $event)">
+          <select v-else-if="it.type === 'enum'" class="select" :value="pluginValue(s, it)" @change="setPluginValue(s, it, $event)">
+            <option v-for="o in it.options" :key="o" :value="o">{{ o }}</option>
+          </select>
+          <input v-else-if="it.type === 'number'" class="text" type="number" :value="pluginValue(s, it)" @change="setPluginValue(s, it, $event)">
+          <input v-else class="text" type="text" :value="pluginValue(s, it)" spellcheck="false" @change="setPluginValue(s, it, $event)">
+          <span v-if="it.description" class="hint">{{ it.description }}</span>
+        </label>
+      </div>
     </section>
   </div>
 </template>
@@ -224,6 +257,40 @@ textarea:focus {
   align-items: center;
   gap: 6px;
   cursor: pointer;
+}
+/* 플러그인 설정 항목 — 라벨 / 입력 / 설명 세로 묶음 */
+.plugin-items {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.plugin-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-width: 480px;
+}
+.plugin-item-label {
+  font-weight: 600;
+}
+.plugin-item input[type='checkbox'] {
+  align-self: flex-start;
+}
+.plugin-item .text {
+  padding: 4px 6px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  border: 1px solid var(--vscode-input-border, transparent);
+  border-radius: 2px;
+  font: inherit;
+}
+.plugin-item .text:focus {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+.plugin-item .hint {
+  color: var(--vscode-descriptionForeground);
+  font-size: 12px;
 }
 .dev {
   display: flex;

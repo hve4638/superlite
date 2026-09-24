@@ -1,9 +1,10 @@
 import { PluginVerbs, VerbArg, VerbArgs, VerbContext, VerbDef } from '../../../plugin-api'
-import { activateOne, onPluginDeactivate, plugins } from './plugin'
+import { onPluginDeactivate } from './plugin'
+import { wakePlugins } from './pluginBus'
 import { SessionCtx } from './session'
 import { activeSessionCtx, sessions, SessionTab } from './sessions'
 
-role: 동사 레지스트리 (ticket plugin-verbs, decision/plugin-architecture D·cli-control) — 셸 심 `superlite <동사> [인자…]` 의 요청을 이름으로 찾아 args 스키마로 인자를 해석하고 run 을 부른다. 종전 host.ts handleRequest 의 switch 셋(최상위 + agent·card 서브동사)과 손으로 쓴 파싱 헬퍼·사용법 문자열을 대체. 내장 동사(host.ts 가 registerVerb)와 플러그인 동사(api.verbs.register)가 같은 항목 형식 {name, help?, args?, run}. args 는 kind 네 종류(사용자 확정 2026-09-24): positional(순서대로, variadic 이면 남은 전부 string[])·option(`--name <값>` string)·flag(`--name` boolean)·rest(`--` 뒤 전부 string[], `--` 가 없으면 남는 위치 인자). 이름은 점 구분(`card.send`)이고 심 argv `card send` 두 토큰도 같은 항목 — `method.args[0]` 이 등록돼 있으면 그것, 아니면 method. 사용법은 스키마에서 생성: `superlite --help`(심이 method 'help')는 전체 목록 이름순, `superlite card`(하위만 있는 이름)는 card.* 한 줄씩(그룹 사용법 — 에러로 돌아간다), `superlite card send --help`(`--` 앞의 --help)는 그 항목 사용법 + 설명 + 인자별 help. 이름 충돌은 throw — 내장은 플러그인이 덮을 수 없고 플러그인끼리도 먼저 등록한 쪽이 이긴다 (사용자 확정 2026-09-24). 플러그인 동사는 그 플러그인이 deactivate 될 때 함께 지운다 (plugin.onPluginDeactivate). 지연 활성화: 이름이 없으면 `verb:<method>`·`verb:<method>.<args[0]>` 필터를 activate 에 가진 waiting 플러그인을 깨운(임시 wakePlugins — activateOne 직접 호출, plugin-event-bus 합류 때 그쪽 wakePlugins 로 교체) 뒤 한 번 더 찾는다. 응답 없이 흘리는 동사(agent-event)는 데몬 직행이라 레지스트리 밖. 와이어 변경 없음 — 데몬은 method 를 해석하지 않는다
+role: 동사 레지스트리 (ticket plugin-verbs, decision/plugin-architecture D·cli-control) — 셸 심 `superlite <동사> [인자…]` 의 요청을 이름으로 찾아 args 스키마로 인자를 해석하고 run 을 부른다. 종전 host.ts handleRequest 의 switch 셋(최상위 + agent·card 서브동사)과 손으로 쓴 파싱 헬퍼·사용법 문자열을 대체. 내장 동사(host.ts 가 registerVerb)와 플러그인 동사(api.verbs.register)가 같은 항목 형식 {name, help?, args?, run}. args 는 kind 네 종류(사용자 확정 2026-09-24): positional(순서대로, variadic 이면 남은 전부 string[])·option(`--name <값>` string)·flag(`--name` boolean)·rest(`--` 뒤 전부 string[], `--` 가 없으면 남는 위치 인자). 이름은 점 구분(`card.send`)이고 심 argv `card send` 두 토큰도 같은 항목 — `method.args[0]` 이 등록돼 있으면 그것, 아니면 method. 사용법은 스키마에서 생성: `superlite --help`(심이 method 'help')는 전체 목록 이름순, `superlite card`(하위만 있는 이름)는 card.* 한 줄씩(그룹 사용법 — 에러로 돌아간다), `superlite card send --help`(`--` 앞의 --help)는 그 항목 사용법 + 설명 + 인자별 help. 이름 충돌은 throw — 내장은 플러그인이 덮을 수 없고 플러그인끼리도 먼저 등록한 쪽이 이긴다 (사용자 확정 2026-09-24). 플러그인 동사는 그 플러그인이 deactivate 될 때 함께 지운다 (plugin.onPluginDeactivate). 지연 활성화: 이름이 없으면 `verb:<method>`·`verb:<method>.<args[0]>` 필터를 activate 에 가진 waiting 플러그인을 pluginBus.wakePlugins 로 깨운 뒤 한 번 더 찾는다. 응답 없이 흘리는 동사(agent-event)는 데몬 직행이라 레지스트리 밖. 와이어 변경 없음 — 데몬은 method 를 해석하지 않는다
 
 export type VerbCtx
 export type BuiltinVerbDef
@@ -22,9 +23,6 @@ export fn parseArgs(entry, argv) -> VerbArgs {
 }
 fn resolve(method, argv) -> entry_and_rest? {
   role: `method.argv[0]` 우선, 아니면 method
-}
-fn wakePlugins(filter) {
-  role: 임시 — plugin-event-bus 합류 전까지 activate 필터에 그 문자열을 가진 waiting 플러그인을 plugin.activateOne 으로 깨운다
 }
 fn unregisterVerbs(owner) {
   role: 그 플러그인이 등록한 동사 전부 제거 — onPluginDeactivate 로 붙는다

@@ -120,6 +120,7 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/plugins", get(plugins_get))
         .route("/plugins/file", get(plugin_file_get))
         .route("/plugin-storage", get(plugin_storage_get).put(plugin_storage_put).options(conf_options))
+        .route("/plugins/deploy", axum::routing::post(plugin_deploy_post))
         .route("/version", get(version_handler))
         .route("/github/oauth", axum::routing::post(github_oauth_handler))
         .route("/git/credentials", get(git_credentials_get).post(git_credentials_post))
@@ -392,6 +393,27 @@ async fn plugins_get(
     }
     let dev: Vec<String> = query.get("dev").and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
     cors(Json(conf::list_plugins(&dev)).into_response())
+}
+
+/// POST /plugins/deploy?host=<ssh host>&id=<플러그인 id>&dir=<플러그인 폴더 절대 경로> — 그 플러그인의 backend/ 를 원격에 올리고
+/// (이미 있으면 올리지 않고) 원격 절대 경로를 text 로 답한다 (와이어 v30, ticket plugin-apps — 원격 세션의 appStart cwd).
+/// 프론트가 원격 세션에서 앱을 start 할 때마다 부른다. 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
+async fn plugin_deploy_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let (Some(host), Some(id), Some(dir)) = (query.get("host"), query.get("id"), query.get("dir")) else {
+        return cors((StatusCode::BAD_REQUEST, "host·id·dir 필요").into_response());
+    };
+    let local = PathBuf::from(dir).join("backend");
+    cors(match ssh::ensure_remote_backend(host, id, &local).await {
+        Ok(path) => path.into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    })
 }
 
 /// GET /plugins/file?dir=<절대 경로>&path=<상대 경로> — 플러그인 파일 하나 (main.js·css). 프론트가 동적 import 하므로

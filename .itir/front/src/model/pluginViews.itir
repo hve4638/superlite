@@ -1,0 +1,84 @@
+import { NotifyAction, OpenViewOpts, PluginCommands, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, Severity, SettingItem, SettingsSection, SidebarItem } from '../../../plugin-api'
+import { createStorage, onPluginDeactivate, plugins } from './plugin'
+import { wakePlugins } from './pluginBus'
+import { baseName, editors, insertTab, openCardInDeck, setActiveCard, setActiveTab, setViewOpener, PluginTab, Tab, TabHolder } from './editors'
+import { registerCommand, unregisterCommands } from './commands'
+import { globToRegExp } from './glob'
+import { showViewlet, workbench } from './workbench'
+import { errText, notify } from './notifications'
+import { pushCardNotice, CardNotice, CardNoticeAction } from './terminal'
+
+role: 플러그인 화면 (ticket plugin-views, decision/plugin-architecture C·D) — api.views·sidebar·settings·commands 와 notify 의 카드 대상을 채운다 (plugin.createApi 가 create*Api(id) 를 붙인다). 뷰 레지스트리는 플러그인 id → 뷰 id → 정의 {title?, icon?, files?, mount(el, ctx), unmount?} 의 반응형 Map — ui/editor PluginView 슬롯(Shadow DOM, 탭·카드·사이드바 공용)이 정의 도착을 지켜보므로 복원된 탭이 플러그인 로드 전에 먼저 서도 뒤에 채워진다. 탭 kind 는 'plugin' 하나(editors.PluginTab {pluginId, viewId, state, icon?, badge?}, id 'plugin:'+pluginId+'/'+viewId(+':'+key) — key 없으면 창에 하나). 열기(openView): 같은 id 가 그룹·카드 목록에 있으면 활성화만(state 가 오면 갱신), 없으면 탭(editors.insertTab — 열기 자리) 또는 as:'card' 로 덱의 카드(editors.openCardInDeck — deck 은 덱 탭 id 또는 덱 이름, 없으면 새 덱; card-hierarchy 의 덱 모델, group 인자는 없다 — 터미널 아닌 카드는 그룹이 없다). 파일 대응(openFor)은 register 옵션 files glob 이 규칙(사용자 확정 2026-09-24): editors.openFile 이 편집기 탭을 만들기 전에 setViewOpener 훅(openViewFor)으로 묻고, 맞는 뷰가 없으면 pluginBus.wakePlugins(`file:<경로>`) 로 activate 에 `file:<glob>` 이 맞는 waiting 플러그인을 깨운 뒤 다시 찾는다. 열린 탭은 state {path}·key path·제목 baseName. 사이드바(sidebarItems): ViewletId `plugin:<pluginId>/<id>` — ActivityBar 가 항목을, SideBar 가 PluginView(where sidebar)를 그린다. 설정(settingsSections): 플러그인당 절 하나 {title, description?, items[{key, label, type string|boolean|number|enum, default?, options?}]} 이고 값은 plugin-storage 의 `$settings` 키 한 객체(사용자 확정 2026-09-24, 추가 와이어 없음) — 설정 탭이 setPluginSetting 으로 저장하고 onChange 리스너에 알린다, get 은 저장소 읽기라 비동기. 명령: commands.registerCommand 감싸기(id `<pluginId>.<id>`, 키바인딩 없음). notify 의 card 대상(notifyFromPlugin): 'terminal:N' 이면 terminal.pushCardNotice, 플러그인 탭·카드 id 면 여기의 notices Map(카드 id 키, 이 창 상태 — card-notification-center 의 모델과 같은 모양, CardNotices 가 card 프롭으로 그린다), 둘 다 아니면 토스트. 등록 해제는 plugin.onPluginDeactivate — plugin.ts 와 순환 import 라 모듈 평가 때가 아니라 첫 create*Api 호출 때(ensureHooked) 붙인다: 뷰·사이드바 항목(보고 있었으면 탐색기로)·설정 절·명령을 걷는다
+
+export val viewRegistry
+export val sidebarItems
+export val settingsSections
+export type PluginSidebarEntry
+export type PluginSettingsEntry
+
+export fn viewDef(pluginId, viewId) -> PluginViewDef? {
+  role: 레지스트리 조회 (PluginView 슬롯이 반응형으로 본다)
+}
+export fn pluginTabId(pluginId, viewId, key?) -> Text {
+  role: 탭 id 규칙
+}
+export fn openView(pluginId, viewId, state?, opts?) {
+  role: 뷰 열기 — 같은 id 는 활성화만, 없으면 탭 또는 덱의 카드. 등록 안 된 뷰는 throw
+}
+export fn openViewFor(path) -> Bool {
+  role: files glob 이 맞는 뷰로 path 를 연다 — editors.openFile 훅이자 api.views.openFor. 없으면 waiting 플러그인 깨우기 뒤 재시도, 그래도 없으면 false
+}
+export fn sidebarEntry(viewletId) -> PluginSidebarEntry? {
+  role: 뷰릿 id 로 플러그인 사이드바 항목 (SideBar)
+}
+export fn orderedSidebarItems() -> PluginSidebarEntry[] {
+  role: 액티비티바 순서 — 사용자가 끌어 바꾼 순서(localStorage superlite.pluginSidebarOrder, 창 단위)가 앞, 없는 것은 등록 순으로 뒤 (사용자 요청 2026-09-24)
+}
+export fn moveSidebarItem(id, before?) {
+  role: 항목을 before 앞(null 이면 맨 뒤)으로 옮기고 순서를 저장 — ActivityBar 의 포인터 드래그가 부른다
+}
+export fn pluginSettingValue(entry, key) -> value {
+  role: 저장값 ?? 항목 default
+}
+export fn setPluginSetting(pluginId, key, value) {
+  role: 설정 탭의 변경 — plugin-storage $settings 저장 + onChange 리스너
+}
+export fn pluginCardNotices(cardId) -> CardNotice[] {
+  role: 플러그인 탭·카드의 알림 목록 (CardNotices card 프롭)
+}
+export fn pluginCardNoticesCollapsed(cardId) -> Bool {
+  role: 접힘 여부
+}
+export fn setPluginCardNoticesCollapsed(cardId, collapsed) {
+  role: 접기/펼치기
+}
+export fn runPluginCardNotice(cardId, noticeId, action?) {
+  role: 항목 제거 + action.run
+}
+export fn notifyFromPlugin(pluginId, severity, message, action?, opts?) {
+  role: api.notify — opts.card 가 살아 있는 탭·카드면 그 알림 센터에 항목으로(제목 pluginId, action 은 primary 버튼), 아니면 토스트
+}
+export fn createViewsApi(pluginId) -> PluginViews {
+  role: api.views — register(id 형식 검사, 같은 id 는 교체)·open·openFor
+}
+export fn createSidebarApi(pluginId) -> PluginSidebar {
+  role: api.sidebar — 항목 등록(같은 id 는 교체)
+}
+export fn createSettingsApi(pluginId) -> PluginSettings {
+  role: api.settings — register(절 등록 + 저장값 읽기 시작)·get(읽기 끝난 뒤 값)·onChange
+}
+export fn createCommandsApi(pluginId) -> PluginCommands {
+  role: api.commands — 팔레트 명령 등록 (id 접두 pluginId)
+}
+export fn missingViewNote(pluginId, viewId) -> Text {
+  role: 뷰 슬롯의 안내 문구 — 플러그인 상태(로딩·미설치·꺼짐·오류·대기·뷰 미등록)로 고른다
+}
+fn viewFor(path) -> hit? {
+  role: files glob 대응 — 등록 순 첫 것
+}
+fn findTab(id) -> loc? {
+  role: 활성 세션의 그룹·카드 목록에서 탭 찾기
+}
+fn ensureHooked() {
+  role: onPluginDeactivate 훅을 한 번만 — 순환 import 회피
+}

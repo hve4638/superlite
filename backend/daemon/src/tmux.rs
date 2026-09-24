@@ -31,6 +31,12 @@ pub(crate) const ENV_GROUP: &str = "SUPERLITE_TMUX_GROUP";
 /// 이름을 둘 곳이 세션뿐이고, 어느 카드가 먼저 죽어도 남은 카드가 이름을 들고 있어야 한다). 둘째 카드가 생길 때 프론트가
 /// `deck N` 을 붙이고 사용자가 고친다. 카드 하나짜리 덱은 이름이 없어 세션 이름이 그대로 보인다
 pub(crate) const ENV_DECK: &str = "SUPERLITE_TMUX_DECK";
+/// 플러그인 앱 세션 표식 (와이어 v30, ticket plugin-apps) — 값은 `<플러그인 id>/<앱 id>`. 이 변수가 있는 세션은 앱 백엔드가
+/// 도는 세션이라 터미널 목록(list)에서 빠지고 앱 목록(list_apps)에만 보인다. 세션 이름은 사용자가 바꿀 수 있으므로 표식은
+/// 이름이 아니라 이 변수다 (sessions-view others 절·plugin-url-app 이 같은 표식으로 거른다)
+pub(crate) const ENV_APP: &str = "SUPERLITE_TMUX_APP";
+/// 앱의 url (와이어 v30) — 매니페스트 apps[].url 이 있는 `url` 앱만. 목록 항목의 url 로 되돌아간다 (plugin-url-app 몫)
+pub(crate) const ENV_APP_URL: &str = "SUPERLITE_APP_URL";
 const BASE_CONF: &str = superlite_common::TMUX_BASE_CONF;
 
 /// 이 데몬의 터미널 방식 — 데몬당 한 번 판정 (tmux -V)
@@ -240,9 +246,28 @@ fn session_name(n: u32) -> String {
 /// cwd 는 첫 pane 의 작업 폴더 — 보통 root 와 같고, 카드 생성(`superlite card new --cwd`, 와이어 v25)만 다른
 /// 폴더(워크트리)를 준다
 pub(crate) fn new_session(bin: &Path, cwd: &Path, env: &[(&str, String)]) -> Result<(String, String), String> {
+    new_session_with(bin, cwd, env, None, &session_name)
+}
+
+/// 앱 세션 이름 (와이어 v30, ticket plugin-apps) — `app <플러그인 id>/<앱 id>`, 충돌이면 뒤에 번호. tmux 는 세션 이름에
+/// '.'·':' 를 허용하지 않아 '-' 로 바꾼다 (id 는 ENV_APP 표식이 원본이라 이름은 표시용)
+pub(crate) fn app_session_name(app: &str, n: u32) -> String {
+    let safe: String = app.chars().map(|c| if matches!(c, '.' | ':') { '-' } else { c }).collect();
+    if n == 1 { format!("app {safe}") } else { format!("app {safe} {n}") }
+}
+
+/// new_session 본체 — name_of(n) 이 n 번째 시도의 이름, program 이 있으면 셸 대신 그 명령을 첫 pane 에서 돈다
+/// (앱 헬퍼 `superlite-daemon --app-host`, 와이어 v30). 명령이 끝나면 pane·세션이 함께 끝난다
+pub(crate) fn new_session_with(
+    bin: &Path,
+    cwd: &Path,
+    env: &[(&str, String)],
+    program: Option<&[OsString]>,
+    name_of: &dyn Fn(u32) -> String,
+) -> Result<(String, String), String> {
     let mut last = String::new();
     for n in 1..=99u32 {
-        let name = session_name(n);
+        let name = name_of(n);
         let mut c = command(bin)?;
         // 서버가 아직 없으면 이 명령이 서버를 띄우고, 서버는 이 프로세스의 cwd 를 물려받아 데몬보다 오래
         // 산다. 워크트리에서 뜬 서버는 그 폴더가 삭제되면 이후 모든 new-session 의 -c 를 무시하고 옛 cwd 에
@@ -257,6 +282,9 @@ pub(crate) fn new_session(bin: &Path, cwd: &Path, env: &[(&str, String)]) -> Res
             if *k == "PATH" {
                 c.env("PATH", v);
             }
+        }
+        if let Some(prog) = program {
+            c.args(prog);
         }
         match out_text(c.output().map_err(err)?) {
             Ok(id) => return Ok((id, name)),
@@ -308,6 +336,8 @@ fn no_server(e: &str) -> bool {
 pub(crate) async fn list(bin: &Path, root: Option<&Path>) -> Result<Vec<Value>, String> {
     static LAST: Mutex<String> = Mutex::new(String::new());
     let (items, diag) = list_diag_on(bin, socket(), root).await?;
+    // 앱 세션(ENV_APP 표식, 와이어 v30)은 터미널이 아니다 — 앱 목록(list_apps)으로만 보인다
+    let items: Vec<Value> = items.into_iter().filter(|c| c["app"].is_null()).collect();
     let block = diag_block(&diag, items.is_empty(), diag_verbose());
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if *last != block {
@@ -315,6 +345,13 @@ pub(crate) async fn list(bin: &Path, root: Option<&Path>) -> Result<Vec<Value>, 
         *last = block;
     }
     Ok(items)
+}
+
+/// 살아 있는 앱 세션 목록 (와이어 v30, ticket plugin-apps) — ENV_APP 표식이 있는 세션만. root 를 주면 그 워크스페이스 것.
+/// 항목은 list 와 같은 모양에 app(`<플러그인 id>/<앱 id>`)·url 이 든다. 진단 로그는 list 몫이라 여기선 남기지 않는다
+pub(crate) async fn list_apps(bin: &Path, root: Option<&Path>) -> Result<Vec<Value>, String> {
+    let (items, _) = list_diag_on(bin, socket(), root).await?;
+    Ok(items.into_iter().filter(|c| !c["app"].is_null()).collect())
 }
 
 /// 상세 진단 우회 `SUPERLITE_DAEMON_DIAG=1` — 켜면 제외 세션 줄을 전부 찍는다. 데몬당 한 번 판정
@@ -383,14 +420,21 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
     let keys: Vec<(&str, &str)> = rows.iter().map(|f| (f[0], f[4])).collect();
     let envs = envs_cached_on(bin, sock, &keys).await?;
     for (f, env) in rows.into_iter().zip(envs) {
-        let (r, deck, group, deck_name) = match env {
-            Ok(s) => (env_value(&s, ENV_ROOT), deck_of(&s, f[0]), env_value(&s, ENV_GROUP), env_value(&s, ENV_DECK)),
+        let (r, deck, group, deck_name, app, url) = match env {
+            Ok(s) => (
+                env_value(&s, ENV_ROOT),
+                deck_of(&s, f[0]),
+                env_value(&s, ENV_GROUP),
+                env_value(&s, ENV_DECK),
+                env_value(&s, ENV_APP),
+                env_value(&s, ENV_APP_URL),
+            ),
             Err(e) => {
                 // "unknown variable" = 우리 것이 아닌 세션(정상 제외). 그 외(ls 뒤 사라짐 등)는 목록 누락의 단서라 기록
                 if !e.contains("unknown variable") {
                     eprintln!("superlite-daemon: tmux show-environment {} 실패: {e}", f[0]);
                 }
-                (None, f[0].to_string(), None, None)
+                (None, f[0].to_string(), None, None, None, None)
             }
         };
         let Some(r) = r else {
@@ -413,6 +457,8 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
             "deck": deck,
             "deckName": deck_name,
             "group": group,
+            "app": app,
+            "url": url,
         }));
     }
     diag.push(format!(

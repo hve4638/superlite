@@ -320,6 +320,7 @@ function closable(row: { item: Tab; self: boolean }): boolean {
       >
         <span v-if="row.item.kind === 'terminal'" class="codicon codicon-terminal card-icon" />
         <span v-else-if="row.item.kind === 'folder'" class="codicon codicon-folder card-icon" />
+        <span v-else-if="row.item.kind === 'plugin'" class="codicon card-icon" :class="`codicon-${row.item.icon ?? 'extensions'}`" />
         <FileIcon v-else :name="iconName(row.item)" />
         <InlineNameInput
           v-if="renaming === row.item.id"
@@ -329,6 +330,7 @@ function closable(row: { item: Tab; self: boolean }): boolean {
           @cancel="renaming = null"
         />
         <span v-else class="card-label">{{ labelOf(row.item) }}</span>
+        <span v-if="row.item.kind === 'plugin' && row.item.badge" class="card-badge">{{ row.item.badge }}</span>
         <TerminalBadge v-if="row.term !== undefined" :inst="terminals.list.find((t) => t.id === row.term)" :dot="instanceDot(row.term)" />
         <span v-if="closable(row)" class="card-close" :title="row.item.kind === 'terminal' ? 'Kill Terminal' : 'Close'" @click.stop="onClose(row.item)">
           <span class="codicon" :class="row.item.dirty ? 'codicon-circle-filled' : 'codicon-close'" />
@@ -417,6 +419,16 @@ function closable(row: { item: Tab; self: boolean }): boolean {
 }
 .card :deep(.file-icon) {
   margin-right: 6px;
+}
+/* 플러그인 카드의 상태 배지 (ctx.setBadge, ticket plugin-views) */
+.card-badge {
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 15px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
 }
 .card-label {
   flex: 1;

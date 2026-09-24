@@ -34,6 +34,7 @@ import {
   type SessionTab,
 } from './sessions';
 import { dispatch, registerVerb, type VerbCtx } from './verbs';
+import { initPluginApps } from './pluginApps';
 import { bootActiveSession, subWindow } from './window';
 
 // WHY: 백엔드 구현체 선택이 일어나는 유일한 지점 (itir boundary assembly) — 세션 관리자에
@@ -465,6 +466,10 @@ registerVerb({
   args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
   run: (a, v) => groupCards(v, null, a.target as string[]),
 });
+
+// 플러그인 앱 (ticket plugin-apps) — 동사 app.start|stop|list·팔레트 항목·앱 이벤트 훅. 모듈 평가 순환(verbs → plugin →
+// pluginApps → verbs) 때문에 pluginApps 는 최상위 부작용이 없다 — 내장 동사가 다 선 뒤 여기서 한 번
+initPluginApps();
 
 /** 카드 대상 — `$id`(맨 숫자도 늘 id — 셸이 `$154` 를 `$1`+`54` 로 펼치므로 따옴표 없이 `154` 로 칠 수 있게), 아니면 등록
  *  이름(resolveAgent — 모호하면 에러), 그것도 없으면 tmux 세션 이름 (서버 전체). 이름이 숫자뿐이면(`7`) id 와 구분되지

@@ -1,5 +1,11 @@
 <script setup lang="ts">
-// 사이드바 터미널 뷰 (ticket term-list-reconnect) — 이 워크스페이스의 살아 있는 덱 목록 (ticket card-hierarchy, 사용자 결정 2026-09-22:
+// 사이드바 Sessions 뷰 (ticket sessions-view — 종전 Terminals; 액티비티바 id 는 terminals 그대로, 사용자 확정 2026-09-24). 두 절:
+// TERMINALS 는 아래의 덱 목록 그대로, OTHERS 는 플러그인 앱 백엔드(pluginApps.appsState — tmux 뒤에서 도는 프로세스, 살아 있는
+// 것만; 정의만 된 앱은 팔레트·`superlite app list`). 절 헤더는 접을 수 있고 others 는 앱이 없으면 접어 두다 앱이 생기면 펼친다.
+// others 항목: 클릭 = 열기(매니페스트 apps[].view 가 있으면 그 플러그인 뷰, 없으면 앱 pane 을 터미널 탭으로 — 로그), 우클릭 =
+// 열기·이름 바꾸기·중지(appStop). 기동은 여기서 하지 않는다 — 팔레트·심·API 가 부르는 같은 함수(pluginApps.startApp).
+//
+// 터미널 절 (ticket term-list-reconnect) — 이 워크스페이스의 살아 있는 덱 목록 (ticket card-hierarchy, 사용자 결정 2026-09-22:
 // 덱은 일급 객체, 모든 tmux 세션은 어느 덱의 카드). 덱이 한 행이고 카드는 따로 서지 않는다. 카드 하나짜리 덱은 그 세션 이름으로
 // 보여 보통 터미널과 구분되지 않는다. 행 클릭 = 탭으로 열기(이미 열려 있으면 그 탭 앞으로, 카드까지 함께), 우클릭 = 새 탭으로·
 // 이름 바꾸기·종료(덱 통째).
@@ -7,8 +13,9 @@
 // 폼(ticket config-editors) — select 로 적용 프로필을 고르면 접속 중인 모든 데몬에 즉시 적용되고,
 // 편집은 편집기 탭(openTmuxConf)에서. default 는 내장 기본값(읽기 전용)이고 + 는 그것을 복사해 시작, 복제는 선택된
 // 프로필 복사 — 둘 다 인라인 이름 입력. 삭제는 확인 대화상자 (default 불가)
-import { computed, onMounted, ref } from 'vue';
-import type { TerminalInfo } from '../../backend/types';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import type { AppInfo, TerminalInfo } from '../../backend/types';
+import { appsState, openApp, refreshApps, renameApp, stopApp } from '../../model/pluginApps';
 import {
   terminalState, terminals, refreshTerminals, attachTerminal, killDeckListed, renameDeckTerminal, renameListedTerminal,
 } from '../../model/terminal';
@@ -22,11 +29,59 @@ import { errText, notify } from '../../model/notifications';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import { confirm } from '../../model/dialog';
 
-// 목록은 tmux 서버가 원장 — 3초 폴링은 model 이 한다 (활동바 배지도 같은 목록을 쓴다). 여기서는 열릴 때 한 번
+// 목록은 tmux 서버가 원장 — 3초 폴링은 model 이 한다 (활동바 배지도 같은 목록을 쓴다). 여기서는 열릴 때 한 번.
+// 앱 목록(others)은 뷰가 열려 있는 동안만 같은 주기로 폴링한다 — appState 이벤트가 오지 않는 변화(다른 창의 stop, 앱 자연 종료 뒤
+// 데몬 재시작)도 따라잡기 위해
+let appPoll: ReturnType<typeof setInterval> | null = null;
 onMounted(() => {
   void refreshTerminals();
+  void refreshApps();
+  appPoll = setInterval(() => void refreshApps(), 3000);
   if (configEnabled()) refreshTmuxProfiles().catch((e) => notify('error', `tmux profiles: ${errText(e)}`));
 });
+onUnmounted(() => {
+  if (appPoll !== null) clearInterval(appPoll);
+});
+
+// ---- 절 접기 (ticket sessions-view). others 는 앱이 없으면 접어 두고 앱이 생기면 펼친다 (사용자 확정 2026-09-24) — 그 뒤는 사용자 토글대로
+const termsOpen = ref(true);
+const othersOpen = ref(appsState.list.length > 0);
+watch(() => appsState.list.length, (n, prev) => {
+  if (n > 0 && prev === 0) othersOpen.value = true;
+});
+
+// ---- others 절 항목
+function appTitle(a: AppInfo): string {
+  return `${a.plugin}/${a.app} — ${a.name}${a.connected ? '' : ' · not connected'}${a.url ? ` · ${a.url}` : ''}`;
+}
+function onAppClick(a: AppInfo): void {
+  try {
+    openApp(a);
+  } catch (e) {
+    notify('error', `app ${a.plugin}/${a.app}: ${errText(e)}`);
+  }
+}
+function onAppContextMenu(e: MouseEvent, a: AppInfo): void {
+  e.preventDefault();
+  openContextMenu(e.clientX, e.clientY, [
+    { label: 'Open', run: () => onAppClick(a) },
+    { separator: true },
+    { label: 'Rename', run: () => { appRenaming.value = a.id; appRenameText.value = a.name; } },
+    { separator: true },
+    { label: 'Stop App', run: () => void stopAppListed(a) },
+  ]);
+}
+function stopAppListed(a: AppInfo): Promise<void> {
+  return stopApp(a.plugin, a.app).then(refreshApps, (e: unknown) => notify('error', `Stop app: ${errText(e)}`));
+}
+const appRenaming = ref<string | null>(null);
+const appRenameText = ref('');
+function commitAppRename(a: AppInfo): void {
+  const name = appRenameText.value.trim();
+  appRenaming.value = null;
+  if (!name || name === a.name) return;
+  void renameApp(a, name).then(refreshApps, (e: unknown) => notify('error', `Rename app: ${errText(e)}`));
+}
 
 /** 표시 행 = 덱 (사용자 결정 2026-09-22) — 덱 id 가 같은 세션이 한 행. 구성원은 만든 순서(created)로 — 카드 목록이 카드를 뒤에
  *  붙이는 순서와 같아 호버 목록이 카드 목록과 나란하다 (tmux ls 는 이름순이라 그대로 쓰면 어긋난다). rep 은 가장 먼저 만든 카드로
@@ -194,7 +249,12 @@ async function askDelete(name: string): Promise<void> {
       <span class="codicon codicon-error" />
       <span>tmux unavailable — terminals will not survive closing the app. {{ terminalState.error }}</span>
     </div>
-    <div class="list">
+    <div class="pane-header" @click="termsOpen = !termsOpen">
+      <span class="twisty codicon" :class="termsOpen ? 'codicon-chevron-down' : 'codicon-chevron-right'" />
+      <span class="pane-title">terminals</span>
+      <span v-if="rows.length" class="pane-count">{{ rows.length }}</span>
+    </div>
+    <div v-show="termsOpen" class="list">
       <div v-if="terminalState.list.length === 0" class="empty-note">
         No live terminals in this workspace. Ctrl+` opens a new one.
       </div>
@@ -232,6 +292,46 @@ async function askDelete(name: string): Promise<void> {
         </template>
       </div>
     </div>
+    <!-- others: 플러그인 앱 백엔드 (ticket sessions-view) — 살아 있는 것만 -->
+    <div class="pane-header" @click="othersOpen = !othersOpen">
+      <span class="twisty codicon" :class="othersOpen ? 'codicon-chevron-down' : 'codicon-chevron-right'" />
+      <span class="pane-title">others</span>
+      <span v-if="appsState.list.length" class="pane-count">{{ appsState.list.length }}</span>
+    </div>
+    <div v-show="othersOpen" class="list others">
+      <div v-if="appsState.list.length === 0" class="empty-note">
+        No running plugin apps. Start one from the palette (App: Start …) or `superlite app start`.
+      </div>
+      <div
+        v-for="a in appsState.list"
+        :key="a.id"
+        class="row"
+        :title="appTitle(a)"
+        @click="onAppClick(a)"
+        @contextmenu="onAppContextMenu($event, a)"
+      >
+        <span class="codicon codicon-server-process type-icon" />
+        <input
+          v-if="appRenaming === a.id"
+          v-model="appRenameText"
+          class="rename"
+          @click.stop
+          @keydown.enter.prevent="commitAppRename(a)"
+          @keydown.escape.prevent="appRenaming = null"
+          @blur="commitAppRename(a)"
+          @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
+        />
+        <template v-else>
+          <span class="row-name">{{ a.name }}</span>
+          <span class="row-desc">{{ a.plugin }}/{{ a.app }}</span>
+          <span class="row-meta">
+            <span class="conn-dot" :class="{ on: a.connected }" :title="a.connected ? 'connected' : 'not connected'" />
+            <span class="ago">{{ ago(a.created) }}</span>
+            <span class="codicon codicon-trash kill" title="Stop App" @click.stop="void stopAppListed(a)" />
+          </span>
+        </template>
+      </div>
+    </div>
     <Teleport to="body">
       <div v-if="hover" class="deck-pop" :style="{ left: `${hover.x}px`, top: `${hover.y}px` }">
         <div class="pop-title">{{ labelOf(hover.row) }}</div>
@@ -265,6 +365,52 @@ async function askDelete(name: string): Promise<void> {
 .empty-note {
   padding: 8px 12px;
   color: var(--vscode-descriptionForeground);
+}
+.pane-header {
+  flex: none;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  padding-left: 2px;
+  font-size: 11px;
+  font-weight: 700;
+  cursor: pointer;
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border);
+  background: var(--vscode-sideBarSectionHeader-background);
+  color: var(--vscode-sideBarSectionHeader-foreground);
+}
+.pane-header .twisty {
+  font-size: 16px;
+  margin: 0 2px;
+}
+.pane-title {
+  margin-left: 2px;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.pane-count {
+  margin-left: 8px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 400;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+}
+.list.others {
+  flex: 0 1 auto;
+}
+/* 앱 헬퍼 연결 점 — 켜지면 초록 (connected), 아니면 흐린 테두리만 (기동 직후·데몬 재시작 직후·다른 빌드 헬퍼) */
+.conn-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid var(--vscode-descriptionForeground);
+  box-sizing: border-box;
+}
+.conn-dot.on {
+  border-color: transparent;
+  background: var(--vscode-testing-iconPassed, #73c991);
 }
 .list {
   flex: 1;

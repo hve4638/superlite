@@ -70,7 +70,7 @@ export function createSessionCtx(backend: ThinBackend, mode: SessionInitMode = '
   // lazy 는 트리·SCM 을 읽기 전엔 fs 이벤트로 트리·git 을 갱신하지 않는다 — 안 그러면 첫 변경 이벤트가
   // 미룬 로드를 그대로 되살린다 (루트 refreshDir·refreshScm). 편집기 재로드·검색 재실행은 그대로
   let workspaceLoaded = false;
-  const watch = createWatch(backend, editors, files, scm, search, () => mode !== 'lazy' || workspaceLoaded);
+  const watch = createWatch(backend, editors, files, scm, search, () => mode !== 'lazy' || workspaceLoaded, isActive);
   let workP: Promise<void> | null = null;
   const loadWorkspace = (): Promise<void> => {
     if (workP === null) {

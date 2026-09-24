@@ -46,6 +46,7 @@ use tokio::net::UnixListener;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 mod agent;
+mod app;
 mod clean;
 mod front;
 mod req;
@@ -234,6 +235,11 @@ async fn main() {
     if std::env::args().any(|a| a == "--pipe") {
         pipe_main().await;
         return;
+    }
+    // --app-host: 플러그인 앱 헬퍼 모드 (와이어 v30, ticket plugin-apps) — tmux pane(폴백은 데몬 자식) 안에서 앱 프로세스를
+    // 띄우고 stdio JSON 을 이 데몬 소켓으로 중계한다. 데몬 본체가 아니다
+    if std::env::args().any(|a| a == "--app-host") {
+        std::process::exit(app::host_main().await);
     }
     // --clean: 문제 데몬 정리 모드 — 사용자가 앱에서 명시적으로 승인했을 때만 relay 가 부른다
     if std::env::args().any(|a| a == "--clean") {
@@ -594,6 +600,17 @@ fn broadcast(sessions: &Sessions, msg: String) {
     }
 }
 
+/// 같은 root 에 attach 된 세션 전부에 이벤트 한 줄 (와이어 v30 appState·appMessage) — 앱의 소속이 워크스페이스 root 라
+/// 다른 워크스페이스의 창에는 가지 않는다. 그 밖은 broadcast 와 같다
+pub(crate) fn broadcast_root(sessions: &Sessions, root: &Path, msg: String) {
+    let all: Vec<Arc<Session>> = sessions.lock().unwrap().values().filter(|s| s.root == root).cloned().collect();
+    for s in all {
+        if matches!(&*s.sink.lock().unwrap(), SinkState::Attached(_)) {
+            term::sink_send(&s.sink, msg.clone(), true);
+        }
+    }
+}
+
 /// 데몬 본체 spawn (헬퍼 → 자기 자신을 인자 없이) — relay 의 spawn_daemon 과 같은 정책
 fn spawn_self_daemon() {
     let Ok(bin) = std::env::current_exe() else { return };
@@ -699,10 +716,16 @@ struct ConnCleanup {
     /// 세션 맵에 등록됐는가 — 익명이면 연결 종료가 곧 세션 종료
     named: bool,
     tx: UnboundedSender<String>,
+    /// 이 연결이 앱 헬퍼(appHost, 와이어 v30)면 그 원장 키 — 소실 시 disconnected 방송
+    app: Option<String>,
+    sessions: Sessions,
 }
 
 impl Drop for ConnCleanup {
     fn drop(&mut self) {
+        if let Some(k) = self.app.take() {
+            app::host_gone(&k, &self.tx, &self.sessions);
+        }
         // 익명 세션은 터미널을 즉시 정리, 등록 세션은 detach 로 전환해
         // 재접속을 기다린다 (회수는 reaper 몫)
         let Some(s) = self.session.take() else { return };
@@ -792,7 +815,7 @@ async fn handle_conn(
         }
     });
 
-    let mut cleanup = ConnCleanup { session: None, named: false, tx: tx.clone() };
+    let mut cleanup = ConnCleanup { session: None, named: false, tx: tx.clone(), app: None, sessions: sessions.clone() };
     let watcher_slot = watch::WatcherSlot::default();
     let mut lines = BufReader::new(read_half).lines();
     loop {
@@ -873,6 +896,45 @@ async fn handle_conn(
                     .await
                     .unwrap_or_else(|e| Err(e.to_string()));
                     let msg = match out {
+                        Ok(v) => json!({"id": id, "result": v}),
+                        Err(e) => json!({"id": id, "error": e}),
+                    };
+                    let _ = tx.send(msg.to_string());
+                });
+            }
+            // 플러그인 앱 헬퍼 연결 (와이어 v30, ticket plugin-apps) — attach 없이. appHost 로 자기를 알린 연결이 그 앱의
+            // 통로다: appOut(앱 stdout JSON 한 줄)은 같은 root 세션들에 appMessage 로, appExit 는 stopped 방송. 응답은 appHost 만
+            "appHost" => {
+                let id = req["id"].clone();
+                let msg = match app::host_attach(&req["params"], &tx, &sessions) {
+                    Ok(k) => {
+                        cleanup.app = Some(k);
+                        json!({"id": id, "result": {"ok": true}})
+                    }
+                    Err(e) => json!({"id": id, "error": e}),
+                };
+                if !id.is_null() {
+                    let _ = tx.send(msg.to_string());
+                }
+            }
+            "appOut" => {
+                if let Some(k) = &cleanup.app {
+                    app::host_out(k, &req["params"], &sessions);
+                }
+            }
+            "appExit" => {
+                if let Some(k) = cleanup.app.take() {
+                    app::host_exit(&k, &req["params"], &sessions);
+                }
+            }
+            // 플러그인 앱 관리 (와이어 v30) — appStart{plugin,app,command,cwd,url?}·appStop{plugin,app}·appList{all?}·
+            // appSend{plugin,app,message}. attach 된 연결의 root 가 앱의 소속. tmux 서브프로세스라 태스크
+            "appStart" | "appStop" | "appList" | "appSend" => {
+                let Some(root) = session_root(&cleanup, &tx, &req["id"]) else { continue };
+                let (id, params) = (req["id"].clone(), req["params"].clone());
+                let (tx, sessions) = (tx.clone(), sessions.clone());
+                tokio::spawn(async move {
+                    let msg = match app::request(&method, &params, &root, &sessions).await {
                         Ok(v) => json!({"id": id, "result": v}),
                         Err(e) => json!({"id": id, "error": e}),
                     };

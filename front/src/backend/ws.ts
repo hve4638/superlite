@@ -12,7 +12,7 @@
  * 끊기는 순간 진행 중이던 요청만 실패한다 (실행 여부 불명 — 네트워크 실패의 본질).
  */
 import type {
-  AgentInfo, AgentStatus,
+  AgentInfo, AgentStatus, AppEvent, AppInfo,
   ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitCommitFile, GitLogItem, GitStatus, QuickOpenResult, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
 } from './types';
 
@@ -62,6 +62,7 @@ export class WsBackend implements ThinBackend {
   private termTmuxHandlers = new Map<number, (info: { id: string; name: string } | null, error?: string) => void>();
   private terminalModeHandler: ((mode: TerminalMode, error: string | null) => void) | null = null;
   private termAgentHandler: ((tmuxId: string, status: AgentStatus) => void) | null = null;
+  private appEventHandler: ((ev: AppEvent) => void) | null = null;
   /** 터미널별 미ack 수신량 — CHAR_COUNT_ACK_SIZE 를 넘으면 termAck 로 비운다 */
   private termRecv = new Map<number, number>();
   /** 연결 세대 — 성공한 연결(onopen)마다 1 증가. 터미널의 생사 판별 기준 */
@@ -210,6 +211,17 @@ export class WsBackend implements ThinBackend {
         // 와이어 v24: 에이전트 상태 방송 — tmux 세션 id 단위, 이 세션이 열지 않은 것도 온다
         if (typeof msg.tmuxId === 'string' && typeof msg.state === 'string') {
           this.termAgentHandler?.(msg.tmuxId, { agent: String(msg.agent ?? 'unknown'), state: msg.state, detail: msg.detail ?? {}, at: Number(msg.at) || Date.now() });
+        }
+        return;
+      }
+      if (msg.event === 'appState' || msg.event === 'appMessage') {
+        // 와이어 v30: 플러그인 앱 상태·메시지 — 이 세션 root 의 앱만 온다 (데몬 broadcast_root)
+        if (typeof msg.plugin === 'string' && typeof msg.app === 'string') {
+          this.appEventHandler?.(
+            msg.event === 'appState'
+              ? { kind: 'state', plugin: msg.plugin, app: msg.app, state: msg.state, code: typeof msg.code === 'number' ? msg.code : null }
+              : { kind: 'message', plugin: msg.plugin, app: msg.app, message: msg.message },
+          );
         }
         return;
       }
@@ -563,6 +575,21 @@ export class WsBackend implements ThinBackend {
   }
   agentHooks(agent: 'claude', action: 'install' | 'uninstall'): Promise<{ path: string; installed: boolean }> {
     return this.call('agentHooks', { agent, action });
+  }
+  appStart(plugin: string, app: string, command: string, cwd: string, url?: string): Promise<{ id: string; name: string }> {
+    return this.call('appStart', { plugin, app, command, cwd, url });
+  }
+  async appStop(plugin: string, app: string): Promise<void> {
+    await this.call('appStop', { plugin, app });
+  }
+  appList(all?: boolean): Promise<AppInfo[]> {
+    return this.call('appList', { all });
+  }
+  async appSend(plugin: string, app: string, message: unknown): Promise<void> {
+    await this.call('appSend', { plugin, app, message });
+  }
+  onAppEvent(cb: (ev: AppEvent) => void): void {
+    this.appEventHandler = cb;
   }
 
   /** 터미널 하나의 로컬 상태 전부 정리 — termExit 수신·dispose·release 가 같은 집합을 지운다 */

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { Doc, TabHolder } from '../../model/editors';
+import type { Doc, PluginTab, TabHolder } from '../../model/editors';
 import { editors, openHex } from '../../model/editors';
 import { sessionsKind } from '../../model/sessions';
 import { canOpenExternally, downloadEntry, openExternally } from '../../model/transfer';
@@ -13,6 +13,7 @@ import TerminalView from './TerminalView.vue';
 import FolderView from './FolderView.vue';
 import SettingsView from './SettingsView.vue';
 import DownloadsView from './DownloadsView.vue';
+import PluginView from './PluginView.vue';
 import { fmtMB } from './folderFmt';
 
 // 탭 목록(그룹 또는 덱)의 활성 탭 본문 — EditorGroupView 에서 뽑아낸 것 (ticket terminal-tab-panes). 그룹은 자기
@@ -22,6 +23,8 @@ const props = defineProps<{ holder: TabHolder; groupId: number; active: boolean 
 const emit = defineEmits<{ focus: [] }>();
 
 const activeTab = computed(() => props.holder.tabs.find((t) => t.id === props.holder.activeTabId) ?? null);
+/** holder 가 그룹인가(아니면 덱·탭의 카드 목록) — 플러그인 뷰의 자리 종류 */
+const isGroup = computed(() => editors.groups.some((g) => g === props.holder));
 
 /** 활성 탭이 monaco 대신 편집기 자리에 띄우는 것 — 우선순위는 탭 종류(hex·preview — 문서 상태와 무관한 전용 뷰)
  *  > 이미지 데이터 > 열 수 없음 사유이고, null 이면 monaco. diff 탭도 같은 문서라 이미지·안내가 동일하다 (이미지 diff
@@ -34,6 +37,7 @@ type Overlay =
   | { kind: 'url' }
   | { kind: 'settings' }
   | { kind: 'downloads' }
+  | { kind: 'plugin'; tab: PluginTab }
   | { kind: 'folder'; tabId: string; path: string }
   | { kind: 'image'; path: string; data: string }
   | { kind: 'unopenable'; reason: NonNullable<Doc['unopenable']> }
@@ -47,6 +51,7 @@ const overlay = computed<Overlay | null>(() => {
   if (t.kind === 'url') return { kind: 'url' }; // 뷰는 아래 v-show 목록이 그린다 — 여기서는 monaco 가림만
   if (t.kind === 'settings') return { kind: 'settings' };
   if (t.kind === 'downloads') return { kind: 'downloads' };
+  if (t.kind === 'plugin') return { kind: 'plugin', tab: t };
   if (t.kind === 'folder') return { kind: 'folder', tabId: t.id, path: t.path };
   const doc = editors.docs.get(t.path);
   // 문서가 아직 안 읽힌 파일 탭(openFile 이 탭을 먼저 띄운다) — 빈 본문으로 이전 탭의 모델을 가린다
@@ -73,6 +78,8 @@ const overlay = computed<Overlay | null>(() => {
   <FolderView v-else-if="overlay?.kind === 'folder'" :group-id="groupId" :tab-id="overlay.tabId" :path="overlay.path" />
   <SettingsView v-else-if="overlay?.kind === 'settings'" />
   <DownloadsView v-else-if="overlay?.kind === 'downloads'" />
+  <!-- 플러그인 뷰 탭·카드 (ticket plugin-views) — 탭마다 인스턴스(key), 카드면 where card (알림 센터 대상) -->
+  <PluginView v-else-if="overlay?.kind === 'plugin'" :key="overlay.tab.id" :tab="overlay.tab" :where="isGroup ? 'tab' : 'card'" />
   <ImageView v-else-if="overlay?.kind === 'image'" :path="overlay.path" :data="overlay.data" />
   <div v-else-if="overlay?.kind === 'loading'" class="loading" />
   <!-- 열 수 없는 파일(크기 초과·이진) 안내 -->

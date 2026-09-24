@@ -1,0 +1,29 @@
+import { PluginEvent, PluginEventKind, PluginEvents } from '../../../plugin-api'
+import { activeCtx } from './ctx'
+import { createBus } from './eventBus'
+import { globToRegExp } from './glob'
+import { PluginRecord } from './plugin'
+
+role: 플러그인 이벤트 버스 (ticket plugin-event-bus, decision/plugin-architecture A) — 페이지 전역 eventBus 인스턴스 하나에 코어 model 이 emitEvent 로 사건을 넣고 api.events.on(filter, handler) 이 구독한다. 활성 세션의 사건만 (사용자 확정 2026-09-24 — api.fs·api.editor 가 활성 세션에 묶여 있어 배경 세션의 파일 변경을 받아 fs.read 를 부르면 다른 워크스페이스를 읽는다): 세션 모듈(watch·agent·terminal)은 자기가 활성일 때만 emitEvent 를 부르고, editor.opened/closed/active 는 여기서 activeCtx 의 편집기 상태(그룹·카드의 파일 탭 집합, 활성 leaf 경로)를 reactive watch 로 지켜봐 차이로 낸다 (세션 전환도 열림·닫힘으로 보인다). 이벤트 이름·payload 는 plugin-api PluginEvent (file.changed·editor.opened·editor.closed·editor.active·terminal.agent·terminal.bell·terminal.exit·plugin.activated·app.started·app.stopped). 디바운스는 구독 옵션 debounce(ms) — 생략하면 file.changed 만 100ms 배치, 나머지 즉시. 지연 활성화: 매니페스트 activate 필터가 처음 맞을 때 status waiting 인 플러그인을 plugin.activateOne 으로 깨운다 — file:<glob> 은 맞는 파일 탭이 열릴 때(editor.opened, 그리고 pluginViews.openViewFor 가 뷰를 찾기 전), event:<kind> 는 그 종류의 첫 사건 때(그 사건 자체는 못 받는다 — 구독이 activate 뒤에 생긴다), verb:·app: 은 verbs·apps 모듈이 wakePlugins 로. 같은 플러그인의 동시 깨우기는 진행 중 프로미스를 공유해 activate 한 번. 구독은 플러그인 id 별 원장에 두고 로더의 onPluginDeactivate 훅에서 전부 해제. 이 모듈은 plugin.ts 를 (타입 외) import 하지 않는다 — 세션 모듈이 이 모듈을 plugin.ts 보다 먼저 끌어와 순환이 생기면 verbs.ts 모듈 평가가 초기화 전 plugin.ts 를 만진다 (2026-09-24 실측 TDZ); plugin.ts 가 모듈 끝에서 bindLoader 로 목록·activateOne·onPluginDeactivate 를 넘긴다
+
+export fn bindLoader(l) {
+  role: plugin.ts 가 모듈 끝에서 부른다 — 로더 seam 부착 + deactivate 훅으로 그 플러그인의 구독 전부 해제
+}
+export fn emitEvent(ev) {
+  role: 코어가 사건을 넣는 자리 (활성 세션의 사건만 — 호출측 보장). event:<kind> 필터의 대기 플러그인을 먼저 깨우고(비동기, 기다리지 않음), editor.opened 면 file:<경로> 도 깨운 뒤 버스에 emit
+}
+export fn wakePlugins(filter) {
+  role: 매니페스트 activate 문자열과 같은 꼴의 필터로 waiting 플러그인을 깨운다 — `file:<경로>` 는 각 플러그인의 `file:<glob>` 에 glob 대응, 나머지(verb:·app:·event:)는 문자열 일치. 맞는 것 전부 activateOne 뒤 resolve (verbs.dispatch·pluginViews.openViewFor 가 깨운 뒤 다시 찾는다)
+}
+export fn createEvents(id) -> PluginEvents {
+  role: api.events 조립 — on 은 버스 구독을 그 플러그인 원장에 기록하고 해제 함수를 돌려준다 (debounce 생략 시 file.changed 만 100ms)
+}
+fn activateMatches(rec, filter) -> bool {
+  role: 플러그인의 activate 목록에 필터가 맞는가 — file: 은 glob, 나머지 일치
+}
+fn openFilePaths() -> Set {
+  role: 활성 세션의 그룹·카드에 열린 파일 탭 경로 집합
+}
+fn activeFilePath() -> String? {
+  role: 활성 leaf 가 파일 탭이면 그 경로
+}

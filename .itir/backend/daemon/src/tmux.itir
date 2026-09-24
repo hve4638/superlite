@@ -21,6 +21,14 @@ export fn base_args() -> args {
 export fn resource_base(bin) {
   role: 데몬 시작 시 살아 있는 서버에 base.conf 를 다시 source (main) — 서버는 데몬보다 오래 살아 옛 빌드의 값을 들고 있다. 새 pane 부터 적용. base.conf 는 재적용해도 불어나지 않게(append 없음) 써 두었고 끝의 user.conf source 로 사용자 덮어쓰기 순서가 유지된다. 서버 없음은 무동작
 }
+export val ENV_APP
+export val ENV_APP_URL
+export fn app_session_name(app, n) -> name {
+  role: 앱 세션 이름 (와이어 v30, ticket plugin-apps) — `app <플러그인 id>/<앱 id>`, 충돌이면 뒤에 번호. tmux 가 세션 이름에 허용하지 않는 '.'·':' 는 '-' 로 (id 원본은 ENV_APP 표식이라 이름은 표시용)
+}
+export fn new_session_with(bin, cwd, env, program?, name_of) -> id_and_name {
+  role: new_session 본체 — name_of(n) 이 n 번째 시도의 이름, program 이 있으면 셸 대신 그 명령을 첫 pane 에서 돈다 (앱 헬퍼 `superlite-daemon --app-host`, 와이어 v30 — 명령이 끝나면 pane·세션이 함께 끝난다). 나머지(cwd / 고정·-e 환경·PATH 클라이언트 env·-P -F session_id·duplicate 재시도)는 new_session 설명 그대로
+}
 export fn new_session(bin, cwd, env) -> id_and_name {
   role: 새 tmux 세션 detached 로 — 이름은 `terminal <n>` (충돌 시 n 증가; 서버가 워크스페이스 공용이라 번호는 서버 전체 고유, 소속은 ENV_ROOT 가 안다 — 사용자 결정 2026-09-14, 종전 <폴더명>-<n> 은 탭·목록에 너무 길었다), 첫 pane 의 cwd 는 cwd (보통 root — 카드 생성 `superlite card new --cwd` 만 워크트리를 준다, 와이어 v25), -e 로 세션 환경변수(셸 심 좌표·ENV_ROOT·카드면 ENV_HOST). PATH 만은 new-session 클라이언트(이 프로세스) env 에도 싣는다 — tmux 는 새 pane 의 PATH 를 세션 환경이 아니라 부른 클라이언트 환경에서 가져온다 (3.7b 실측, -e PATH 무시). -P -F 로 session_id 를 받아 돌려준다. 명령의 cwd 는 / 로 고정 — 서버가 여기서 처음 뜨면 이 cwd 를 물려받아 데몬보다 오래 살고, 워크트리에서 뜬 서버는 폴더 삭제 뒤 -c 를 무시한다 (tmux 3.7b, ticket tmux-server-cwd-utf8)
 }
@@ -34,7 +42,10 @@ export fn name_of(bin, id) -> name {
   role: attach 시 프론트 탭 제목용 세션 이름 (display-message) — 실패면 id
 }
 export fn list(bin, root?) -> items[] {
-  role: 살아 있는 세션 [{id, name, root, attached, activity(ms), created(ms), command, cwd(활성 pane 의 현재 폴더 — 와이어 v25, 사라진 워크트리에 앉은 카드 대조용, 삭제된 폴더는 ' (deleted)' 접미), deck(덱 id — ENV_DECK_ID, 없으면 옛 카드의 ENV_HOST(호환), 그것도 없으면 자기 id. 늘 있다, 와이어 v29), deckName(ENV_DECK — 덱 이름, 구성원 전부에 같은 값, 없으면 null, 와이어 v29), group(ENV_GROUP — 카드 그룹 이름, 없으면 null, 와이어 v28)}] — ls -F 뒤 세션의 show-environment(전체 — ENV_ROOT·ENV_DECK_ID·ENV_HOST·ENV_GROUP·ENV_DECK 을 한 번에)를 envs_cached(캐시에 없는 id 만 envs_of 로 묶어 읽는다)로 얻고 ENV_ROOT 를 붙여 root 로 거른다 (없는 세션은 우리 것이 아님). 서버 없음은 빈 목록. ls 실패·show-environment 실패(unknown variable 제외)는 stderr(daemon.log)에 남긴다 (ticket term-layout-restore-flaky). 걸러진 세션은 사유별로(필드 6개 미만 — 원문 80자, ENV_ROOT 없음, root 불일치 — want·got 쌍) 진단 줄을 만들고 끝에 요약 한 줄(받은 줄 수 → 반환 개수, 사유별 개수, want) — 미복원 원인(로케일·타이밍·root 불일치)을 다음 발생 한 번으로 가리기 위함 (ticket term-list-diag-logging). daemon.log 에 실제로 찍는 것은 요약 한 줄뿐이다 — 세션별 줄은 반환이 0개일 때만 8줄까지(나머지는 줄 수만), SUPERLITE_DAEMON_DIAG=1 이면 전부. 세션 121개·데몬 7개 머신에서 목록이 바뀔 때마다 120줄을 다시 쌓아 daemon.log 가 3.4 GB 가 된 뒤의 규칙이다 (ticket daemon-log-growth 2026-09-15). 3초 폴링이라 찍을 블록이 직전과 같으면 찍지 않는다
+  role: 살아 있는 세션 [{id, name, root, attached, activity(ms), created(ms), command, cwd(활성 pane 의 현재 폴더 — 와이어 v25, 사라진 워크트리에 앉은 카드 대조용, 삭제된 폴더는 ' (deleted)' 접미), app·url(와이어 v30 — ENV_APP·ENV_APP_URL, 앱 세션 표식; list 는 app 이 있는 세션을 결과에서 빼고 list_apps 가 그것만 돌려준다), deck(덱 id — ENV_DECK_ID, 없으면 옛 카드의 ENV_HOST(호환), 그것도 없으면 자기 id. 늘 있다, 와이어 v29), deckName(ENV_DECK — 덱 이름, 구성원 전부에 같은 값, 없으면 null, 와이어 v29), group(ENV_GROUP — 카드 그룹 이름, 없으면 null, 와이어 v28)}] — ls -F 뒤 세션의 show-environment(전체 — ENV_ROOT·ENV_DECK_ID·ENV_HOST·ENV_GROUP·ENV_DECK 을 한 번에)를 envs_cached(캐시에 없는 id 만 envs_of 로 묶어 읽는다)로 얻고 ENV_ROOT 를 붙여 root 로 거른다 (없는 세션은 우리 것이 아님). 서버 없음은 빈 목록. ls 실패·show-environment 실패(unknown variable 제외)는 stderr(daemon.log)에 남긴다 (ticket term-layout-restore-flaky). 걸러진 세션은 사유별로(필드 6개 미만 — 원문 80자, ENV_ROOT 없음, root 불일치 — want·got 쌍) 진단 줄을 만들고 끝에 요약 한 줄(받은 줄 수 → 반환 개수, 사유별 개수, want) — 미복원 원인(로케일·타이밍·root 불일치)을 다음 발생 한 번으로 가리기 위함 (ticket term-list-diag-logging). daemon.log 에 실제로 찍는 것은 요약 한 줄뿐이다 — 세션별 줄은 반환이 0개일 때만 8줄까지(나머지는 줄 수만), SUPERLITE_DAEMON_DIAG=1 이면 전부. 세션 121개·데몬 7개 머신에서 목록이 바뀔 때마다 120줄을 다시 쌓아 daemon.log 가 3.4 GB 가 된 뒤의 규칙이다 (ticket daemon-log-growth 2026-09-15). 3초 폴링이라 찍을 블록이 직전과 같으면 찍지 않는다
+}
+export fn list_apps(bin, root?) -> items[] {
+  role: 살아 있는 앱 세션 목록 (와이어 v30, ticket plugin-apps) — list_diag_on 결과 중 ENV_APP 표식이 있는 것만 (항목은 list 와 같은 모양 + app(`<플러그인 id>/<앱 id>`)·url(ENV_APP_URL)). root 를 주면 그 워크스페이스 것. 진단 로그는 list 몫이라 여기선 남기지 않는다. list(listTerminals)는 반대로 표식 있는 세션을 뺀다 — 앱 세션은 터미널이 아니다
 }
 export fn detach_args(tty) -> args {
   role: 특정 클라이언트(그 pty tty)를 clean detach 하는 인자 — 탭 닫기 정리(term::kill_term)용

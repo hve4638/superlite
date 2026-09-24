@@ -28,6 +28,8 @@ export type TabHolder
 export type UrlTab
 export type SettingsTab
 export type DownloadsTab
+// 플러그인 뷰 탭 (ticket plugin-views) — kind 'plugin' 하나로 {pluginId, viewId, state?, icon?, badge?}; 문서 없음(path ''), 복원 이력 없음, 창 이동은 탭만(문서 없음), 워크스페이스 저장에 state 그대로. Card 에도 든다
+export type PluginTab
 export type Tab
 export type EditorGroup
 export type OpenPriority
@@ -146,6 +148,18 @@ export fn moveCards(groupId, hostTabId, cardIds, target?) {
 }
 export fn closeCard(groupId, hostTabId, cardId, force?) {
   role: 카드 닫기 (목록 ×·셸 종료·삭제) — closeTab 과 같은 확인 규칙(closeIn 공유). 덱 탭은 마지막 카드가 닫히면 탭이 사라지고(closeTab force) 남으면 제목만 다시(refreshDeckTitle), 보통 탭은 마지막 카드가 닫히면 cards 가 사라진다
+}
+export fn insertTab(tab) {
+  role: 문서 없는 탭(플러그인 뷰)을 열기 자리(openTarget·openIndex)에 끼우고 활성화 — 같은 id 가 그 그룹에 있으면 활성화만 (ticket plugin-views)
+}
+export fn openCardInDeck(card, deck?) {
+  role: 덱에 카드 붙이기 (ticket plugin-views — views.open as:'card') — deck 은 덱 탭 id('deck:N') 또는 덱 이름(deckName). 같은 id 의 카드가 어느 덱에든 있으면 활성화만, 덱을 못 찾거나 없으면 그 카드로 새 덱 탭(openInNewDeck — openTerminalTab 과 공유)
+}
+export fn setViewOpener(fn) {
+  role: 플러그인 뷰로 열기 훅 (ticket plugin-views, 모듈 전역 — 플러그인은 세션 무관) — openFile 이 편집기 탭을 만들기 전에 path 를 묻고 true 면 그쪽이 열었다 (source 열기는 묻지 않는다). model/pluginViews 가 등록
+}
+export fn deckHasTerminal(deck) -> Bool {
+  role: 덱에 터미널 카드가 있는가 — 저장·복원(restore·workspaceState.serialize)이 터미널 항목으로 되돌리는 덱(참)과 탭 그대로 싣는 덱(거짓 — 플러그인 카드만; 복원 때 nextDeckId 를 그 id 너머로 올린다)을 가른다
 }
 export fn activeLeaf() -> Tab? {
   role: 활성 탭에 활성 카드가 있으면 그 카드, 아니면 활성 탭 — 실제로 본문에 보이는 것 (statusbar·terminal 의 포커스 이력이 본다)

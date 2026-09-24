@@ -194,6 +194,28 @@ export interface AgentInfo {
   parent: string | null;
 }
 
+/** 살아 있는 플러그인 앱 하나 (appList 항목, 와이어 v30, ticket plugin-apps) — 데몬이 tmux 세션 안에서 띄운 앱 백엔드.
+ *  id 는 tmux 세션 id (Windows·plain 폴백은 "pid:N"), name 은 세션 이름(기본 `app <plugin>/<app>`, renameTerminal 로 바꾼다),
+ *  root 는 소속 워크스페이스(세션 환경 SUPERLITE_TMUX_WORKSPACE_PATH), url 은 매니페스트의 url(없으면 null), connected 는
+ *  헬퍼(`superlite-daemon --app-host`)가 데몬에 붙어 있는가 — 기동 직후·데몬 재시작 직후는 잠시 false */
+export interface AppInfo {
+  plugin: string;
+  app: string;
+  id: string;
+  name: string;
+  root: string;
+  url: string | null;
+  connected: boolean;
+  created: number;
+}
+
+/** 앱 이벤트 (와이어 v30 appState·appMessage) — 데몬이 같은 root 에 attach 된 세션 전부에 방송한다. state: started(기동)·
+ *  connected(헬퍼 접속 — 이때부터 appSend 가 닿는다)·disconnected(헬퍼 연결만 끊김, 앱은 살아 있을 수 있다)·stopped(종료,
+ *  code 는 앱이 스스로 끝났을 때의 종료 코드). message 는 앱 stdout 의 JSON 한 줄 */
+export type AppEvent =
+  | { kind: 'state'; plugin: string; app: string; state: 'started' | 'connected' | 'disconnected' | 'stopped'; code: number | null }
+  | { kind: 'message'; plugin: string; app: string; message: unknown };
+
 /** 세션 한 장의 카드 사실 + 등록 (와이어 v28, ticket card-hierarchy) — listTerminals 항목과 같은 값에 등록부 한 줄이 붙는다.
  *  서버 전체를 훑는 listTerminals·listAgents 와 달리 그 세션만 읽어 프로세스 둘로 끝난다 (`superlite whoami`·카드 생성의
  *  그룹 상속). root·deckName·group·registration 은 세션 환경변수라 없으면 null. deck 은 덱 id (늘 있다, 와이어 v29) */
@@ -346,6 +368,17 @@ export interface ThinBackend {
    *  대신하지 못하는 것은 절대 경로의 상위 폴더를 만들지 않기 때문이다. name 은 파일명 한 조각
    *  (구분자·'..' 는 데몬이 거부), content 는 base64 */
   pasteImage?(name: string, content: string): Promise<string>;
+  /** 플러그인 앱 기동 (와이어 v30, 옵셔널 — WsBackend 만, ticket plugin-apps) — command 를 cwd(데몬 머신의 플러그인 backend/
+   *  사본)에서 tmux 세션 안 헬퍼로 띄운다. 이미 돌고 있으면 에러. 반환 id 는 tmux 세션 id, name 은 세션 이름 */
+  appStart?(plugin: string, app: string, command: string, cwd: string, url?: string): Promise<{ id: string; name: string }>;
+  /** 앱 중지 — 헬퍼에 종료를 알린 뒤 tmux 세션을 죽인다. 돌고 있지 않으면 에러 */
+  appStop?(plugin: string, app: string): Promise<void>;
+  /** 살아 있는 앱 목록 — 기본은 이 워크스페이스, all 이면 서버 전부. 터미널 목록(listTerminals)에는 앱 세션이 빠진다 */
+  appList?(all?: boolean): Promise<AppInfo[]>;
+  /** 앱 stdin 에 JSON 한 줄 — 헬퍼가 붙어 있지 않으면(connected false) 에러 */
+  appSend?(plugin: string, app: string, message: unknown): Promise<void>;
+  /** 앱 이벤트 구독 (와이어 v30, 옵셔널 — WsBackend 만) — 이 세션 root 의 앱 상태·메시지 */
+  onAppEvent?(cb: (ev: AppEvent) => void): void;
   /** 데몬의 터미널 방식 구독 — attach 응답마다 (재접속 포함). error 는 plain 의 사유 */
   onTerminalMode?(cb: (mode: TerminalMode, error: string | null) => void): void;
   /** 에이전트 상태 변경 구독 (와이어 v24 termAgent, 옵셔널 — WsBackend 만). 데몬이 attach 된 모든 세션에 방송하므로

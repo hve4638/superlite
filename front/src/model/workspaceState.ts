@@ -1,5 +1,5 @@
 import { effect, stop, type ReactiveEffectRunner } from '@vue/reactivity';
-import type { CardSet, EditorGroup, LayoutNode } from './editors';
+import { deckHasTerminal, type CardSet, type EditorGroup, type LayoutNode } from './editors';
 import { notify } from './notifications';
 import type { SessionCtx } from './session';
 import { tauri } from './tauri';
@@ -80,7 +80,7 @@ function serialize(ctx: SessionCtx, sub: boolean): SubSnapshot {
     const tmuxOf = (term: number) => ctx.terminals.terminals.list.find((x) => x.id === term)?.tmux?.id;
     g.tabs.forEach((t, tabIndex) => {
       if (!t.cards) return;
-      if (t.kind === 'deck') {
+      if (t.kind === 'deck' && deckHasTerminal(t)) {
         // 덱 탭 — 첫 터미널 카드가 탭 자리 항목(index = 탭 위치, active = 그룹 활성, cards = 터미널 아닌 카드), 나머지 터미널
         // 카드는 그것을 hostTmux 로 하는 카드 항목. 옛 저장본(탭을 든 터미널 + hostTmux 카드)과 같은 모양이라 복원이 하나다
         const terms = t.cards.tabs.filter((c): c is Extract<typeof c, { kind: 'terminal' }> => c.kind === 'terminal');
@@ -102,6 +102,7 @@ function serialize(ctx: SessionCtx, sub: boolean): SubSnapshot {
         }
         return;
       }
+      if (t.kind === 'deck') return; // 터미널 없는 덱 — 카드가 전부 남으므로 걷을 것이 없다
       const hostRef = t.kind === 'terminal' ? { hostTmux: tmuxOf(t.term) } : { host: t.id };
       t.cards.tabs.forEach((c, index) => {
         if (c.kind !== 'terminal') return;
@@ -118,7 +119,8 @@ function serialize(ctx: SessionCtx, sub: boolean): SubSnapshot {
       const tmux = tmuxOf(t.term);
       if (tmux) terminals.push({ tmux, groupId: g.id, index, ...(g.activeTabId === t.id ? { active: true } : {}), ...(t.cards ? { cards: t.cards } : {}) });
     });
-    g.tabs = g.tabs.filter((t) => t.kind !== 'terminal' && t.kind !== 'deck'); // 덱 탭은 terminals 항목이 다시 만든다
+    // 덱 탭은 terminals 항목이 다시 만든다 — 터미널 카드가 없는 덱(플러그인 카드만, ticket plugin-views)은 탭 그대로 싣는다
+    g.tabs = g.tabs.filter((t) => t.kind !== 'terminal' && !(t.kind === 'deck' && deckHasTerminal(t)));
     if (g.activeTabId !== null && !g.tabs.some((t) => t.id === g.activeTabId)) g.activeTabId = g.tabs[0]?.id ?? null;
     // MRU 도 터미널 id 를 뺀다 — 인스턴스 id 는 창마다 달라 복원 때 의미가 없다 (ticket tab-open-next-mru-close)
     g.mru = g.mru?.filter((id) => g.tabs.some((t) => t.id === id));

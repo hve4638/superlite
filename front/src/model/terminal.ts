@@ -6,6 +6,7 @@ import { errText, notify } from './notifications';
 import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, editorView, loadWindowZoom, saveWindowZoom, setEditorZoom } from './editors';
 import type { CardSet, createEditors } from './editors';
 import { createAgentStatus } from './agent';
+import { emitEvent } from './pluginBus';
 
 export interface TerminalInstance {
   id: number;
@@ -110,6 +111,14 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
 
   // 에이전트 상태·바닥 신호 (ticket agent-hooks-status) — tmux 세션 id 단위, 표시는 배지뿐
   const agent = createAgentStatus(backend, editorsM, terminals, () => closeRequested);
+  /** 이 모듈이 활성 세션의 것인가 — 플러그인 버스에는 활성 세션의 사건만 낸다 */
+  function isActiveSession(): boolean {
+    try {
+      return ctx().terminals.agent === agent;
+    } catch {
+      return false;
+    }
+  }
 
   // 터미널 탭 포커스 이력 (최근이 앞, 인스턴스 id) — 활성 탭이 터미널이 될 때마다 앞으로 옮긴다.
   // "최근" 은 연 시각이 아니라 마지막으로 활성이 된 시각 (VS Code 와 같다, ticket terminal-toggle-keys)
@@ -309,6 +318,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     //      그 탭만 유지해 에러를 보이고, 정리는 kill 버튼 몫
     session.onExit((code) => {
       ready.reject(new Error(code === null ? '터미널 생성 실패' : `셸 종료 (${code})`));
+      if (isActiveSession()) emitEvent({ kind: 'terminal.exit', term: session.id, code, ...(inst.tmux ? { tmuxId: inst.tmux.id } : {}) });
       if (code !== null) disposeTerminal(inst.id);
     });
     terminals.list.push(inst);
@@ -442,6 +452,13 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     if (tmuxId === undefined) return;
     if (collapsed) noticesCollapsed.add(tmuxId);
     else noticesCollapsed.delete(tmuxId);
+  }
+  /** 인스턴스(id)의 카드에 알림 추가 — 플러그인 api.notify 의 card 대상이 터미널 카드일 때 (ticket plugin-views). tmux 없는 인스턴스는 false */
+  function pushNoticeFor(id: number, notice: Omit<CardNotice, 'id'>): boolean {
+    const tmuxId = tmuxOf(id);
+    if (tmuxId === undefined) return false;
+    pushNotice(tmuxId, notice);
+    return true;
   }
   /** 항목의 동작 버튼 — 항목을 지우고 run. 동작 없는 항목의 x 는 action 없이 지우기만 */
   async function runNotice(id: number, noticeId: number, action?: CardNoticeAction): Promise<void> {
@@ -628,7 +645,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   return {
     terminals, state, agent, createTerminal, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
     refreshTerminals, listTerminalsFor, requestKill, killListed, killDeck, renameListed, renameDeck, groupListed, groupListedMany, hostTabFor, requestClose,
-    noticesOf, isNoticesCollapsed, setNoticesCollapsed, runNotice,
+    noticesOf, isNoticesCollapsed, setNoticesCollapsed, runNotice, pushNoticeFor,
   };
 }
 
@@ -686,6 +703,7 @@ export const renameDeckTerminal = (deck: string, name: string): Promise<void> =>
 export const cardNotices = (id: number): CardNotice[] => ctx().terminals.noticesOf(id);
 export const cardNoticesCollapsed = (id: number): boolean => ctx().terminals.isNoticesCollapsed(id);
 export const setCardNoticesCollapsed = (id: number, collapsed: boolean): void => ctx().terminals.setNoticesCollapsed(id, collapsed);
+export const pushCardNotice = (id: number, notice: Omit<CardNotice, 'id'>): boolean => ctx().terminals.pushNoticeFor(id, notice);
 export const runCardNotice = (id: number, noticeId: number, action?: CardNoticeAction): Promise<void> =>
   ctx().terminals.runNotice(id, noticeId, action);
 

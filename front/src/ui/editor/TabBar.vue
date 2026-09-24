@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { closeEmptyGroup, closeTab, editors, isHtml, moveTabToGroup, openFile, openFolderTab, pinTab, reloadPreview, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } from '../../model/editors';
+import { closeEmptyGroup, closeTab, deckHasTerminal, editors, isHtml, moveTabToGroup, openFile, openFolderTab, pinTab, reloadPreview, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import { createTerminal, killDeckListed, requestKillTerminal, terminalState, terminals } from '../../model/terminal';
 import { tabDot } from '../../model/agent';
@@ -254,7 +254,7 @@ function onForeignDrop(e: DragEvent) {
           'drop-before': tabDragging && dropIndex === i,
           'drop-after': tabDragging && dropIndex === i + 1 && i === group.tabs.length - 1,
         }"
-        :title="tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads' ? tab.name : isConfigPath(tab.path) ? configTooltip(tab.path) : tab.path"
+        :title="tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads' || tab.kind === 'plugin' ? tab.name : isConfigPath(tab.path) ? configTooltip(tab.path) : tab.path"
         draggable="true"
         @dragstart="onDragStart($event, tab)"
         @dragend="onDragEnd($event)"
@@ -265,13 +265,18 @@ function onForeignDrop(e: DragEvent) {
       >
         <!-- 워크스페이스 복원으로 문서를 읽는 중 — 탭 아래쪽 진행선 (탐색기 로딩과 같은 위젯) -->
         <ProgressBar v-if="editors.loadingTabs.has(tab.id)" class="tab-progress" />
-        <span v-if="tab.kind === 'terminal' || tab.kind === 'deck'" class="codicon codicon-terminal tab-icon" />
+        <span v-if="tab.kind === 'terminal' || (tab.kind === 'deck' && deckHasTerminal(tab))" class="codicon codicon-terminal tab-icon" />
+        <!-- 터미널 없는 덱(플러그인 카드만, ticket plugin-views)은 첫 카드의 아이콘 -->
+        <span v-else-if="tab.kind === 'deck'" class="codicon tab-icon" :class="`codicon-${(tab.cards.tabs[0]?.kind === 'plugin' && tab.cards.tabs[0].icon) || 'extensions'}`" />
         <span v-else-if="tab.kind === 'folder'" class="codicon codicon-folder tab-icon" />
         <span v-else-if="tab.kind === 'url'" class="codicon codicon-globe tab-icon" />
         <span v-else-if="tab.kind === 'settings' || isConfigPath(tab.path)" class="codicon codicon-settings-gear tab-icon" />
         <span v-else-if="tab.kind === 'downloads'" class="codicon codicon-cloud-download tab-icon" />
+        <span v-else-if="tab.kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${tab.icon ?? 'extensions'}`" />
         <FileIcon v-else :name="iconName(tab)" />
         <span class="tab-label">{{ tab.name }}</span>
+        <!-- 플러그인 뷰의 상태 배지 (ctx.setBadge, ticket plugin-views) -->
+        <span v-if="tab.kind === 'plugin' && tab.badge" class="tab-badge">{{ tab.badge }}</span>
         <!-- 상태 점 요약 (ticket agent-hooks-status): 탭 자신 + 카드들의 노랑/초록, 바닥 신호(벨·활동)는 터미널 탭 자신 것만 -->
         <TerminalBadge :inst="tab.kind === 'terminal' ? terminals.list.find((t) => t.id === tab.term) : deckInst(tab)" :dot="tabDot(tab)" />
         <span v-if="descriptions.get(tab.id)" class="tab-description">{{ descriptions.get(tab.id) }}</span>
@@ -460,6 +465,15 @@ function onForeignDrop(e: DragEvent) {
 }
 .tab.dirty .codicon-close {
   display: none;
+}
+.tab-badge {
+  margin-left: 4px;
+  padding: 0 5px;
+  border-radius: 8px;
+  font-size: 10px;
+  line-height: 15px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
 }
 .tab.dirty .codicon-circle-filled {
   display: block;

@@ -1,0 +1,5 @@
+role: glob 대응 (ticket plugin-views) — 플러그인 뷰 files·매니페스트 activate `file:<glob>`·event-bus 의 events.on 필터가 공유한다. 의존 없는 작은 모듈 (pluginViews 는 plugin.ts 와 순환이라 뺐다)
+
+export fn globToRegExp(glob) -> RegExp {
+  role: 별 두 개 + 슬래시는 0개 이상의 폴더, 별 두 개는 전부, 별 하나는 세그먼트 안, ? 는 한 글자 — 경로 전체 대응
+}

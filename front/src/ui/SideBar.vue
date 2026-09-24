@@ -17,6 +17,8 @@ import ScmView from './views/ScmView.vue';
 import RemoteView from './views/RemoteView.vue';
 import TerminalsView from './views/TerminalsView.vue';
 import PluginsView from './views/PluginsView.vue';
+import PluginView from './editor/PluginView.vue';
+import { sidebarEntry } from '../model/pluginViews';
 
 const TITLES: Record<string, string> = {
   explorer: 'Explorer',
@@ -27,6 +29,9 @@ const TITLES: Record<string, string> = {
   plugins: 'Plugins',
 };
 
+// 플러그인 사이드바 뷰릿 (api.sidebar.register, ticket plugin-views) — 그 플러그인의 뷰를 PluginView 슬롯(where sidebar)에 띄운다.
+// 항목이 사라졌으면(플러그인 끔) 탐색기로
+const pluginViewlet = computed(() => sidebarEntry(workbench.activeViewlet) ?? null);
 const view = computed(() => {
   switch (workbench.activeViewlet) {
     case 'search': return SearchView;
@@ -43,7 +48,7 @@ const title = computed(() => {
   if (workbench.activeViewlet === 'explorer' && !activeSessionEmpty() && workbench.workspaceName) {
     return workbench.workspaceName;
   }
-  return TITLES[workbench.activeViewlet];
+  return pluginViewlet.value?.title ?? TITLES[workbench.activeViewlet] ?? 'Explorer';
 });
 
 /** 뷰 인스턴스 — 탐색기의 새 파일·새 폴더 인라인 입력 (defineExpose) */
@@ -157,7 +162,8 @@ watch([() => workbench.activeViewlet, () => sideBarPinned()], () => void focusSe
     <template v-else>
       <SideBarTitle :title="title" :actions="actions" />
       <div class="composite-content">
-        <component :is="view" ref="viewRef" />
+        <PluginView v-if="pluginViewlet" :key="pluginViewlet.viewletId" :plugin-id="pluginViewlet.pluginId" :view-id="pluginViewlet.view" where="sidebar" />
+        <component :is="view" v-else ref="viewRef" />
       </div>
     </template>
   </div>

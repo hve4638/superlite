@@ -1,5 +1,8 @@
-import { NotYet, PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api'
+import { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api'
+import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews'
 import { createVerbsApi } from './verbs'
+import { createAppsApi } from './pluginApps'
+import { bindLoader, createEvents, emitEvent } from './pluginBus'
 import { ctx } from './ctx'
 import { activeTab, openFile, openFileAt } from './editors'
 import { showViewlet } from './workbench'
@@ -7,7 +10,7 @@ import { backendApiUrl } from './host'
 import { errText, notify } from './notifications'
 import { settings } from './settings'
 
-role: 플러그인 로더 + api 조립 (ticket plugin-core, decision/plugin-architecture B·C·D·설치). relay 머신의 `config_dir()/plugins/<폴더>/` 와 설정의 개발 폴더(settings.plugins.devFolders)를 relay HTTP GET /plugins 로 열거해 plugin.json 을 검증(결정 D 의 키 일곱 — id·version·main 필수, activate·depends·apps·contributes 선택은 모양만, contributes 는 파싱만, permissions 는 읽지 않음)하고, main.js 를 GET /plugins/file?dir=&path=&v=mtime 에서 동적 import 해 activate(api) 를 부른다. 앱·웹·원격 모두 사용자 PC 의 relay 를 거치므로 플러그인 코드는 늘 사용자 PC 의 프론트(같은 문서)에서 돈다 — 격리 없음, 권한 분리 없음 (사용자 결정 2026-09-23: api 권한 체크는 같은 문서 실행이라 우회 가능해 보안 경계가 못 되고 정책 팩토리 층도 두지 않는다). depends 위상 순서(Kahn)로 activate 하고 미설치·순환은 그 플러그인만 error. 오류(매니페스트·의존·import·activate 예외)는 플러그인마다 토스트를 내지 않고 로드 끝에 한 건으로 묶어 알린다("N plugins failed to load: 이름들" + Show Plugins 액션 = showViewlet plugins) — 사유는 Plugins 뷰 Errors 절 (사용자 지적 2026-09-23: 토스트 상한 3 에 밀려 무엇을 봐야 할지 모른다). activate 필터가 있는 플러그인은 코드를 로드하지 않고 waiting 으로 목록에만 둔다 (판정·깨우기는 plugin-event-bus). disabled(settings.plugins.disabled)는 다음 로드부터 제외. 개발 폴더가 있으면 2초마다 GET /plugins 로 mtime 을 비교해 바뀌면 전체 재로드 (relay 에 감시 라이브러리가 없다; ESM 캐시는 ?v=mtime 으로 가른다; 재로드 전 loaded 전부 deactivate). api 는 공용 이름공간(fs·editor·notify·plugins) + 플러그인 id 로 닫은 storage(relay /plugin-storage?id= 의 JSON 객체 한 파일, 키 단위 get/set) 이고, 스텁 멤버(events·views·sidebar·settings·apps·commands)는 호출 시 Error('not yet') — 후속 ticket 이 createApi 한 곳에서 교체한다 (verbs 는 plugin-verbs 가 verbs.createVerbsApi 로 채웠다). deactivate 때 각 api 모듈이 그 플러그인의 등록을 지우도록 onPluginDeactivate 훅 하나를 둔다 — 동사·구독·뷰 워커가 같은 줄에서 부딪히지 않게 (plugin-manager 2026-09-24). 타입 원본은 repo 의 plugin-api/index.d.ts (`@superlite/plugin`, repo 폴더만·npm 발행 없음). fs.* 는 ctx().backend 감싸기(원격 세션이면 원격 파일), editor.* 는 editors 감싸기
+role: 플러그인 로더 + api 조립 (ticket plugin-core, decision/plugin-architecture B·C·D·설치). relay 머신의 `config_dir()/plugins/<폴더>/` 와 설정의 개발 폴더(settings.plugins.devFolders)를 relay HTTP GET /plugins 로 열거해 plugin.json 을 검증(결정 D 의 키 일곱 — id·version·main 필수, activate·depends·apps·contributes 선택은 모양만, contributes 는 파싱만, permissions 는 읽지 않음)하고, main.js 를 GET /plugins/file?dir=&path=&v=mtime 에서 동적 import 해 activate(api) 를 부른다. 앱·웹·원격 모두 사용자 PC 의 relay 를 거치므로 플러그인 코드는 늘 사용자 PC 의 프론트(같은 문서)에서 돈다 — 격리 없음, 권한 분리 없음 (사용자 결정 2026-09-23: api 권한 체크는 같은 문서 실행이라 우회 가능해 보안 경계가 못 되고 정책 팩토리 층도 두지 않는다). depends 위상 순서(Kahn)로 activate 하고 미설치·순환은 그 플러그인만 error. 오류(매니페스트·의존·import·activate 예외)는 플러그인마다 토스트를 내지 않고 로드 끝에 한 건으로 묶어 알린다("N plugins failed to load: 이름들" + Show Plugins 액션 = showViewlet plugins) — 사유는 Plugins 뷰 Errors 절 (사용자 지적 2026-09-23: 토스트 상한 3 에 밀려 무엇을 봐야 할지 모른다). activate 필터가 있는 플러그인은 코드를 로드하지 않고 waiting 으로 목록에만 둔다 (판정·깨우기는 plugin-event-bus). disabled(settings.plugins.disabled)는 다음 로드부터 제외. 개발 폴더가 있으면 2초마다 GET /plugins 로 mtime 을 비교해 바뀌면 전체 재로드 (relay 에 감시 라이브러리가 없다; ESM 캐시는 ?v=mtime 으로 가른다; 재로드 전 loaded 전부 deactivate). api 는 공용 이름공간(fs·editor·notify·plugins) + 플러그인 id 로 닫은 storage(relay /plugin-storage?id= 의 JSON 객체 한 파일, 키 단위 get/set) 이고, 나머지 멤버는 createApi 한 곳에서 모은다 (verbs 는 verbs.createVerbsApi, events 는 pluginBus.createEvents, views·sidebar·settings·commands 는 pluginViews, apps 는 pluginApps.createAppsApi — 스텁(NotYet)은 2026-09-24 plugin-apps 합류로 사라졌다). activateOne 성공 직후 pluginBus.emitEvent 로 plugin.activated {id}. 모듈 끝에서 pluginBus.bindLoader({list, activateOne, onPluginDeactivate}) — 버스가 이 모듈을 import 하지 않게 하는 seam (순환 회피). deactivate 때 각 api 모듈이 그 플러그인의 등록을 지우도록 onPluginDeactivate 훅 하나를 둔다 — 동사·구독·뷰 워커가 같은 줄에서 부딪히지 않게 (plugin-manager 2026-09-24). 타입 원본은 repo 의 plugin-api/index.d.ts (`@superlite/plugin`, repo 폴더만·npm 발행 없음). fs.* 는 ctx().backend 감싸기(원격 세션이면 원격 파일), editor.* 는 editors 감싸기
 
 export type PluginStatus
 export type PluginRecord
@@ -41,8 +44,8 @@ fn scheduleDevPoll() {
   role: 개발 폴더가 있을 때만 2초 타이머 — dev 항목의 dir·mtime 집합이 바뀌면 loadPlugins
 }
 fn createApi(id) -> PluginApi {
-  role: 조립 지점 — 후속 ticket 이 스텁 멤버를 자기 모듈 것으로 바꾸는 유일한 자리
+  role: 조립 지점 — 각 모듈의 create*Api 를 모으는 유일한 자리
 }
-fn createStorage(id) -> PluginStorage {
+export fn createStorage(id) -> PluginStorage {
   role: relay /plugin-storage?id= 의 JSON 객체를 통째 읽고 써서 키 하나를 get/set (undefined 는 삭제)
 }

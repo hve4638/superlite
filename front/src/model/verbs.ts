@@ -5,10 +5,10 @@
 // 같은 항목으로 해석한다. 사용법은 스키마에서 만든다 — `superlite --help`(심이 method 'help' 로 보낸다)·`superlite card`(그룹의
 // 하위 동사 목록)·`superlite card send --help`. 이름 충돌은 throw — 내장은 플러그인이 덮을 수 없고 플러그인끼리도 먼저 등록한
 // 쪽이 이긴다 (사용자 확정 2026-09-24). 플러그인 동사는 그 플러그인이 deactivate 될 때 함께 지운다 (onPluginDeactivate 훅).
-// 지연 활성화: 이름이 없으면 `verb:<이름>` 필터로 대기 중인 플러그인을 깨운 뒤 한 번 더 찾는다 — plugin-event-bus 가 합류하면
-// wakePlugins 를 그쪽 것으로 바꾼다. 응답 없이 흘리는 동사(agent-event)는 데몬 직행이라 레지스트리 밖이다.
+// 지연 활성화: 이름이 없으면 `verb:<이름>` 필터로 대기 중인 플러그인을 pluginBus.wakePlugins 로 깨운 뒤 한 번 더 찾는다. 응답 없이 흘리는 동사(agent-event)는 데몬 직행이라 레지스트리 밖이다.
 import type { PluginVerbs, VerbArg, VerbArgs, VerbContext, VerbDef } from '../../../plugin-api';
-import { activateOne, onPluginDeactivate, plugins } from './plugin';
+import { onPluginDeactivate } from './plugin';
+import { wakePlugins } from './pluginBus';
 import type { SessionCtx } from './session';
 import { activeSessionCtx, sessions, type SessionTab } from './sessions';
 
@@ -103,13 +103,6 @@ function resolve(method: string, argv: string[]): [Entry, string[]] | null {
   if (sub !== undefined) return [sub, argv.slice(1)];
   const top = registry.get(method);
   return top !== undefined ? [top, argv] : null;
-}
-
-/** 임시 — plugin-event-bus 합류 전까지: activate 필터에 그 문자열을 가진 waiting 플러그인을 activateOne 으로 깨운다 */
-async function wakePlugins(filter: string): Promise<void> {
-  for (const rec of plugins.list) {
-    if (rec.status === 'waiting' && rec.manifest.activate?.includes(filter)) await activateOne(rec);
-  }
 }
 
 /** 스키마로 argv 해석 — `--` 앞은 `--name [값]` 과 위치 인자, 뒤는 rest. 미지 옵션·값 없는 option·모자란 required·남는 위치 인자는
