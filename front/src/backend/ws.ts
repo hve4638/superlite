@@ -13,7 +13,7 @@
  */
 import type {
   AgentInfo, AgentStatus, AppEvent, AppInfo,
-  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitCommitFile, GitLogItem, GitStatus, QuickOpenResult, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitCommitFile, GitLogItem, GitStatus, ProcResult, QuickOpenResult, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
 } from './types';
 
 interface Pending {
@@ -587,6 +587,9 @@ export class WsBackend implements ThinBackend {
   }
   async appSend(plugin: string, app: string, message: unknown): Promise<void> {
     await this.call('appSend', { plugin, app, message });
+  }
+  procRun(command: string, cwd?: string): Promise<ProcResult> {
+    return this.call('procRun', { command, cwd });
   }
   onAppEvent(cb: (ev: AppEvent) => void): void {
     this.appEventHandler = cb;

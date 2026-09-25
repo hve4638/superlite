@@ -15,6 +15,7 @@ import { notifications, dismissNotification, runNotificationAction } from '../..
 import { TerminalInfo } from '../../backend/types'
 import { TERMINAL_FONT_FAMILY, TERMINAL_LINE_HEIGHT } from '../../theme/fonts'
 import { EDITOR_OPTIONS, modelFor, originalModelFor, monaco } from '../editor/monaco'
+import { ctx } from '../../model/ctx'
 import { TerminalBadge } from '../editor/TerminalBadge'
 import { FileIcon } from '../widgets/FileIcon'
 

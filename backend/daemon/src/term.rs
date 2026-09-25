@@ -471,6 +471,9 @@ fn program(root: &Path, session: Option<&str>, attach: Option<&str>, cwd: &Path,
             Ok(((id, name), args)) => {
                 let mut cmd = CommandBuilder::new(bin);
                 cmd.args(args);
+                for k in crate::HARNESS_MARKERS {
+                    cmd.env_remove(k);
+                }
                 // -u: 클라이언트 로케일과 무관하게 UTF-8 터미널로 — ssh 로 뜬 원격 데몬은 LANG 이 없어
                 // tmux 가 한글을 _ 로 그린다 (ticket tmux-server-cwd-utf8). 프론트 xterm 은 항상 UTF-8
                 cmd.arg("-u");
@@ -498,6 +501,9 @@ fn program(root: &Path, session: Option<&str>, attach: Option<&str>, cwd: &Path,
     let shell = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
     let mut cmd = CommandBuilder::new(shell);
     cmd.cwd(cwd);
+    for k in crate::HARNESS_MARKERS {
+        cmd.env_remove(k);
+    }
     // ConPTY 세계엔 TERM 규약이 없다 — 심어두면 Windows 태생 도구들이 오판한다
     #[cfg(unix)]
     {

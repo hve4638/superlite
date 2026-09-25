@@ -1,9 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { EditorGroup, SplitSide } from '../../model/editors';
-import { addGroupBeside, editors, moveTabSplit, moveTabToGroup, openFile, openFileSplit, openFolderTab, openFolderTabSplit } from '../../model/editors';
-import { createTerminal } from '../../model/terminal';
 import { requestTabsMove } from '../../model/sessions';
+import { useSessionScope } from './sessionScope';
 import { editorDrag, endEditorDrag, foreignDrag, isForeignDrag, readForeignDrop } from './tabDnd';
 import TabBar from './TabBar.vue';
 import TabBody from './TabBody.vue';
@@ -12,6 +11,10 @@ import FileIcon from '../widgets/FileIcon.vue';
 import ProgressBar from '../widgets/ProgressBar.vue';
 
 const props = defineProps<{ group: EditorGroup }>();
+// 자기 세션의 editors·terminals (ticket session-tab-editor-persist) — 배경 세션의 그룹도 자기 세션 것을 그린다
+const scope = useSessionScope();
+const { editors, addGroupBeside, moveTabSplit, moveTabToGroup, openFile, openFileSplit, openFolderTab, openFolderTabSplit } = scope.ctx.editors;
+const { createTerminal } = scope.ctx.terminals;
 
 // 탭 드래그 중 에디터 본문 드롭 존 — 중앙: 이 그룹으로 이동, 가장자리: 그 방향 새 그룹으로 분리
 const dropZone = ref<'none' | 'center' | SplitSide>('none');
@@ -92,7 +95,8 @@ const crumbs = computed(() =>
 // TabBody 로 바뀐다. 탭 자신의 TabBody 는 v-show 로 남긴다 — 카드로 갔다 와도 monaco 가 리마운트되지 않는다
 const withCards = computed(() => (active.value?.cards ? (active.value as typeof active.value & { cards: NonNullable<typeof active.value.cards> }) : null));
 const cardActive = computed(() => withCards.value !== null && withCards.value.cards.activeTabId !== null);
-const groupActive = computed(() => editors.activeGroupId === props.group.id);
+// 포커스·커서를 소유하는 그룹 — 활성 세션의 활성 그룹만 (배경 세션의 편집기가 포커스·상태바 커서를 뺏지 않게)
+const groupActive = computed(() => scope.active() && editors.activeGroupId === props.group.id);
 
 function focusGroup() {
   editors.activeGroupId = props.group.id;

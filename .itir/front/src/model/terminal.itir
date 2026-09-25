@@ -65,8 +65,11 @@ export fn groupListedTerminal(tmuxId, group?) {
 export fn groupListedTerminals(tmuxIds, group?) {
   role: 여러 카드의 그룹을 한 번에 (그룹 이름 변경·그룹 통째 해제) — 목록 갱신은 마지막 한 번. 갱신이 세션 수만큼 프로세스를 띄우는 무거운 조회라 카드마다 부르면 그만큼 느려진다
 }
+export fn cardNameError(name) -> reason? {
+  role: 카드·에이전트 이름 규칙 (사용자 결정 2026-09-24) — `@` 로 시작할 수 없다: `@N`·`@this`·`@parent` 가 동사의 id·지칭이라 이름과 첫 글자로 갈린다 (host.ts pubId·refId). 위반이면 이유 문자열. renameListed(UI 이름 편집 경로)와 host.ts checkName(card new --name·agent register)이 같이 쓴다
+}
 export fn renameListedTerminal(tmuxId, name) {
-  role: 세션 이름 변경 + 열린 카드 이름 갱신 (덱 탭 제목은 deckName 이 있으면 그쪽 — editors.refreshDeckTitle)
+  role: 세션 이름 변경 + 열린 카드 이름 갱신 (cardNameError 위반은 notify 로 거부) (덱 탭 제목은 deckName 이 있으면 그쪽 — editors.refreshDeckTitle)
 }
 export fn renameDeckTerminal(deck, name) {
   role: 덱 이름 변경 (와이어 v29 renameDeck — 구성원 전부에, ticket card-hierarchy) — 사이드바 행의 Rename (카드 둘 이상일 때). 세션 이름은 그대로고 탭 제목·사이드바 행이 따라간다

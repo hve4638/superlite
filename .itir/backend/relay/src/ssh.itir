@@ -31,7 +31,7 @@ fn record_recent(host, path) {
   role: 최근 폴더 기록 — relay 가 원격 폴더 세션 attach 성공 시 데몬이 돌려준 정규화 경로로 부른다. pin 안 된 단일 아이템은 pin 바로 아래 맨 위로(있던 것은 옮기고 없던 것은 새로), pin 된 것은 자리 그대로, 그룹 안 같은 경로는 다른 평면이라 건드리지 않는다. 상한은 normalize_items (VS Code Remote Explorer 의 호스트 하위 최근 폴더 + pin·그룹)
 }
 fn ssh_cmd(host, opts) {
-  role: 공통 ssh 골격 — BatchMode(프롬프트 대신 실패) + unix 는 ControlMaster/ControlPersist 연결 공유 (수명 자체 구현 대신 OpenSSH 위임 — decision/process-topology.md 개정. 마스터 소켓은 데몬 IPC 와 같은 0700 디렉터리). Windows OpenSSH 는 ControlMaster 미지원이라 뺀다 — 접속마다 인증할 뿐 동작 동일. Windows 는 CREATE_NO_WINDOW 로 spawn — GUI 앱이 콘솔 자식을 띄울 때 생기는 빈 콘솔 창 깜빡임 방지. 고정된 즐겨찾기는 저장본 옵션을 -o 로 재투입 — 명령줄이 config 보다 우선하므로 config 변경·삭제와 무관하게 고정 시점 설정으로 접속
+  role: ssh_base + host 인자. 공통 ssh 골격 — BatchMode(프롬프트 대신 실패) + unix 는 ControlMaster/ControlPersist 연결 공유 (수명 자체 구현 대신 OpenSSH 위임 — decision/process-topology.md 개정. 마스터 소켓은 데몬 IPC 와 같은 0700 디렉터리). Windows OpenSSH 는 ControlMaster 미지원이라 뺀다 — 접속마다 인증할 뿐 동작 동일. Windows 는 CREATE_NO_WINDOW 로 spawn — GUI 앱이 콘솔 자식을 띄울 때 생기는 빈 콘솔 창 깜빡임 방지. 고정된 즐겨찾기는 저장본 옵션을 -o 로 재투입 — 명령줄이 config 보다 우선하므로 config 변경·삭제와 무관하게 고정 시점 설정으로 접속
 }
 class RemoteInfo {
   role: 원격 기본 정보 — home·os(std OS 표기)·arch(std ARCH 표기). 데몬 바이너리 선택 키
@@ -63,6 +63,12 @@ fn ensure_remote_bin(host, opts, info, tx?) -> remote_path {
 }
 fn clean_remote(host) -> report {
   role: 원격 문제 데몬 정리 — probe_remote → ensure_remote_bin → `ssh host superlite-daemon --clean` exec, stdout 반환. 헬퍼가 곧 원격의 데몬이므로 정리 명령도 같은 바이너리
+}
+fn ssh_base(opts) {
+  role: ssh_cmd 에서 host 인자를 뺀 골격 — host 뒤는 원격 명령이라 `-N -L` 같은 옵션은 host 앞에 와야 한다 (forward_cmd 가 쓴다). 옵션·stdio·Windows 콘솔 처리는 여기 하나
+}
+export fn forward_cmd(ssh_host, opts, local_port, host, port) -> child {
+  role: 로컬 포트 포워드 spawn (ticket remote-port-forward) — `ssh -N -L 127.0.0.1:<local>:<host>:<port> -o ExitOnForwardFailure=yes <ssh host>`. 대상 host 는 원격 sshd 가 자기 네트워크에서 해석하므로 그대로 넣는다 (IPv6 리터럴은 대괄호). 빈 포트는 호출자(forward.rs)가 얻어 명시 — `-L` 의 포트 0 은 할당 포트를 알려 주지 않는다 ("Allocated port" 는 -R 전용). `-N` 이라 성공하면 출력 없이 산다 — 준비 판정은 로컬 포트 접속 여부 (forward.rs). 대상 host 는 공백·제어문자·'/'·'-' 선두 거부. kill_on_drop
 }
 fn pipe_conn(host, opts, bin, tx?) -> child {
   role: 원격 데몬 파이프 연결 — 배치된 헬퍼 경로(ensure_remote_bin 결과)로 `ssh host superlite-daemon --pipe` spawn (단계 'daemon' 통보). child 의 stdin/stdout 이 데몬 와이어 (relay 가 로컬 소켓 자리에 물린다). kill_on_drop — relay 종료 = ssh 종료 → 원격 데몬 세션 detach. attach 를 보내기 전까지 어느 경로·세션에도 묶이지 않는다 — 예비(Spares)로 미리 만들어 둘 수 있는 근거

@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import type { DiffTab } from '../../model/editors';
 import { EDITOR_OPTIONS, modelFor, monaco, originalModelFor } from '../editor/monaco';
+import { ctx } from '../../model/ctx';
 
 // diff 탭 본문 (ticket mobile-shell) — 편집기 영역의 diff 탭(model/editors.openDiff 가 만든 데스크톱과 같은 탭). 폰 폭이라
 // 나란히가 아니라 인라인, 읽기 전용. 삭제 파일은 HEAD 내용만 코드 편집기로. 편집은 파일 탭에서 (untracked·added 는 SCM 이
@@ -19,14 +20,14 @@ const OPTS = {
 onMounted(async () => {
   if (!host.value) return;
   try {
-    const original = await originalModelFor(props.tab.path);
+    const original = await originalModelFor(ctx(), props.tab.path); // 모바일 셸은 활성 세션 하나만 그린다
     if (!host.value) return;
     if (props.tab.deleted) {
       code = monaco.editor.create(host.value, { ...OPTS, model: original });
       return;
     }
     diff = monaco.editor.createDiffEditor(host.value, { ...OPTS, renderSideBySide: false, automaticLayout: true });
-    diff.setModel({ original, modified: modelFor(props.tab.path) });
+    diff.setModel({ original, modified: modelFor(ctx(), props.tab.path) });
   } catch {
     failed.value = true;
   }

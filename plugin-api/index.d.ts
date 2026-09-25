@@ -24,7 +24,10 @@ export interface PluginAppDef {
   id: string;
   /** 데몬이 띄울 셸 명령 — 작업 폴더는 플러그인의 backend/ (원격 세션이면 원격에 올린 사본). unix 는 `$SHELL -lc`, Windows 는 `cmd /C` */
   command: string;
-  /** 있으면 `url` 앱 — HTTP 를 서빙하는 프로세스를 URL 탭으로 연다 (plugin-url-app). 없으면 stdio JSON 을 주고받는 `view` 앱 */
+  /** 있으면 `url` 앱 — HTTP 를 서빙하는 프로세스를 URL 탭으로 연다 (plugin-url-app): start 뒤 이 URL 의 탭이 열리고 stop 때
+   *  닫힌다. 원격 세션이면 relay 포트 포워드를 거친다 (host 는 URL 의 hostname 그대로 — 원격 머신에서 닿는 주소를 쓴다).
+   *  포트가 고정이 아니면 빈 문자열 `""` 로 두고, 앱이 듣기 시작한 뒤 stdout 에 JSON 한 줄 `{"url": "http://…"}` 을 내면
+   *  그때 탭이 열린다. 없으면 stdio JSON 을 주고받는 `view` 앱. 프로세스는 SUPERLITE_APP_URL 환경변수로 이 값을 받는다 */
   url?: string;
   /** Sessions 뷰 others 절에서 이 앱을 클릭하면 열 플러그인 뷰 id (이 플러그인이 views.register 한 것, state 는 {app: id}).
    *  없으면 클릭은 그 앱의 tmux pane 을 터미널 탭으로 붙여 로그를 보인다 (ticket sessions-view, 사용자 확정 2026-09-24) */
@@ -276,7 +279,25 @@ export interface VerbDef {
  *  등록은 플러그인이 deactivate 될 때 함께 사라진다. run 은 argv 토큰으로 어느 동사든(내장 포함) 부른다 */
 export interface PluginVerbs {
   register(def: VerbDef): void;
-  run(name: string, argv?: string[]): Promise<unknown>;
+  /** as 를 주면 그 요청자로 부른다 — 자기 동사의 run 이 받은 VerbContext 를 그대로 넘기면 card.new 처럼 요청자 tmux 가 필요한 동사도
+   *  이어 부를 수 있다 (ticket orchestration-plugin). 없으면 cwd 는 워크스페이스 루트, tmux 는 null */
+  run(name: string, argv?: string[], as?: VerbContext): Promise<unknown>;
+}
+
+/** procRun 결과 (와이어 v31) — code 는 종료 코드(시그널 종료면 null), stdout·stderr 는 각각 1MiB 에서 잘리고 잘렸으면 truncated */
+export interface ProcResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+}
+
+/** 한 번 실행하고 끝나는 셸 명령 (ticket orchestration-plugin, decision/plugin-architecture "후속 후보" 의 api.proc, 와이어 v31).
+ *  활성 세션의 데몬 머신(원격이면 원격)에서 로그인 셸(`$SHELL -lc`, Windows `cmd /C`)로 돌리고 출력을 통째로 돌려준다 —
+ *  TMUX 는 빼고 넘긴다. 상주 프로세스가 필요하면 apps(앱 백엔드). 종료 코드가 0 이 아니어도 거부하지 않는다 — code 를 본다.
+ *  타임아웃·stdin·스트리밍은 없다 */
+export interface PluginProc {
+  run(command: string, opts?: { cwd?: string }): Promise<ProcResult>;
 }
 
 /** 파일시스템 변경 하나 — 경로는 워크스페이스 루트 기준 상대 */
@@ -349,6 +370,8 @@ export interface PluginApi {
   /** 동사 레지스트리 — `superlite <이름>` 으로 부르는 동사 등록·실행 (ticket plugin-verbs) */
   verbs: PluginVerbs;
   apps: PluginApps;
+  /** 한 번 실행하고 끝나는 셸 명령 (와이어 v31, ticket orchestration-plugin) */
+  proc: PluginProc;
   commands: PluginCommands;
 }
 

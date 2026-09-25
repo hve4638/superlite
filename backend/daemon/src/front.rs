@@ -30,8 +30,13 @@ fn lock(p: &Pending) -> std::sync::MutexGuard<'_, HashMap<u64, (UnboundedSender<
     p.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 요청자 응답의 `code` — 프론트에 닿지 못한 실패 (심 exit 3)
+pub(crate) const UNREACHABLE: &str = "unreachable";
+
 /// 요청자의 frontRequest 를 세션 프론트로 전달. 프론트 미접속(detach)이면 즉시 에러 —
-/// 버퍼에 쌓아 두고 재접속을 기다리는 것은 요청자(셸 명령)의 기대가 아니다
+/// 버퍼에 쌓아 두고 재접속을 기다리는 것은 요청자(셸 명령)의 기대가 아니다. 이 에러와 fail_all 의
+/// 에러에는 `code: "unreachable"` 을 붙인다 — 심이 동사의 실패(exit 1)와 구분해 exit 3 으로 낸다
+/// (사용자 결정 2026-09-24). 선택 필드라 옛 심은 무시한다
 pub(crate) fn request(
     pending: &Pending,
     sink: &Sink,
@@ -42,7 +47,7 @@ pub(crate) fn request(
 ) {
     if !matches!(&*sink.lock().unwrap(), SinkState::Attached(_)) {
         let _ = req_tx
-            .send(json!({"id": req_id, "error": "세션에 프론트가 접속해 있지 않다"}).to_string());
+            .send(json!({"id": req_id, "error": "세션에 프론트가 접속해 있지 않다", "code": UNREACHABLE}).to_string());
         return;
     }
     let rid = NEXT_RID.fetch_add(1, Ordering::Relaxed);
@@ -71,6 +76,6 @@ pub(crate) fn reply(pending: &Pending, p: &Value) {
 pub(crate) fn fail_all(pending: &Pending, reason: &str) {
     let drained: Vec<_> = lock(pending).drain().collect();
     for (_, (tx, id)) in drained {
-        let _ = tx.send(json!({"id": id, "error": reason}).to_string());
+        let _ = tx.send(json!({"id": id, "error": reason, "code": UNREACHABLE}).to_string());
     }
 }

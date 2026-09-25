@@ -43,9 +43,14 @@ let current: CodeEditor | null = null;
 function pathOfModel(model: TextModel): string {
   return model.uri.path.replace(/^\//, '');
 }
+/** 버퍼 장부의 키 — 모델 URI 문자열. 경로만으로는 세션 간 같은 파일이 겹친다 (모델 URI 의 authority 가 세션,
+ *  ticket session-tab-editor-persist). nvim 쪽 버퍼 이름은 여전히 경로다 */
+function keyOfModel(model: TextModel): string {
+  return model.uri.toString();
+}
 
-function modelOfPath(path: string): TextModel | null {
-  const m = monacoEditor.getModel(Uri.file('/' + path));
+function modelOfKey(key: string): TextModel | null {
+  const m = monacoEditor.getModel(Uri.parse(key));
   return m && !m.isDisposed() ? m : null;
 }
 
@@ -74,8 +79,8 @@ function bind(client: NvimClient): void {
   nvimLines = new Map();
   client.onNotification('nvim_buf_lines_event', (args) => {
     const [buf, , first, last, lines] = args as [number, number, number, number, string[], boolean];
-    const path = pathOfBuf.get(buf);
-    const model = path !== undefined ? modelOfPath(path) : null;
+    const key = pathOfBuf.get(buf);
+    const model = key !== undefined ? modelOfKey(key) : null;
     const total = (nvimLines.get(buf) ?? 0) - (last === -1 ? nvimLines.get(buf) ?? 0 : last - first) + lines.length;
     nvimLines.set(buf, total);
     if (model) applyLines(model, first, last, lines, total);
@@ -132,21 +137,22 @@ function applyLines(model: TextModel, first: number, last: number, lines: string
 /** 모델의 nvim 버퍼 — 없으면 만든다 (내용 복제 + acwrite + 줄 이벤트 구독) */
 function ensureBuf(client: NvimClient, model: TextModel): Promise<number> {
   const path = pathOfModel(model);
-  let p = bufOf.get(path);
+  const key = keyOfModel(model);
+  let p = bufOf.get(key);
   if (!p) {
     const initial = model.getLinesContent();
     p = (client.request('nvim_exec_lua', 'return _G.sl_open(...)', [path, initial]) as Promise<number>).then(async (buf) => {
-      pathOfBuf.set(buf, path);
+      pathOfBuf.set(buf, key);
       nvimLines.set(buf, initial.length);
       // RPC 로 구독해야 nvim_buf_lines_event 가 이 채널로 온다 (Lua 호출은 콜백 방식)
       await client.request('nvim_buf_attach', buf, false, {});
       return buf;
     });
-    bufOf.set(path, p);
-    p.catch(() => bufOf.delete(path));
+    bufOf.set(key, p);
+    p.catch(() => bufOf.delete(key));
     const sub = model.onWillDispose(() => {
       sub.dispose();
-      bufOf.delete(path);
+      bufOf.delete(key);
       void p!.then((buf) => {
         pathOfBuf.delete(buf);
         if (nvim() === client) void client.request('nvim_buf_delete', buf, { force: true }).catch(() => {});
@@ -241,7 +247,7 @@ function attachVim(editor: CodeEditor): IDisposable {
     querying = true;
     try {
       const model = editor.getModel();
-      const buf = model ? await bufOf.get(pathOfModel(model)) : undefined;
+      const buf = model ? await bufOf.get(keyOfModel(model)) : undefined;
       const r = (await client.request('nvim_exec_lua', 'return _G.sl_state()', [])) as [string, number, number, number, number, number];
       const [mode, line, col, vline, vcol, curBuf] = r;
       if (editor.getModel() !== model || !model || curBuf !== buf) return;
@@ -358,7 +364,7 @@ function attachVim(editor: CodeEditor): IDisposable {
     if (applying) return;
     const model = editor.getModel();
     if (!model) return;
-    const p = bufOf.get(pathOfModel(model));
+    const p = bufOf.get(keyOfModel(model));
     if (!p) return;
     const insert = isInsertLike(vimMode.mode);
     const join = insert && insertEdits > 0;

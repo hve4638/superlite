@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { editors, previewReloadTick, viewerAutoReload } from '../../model/editors';
-import { sessions } from '../../model/sessions';
+import { previewReloadTick, viewerAutoReload } from '../../model/editors';
+import { useSessionScope } from './sessionScope';
 import { forgetPreviewScroll, previewScrollOf, setPreviewScroll } from './previewScroll';
 
 // HTML 프리뷰 — 같은 path 의 저장된 내용(doc.savedContent = 디스크 기준)을 sandbox iframe srcdoc 으로
@@ -37,7 +37,9 @@ addEventListener('scroll',function(){parent.postMessage({superlitePreviewScroll:
 addEventListener('message',function(e){var p=e.data&&e.data.superlitePreviewRestore;if(p)scrollTo(p[0],p[1])});
 })()</` + `script>`;
 const srcdoc = computed(() => html.value + SCROLL_SCRIPT);
-const session = sessions.activeId;
+const scope = useSessionScope();
+const editors = scope.ctx.editors.editors;
+const session = scope.id;
 const shown = ref(false);
 
 function onLoad() {
@@ -81,9 +83,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('blur', onWindowBlur);
   window.removeEventListener('message', onMessage);
-  // 세션 전환 재마운트면 활성 세션이 이미 바뀌어 있다 — 위치를 남긴다. 같은 세션에서 사라졌는데 탭도 없으면(닫기·
-  // Show Source) 잊는다. 그룹 간 이동은 탭이 남아 있으므로 유지
-  if (sessions.activeId !== session) return;
+  // 사라졌는데 탭도 없으면(닫기·Show Source) 잊는다. 그룹 간 이동은 탭이 남아 있으므로 유지. 세션 전환은 언마운트가
+  // 아니다 (ticket session-tab-editor-persist) — 세션이 닫힐 때는 탭이 남은 채라 위치가 남는다 (previewScroll 의 ponytail)
   const id = `preview:${props.path}`;
   const alive = editors.groups.some((g) => g.tabs.some((t) => t.id === id || t.cards?.tabs.some((c) => c.id === id)));
   if (!alive) forgetPreviewScroll(session, props.path);

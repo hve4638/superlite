@@ -128,11 +128,11 @@ export function sessionsEnabled(): boolean {
   return env.kind !== 'mock';
 }
 
-// 세션 전환 직전 훅 — monaco 가 등록해 활성 세션의 모델 캐시를 전부 버린다
-// (모델은 path 키라 세션 간 충돌 — 새 세션이 doc 스냅샷에서 다시 만든다. undo 는 잃는다)
-let beforeSwitch: (() => void) | null = null;
-export function setBeforeSessionSwitch(fn: () => void): void {
-  beforeSwitch = fn;
+// 세션 컨텍스트 폐기 훅 (탭 닫기·미러 교체) — monaco 가 등록해 그 세션의 모델 캐시를 버린다. 세션 전환은
+// 아무것도 버리지 않는다 — 에디터 영역이 세션마다 살아 있다 (ticket session-tab-editor-persist)
+let sessionDisposer: ((ctx: SessionCtx) => void) | null = null;
+export function setSessionDisposer(fn: (ctx: SessionCtx) => void): void {
+  sessionDisposer = fn;
 }
 
 /** 백엔드 핸들 → 그 세션 탭의 root (강제 정리가 host 를 알아내는 경로). 없으면 null */
@@ -179,7 +179,9 @@ export function withHost(name: string, root: string): string {
 
 function addLocal(tab: SessionTab, backend?: ThinBackend): SessionCtx {
   // 서브 창은 사이드바가 없으니 트리·SCM 은 미룬다 (lazy — 펼칠 때 loadWorkspace, ticket window-detach-reload)
-  const ctx = createSessionCtx(backend ?? env.backendFor(tab), isRemoteEmpty(tab.root) ? 'browse' : subWindow ? 'lazy' : 'full');
+  const ctx = createSessionCtx(
+    backend ?? env.backendFor(tab), isRemoteEmpty(tab.root) ? 'browse' : subWindow ? 'lazy' : 'full', { root: tab.root, session: tab.mirror ?? tab.id },
+  );
   ctxs.set(tab.id, ctx);
   sessions.list.push({ ...tab });
   bindOpenPriority(tab, ctx);
@@ -259,6 +261,7 @@ function removeLocal(id: string): void {
     if (next) activateSession(next.id);
   }
   ctxs.delete(id);
+  sessionDisposer?.(ctx);
   loading.delete(id);
   initFailed.delete(id);
   untrackWorkspace(id);
@@ -292,7 +295,6 @@ export function activateSession(id: string, sync = true): void {
   // 세션 탭을 옮기면 그쪽 플로팅 사이드바는 닫힌 채로 맞춘다 (사용자 결정 2026-09-23) — 떠 있는 패널이
   // 탭 전환만으로 되살아나지 않게. 고정은 레이아웃이라 그대로 둔다
   if (!ctx.workbench.workbench.sideBarPinned) ctx.workbench.workbench.sideBarVisible = false;
-  beforeSwitch?.();
   sessions.activeId = id;
   activeCtx.value = ctx;
   if (sync && multiWindow()) void tauri?.core.invoke('set_active_session', { id });
@@ -498,6 +500,7 @@ function replaceLocal(tab: SessionTab): void {
   const idx = sessions.list.findIndex((t) => t.id === tab.id);
   if (idx !== -1) sessions.list.splice(idx, 1);
   ctxs.delete(tab.id);
+  if (old) sessionDisposer?.(old);
   old?.backend.dispose?.();
   if (!tab.mirror) broadcastPriority(tab.id, null); // 미러가 사라져 자리표시로 — 열 수 없으니 순위 기록을 거둔다
   const ctx = addLocal(tab);
@@ -988,7 +991,7 @@ function openHere(ctx: SessionCtx, req: OpenRequest): unknown {
     switch (req.kind) {
       case 'file': return req.line !== undefined ? e.openFileAt(req.path, req.line) : e.openFile(req.path, { preview: req.preview, focus: req.focus });
       case 'diff': return e.openDiff(req.path, { deleted: req.deleted, commit: req.commit, from: req.from });
-      case 'url': return e.openUrl(req.url);
+      case 'url': return e.openUrl(req.url, { proxy: req.proxy, app: req.app });
       case 'folder': return e.openFolderTab(req.path);
       case 'settings': return e.openSettings();
       case 'downloads': return e.openDownloads();

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted } from 'vue';
+import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue';
 import { workbench, sideBarShown, sideBarPinned, hideFloatingSideBar, activityBarShown } from '../model/workbench';
 import { editors } from '../model/editors';
-import { sessions } from '../model/sessions';
+import { sessionCtxOf, sessions } from '../model/sessions';
+import type { SessionCtx } from '../model/session';
+import { trackForeignDrag } from './editor/tabDnd';
 import { answerConfirm, dialog } from '../model/dialog';
 import { version } from '../model/version';
 import TitleBar from './TitleBar.vue';
@@ -41,20 +43,47 @@ function onWindowResize() {
 }
 onMounted(() => window.addEventListener('resize', onWindowResize));
 onBeforeUnmount(() => window.removeEventListener('resize', onWindowResize));
+// 다른 창의 탭·탐색기 드래그가 이 창에 들어오면 그룹 본문의 드롭 층을 띄운다 (cross-window-editor-drop) — 창에 한 번
+onBeforeUnmount(trackForeignDrag());
+
+// 에디터 영역은 세션마다 하나 (ticket session-tab-editor-persist) — 세션 탭을 처음 클릭할 때 만들고(visited) 그 뒤로는
+// v-show 로 숨길 뿐 지우지 않는다. URL 탭·HTML 미리보기 iframe 과 monaco 인스턴스가 세션 전환을 넘어 산다.
+// 상한은 없다 (사용자 결정 2026-09-24). 키는 컨텍스트 단위 — 같은 세션 id 로 컨텍스트가 바뀌면(서브 창 미러 교체) 새로 만든다
+const visited = reactive(new Set<string>());
+watch(() => sessions.activeId, (id) => visited.add(id), { immediate: true });
+watch(() => sessions.list.map((t) => t.id), (ids) => {
+  for (const id of visited) if (!ids.includes(id)) visited.delete(id);
+});
+const ctxKeys = new WeakMap<SessionCtx, number>();
+let nextCtxKey = 1;
+function ctxKey(ctx: SessionCtx): number {
+  let k = ctxKeys.get(ctx);
+  if (k === undefined) ctxKeys.set(ctx, (k = nextCtxKey++));
+  return k;
+}
+const editorAreas = computed(() =>
+  sessions.list
+    .filter((t) => visited.has(t.id))
+    .flatMap((t) => {
+      const ctx = sessionCtxOf(t.id);
+      return ctx ? [{ id: t.id, ctx, key: ctxKey(ctx) }] : [];
+    }),
+);
 </script>
 
 <template>
   <div class="workbench">
     <TitleBar />
-    <!-- WHY: 세션(탭) 전환마다 본문을 통째로 재마운트한다 — monaco 에디터·트리 스크롤 같은
-         컴포넌트 국소 명령형 상태가 세션을 넘어 새지 않게. 모델 상태는 세션 컨텍스트에
-         남아 있으므로 재마운트가 곧 복원이다 (xterm 은 terminalHost 바인딩 맵이 살아 재부착) -->
-    <div :key="sessions.activeId" class="workbench-middle">
+    <div class="workbench-middle">
       <ActivityBar v-if="activityBarShown()" />
+      <!-- WHY: 사이드바는 세션(탭) 전환마다 재마운트한다 — 트리 스크롤 같은 컴포넌트 국소 명령형 상태가 세션을 넘어
+           새지 않게. 모델 상태는 세션 컨텍스트에 남아 있으므로 재마운트가 곧 복원이다. 에디터 영역은 재마운트하지
+           않는다 — 아래 세션별 EditorArea (ticket session-tab-editor-persist) -->
       <!-- 플로팅(기본): 자리는 0 이고(음수 margin-right 로 자기 폭만큼 상쇄) 편집기 영역 위에 겹쳐 그린다.
            고정(pin)하면 종전처럼 flex 자리를 차지한다 (ticket floating-sidebar) -->
       <div
         v-if="sideBarShown()"
+        :key="sessions.activeId"
         class="sidebar-slot"
         :class="{ floating: !sideBarPinned() }"
         :style="sideBarPinned() ? undefined : { marginRight: `-${workbench.sideBarWidth + FLOAT_GAP}px` }"
@@ -71,7 +100,13 @@ onBeforeUnmount(() => window.removeEventListener('resize', onWindowResize));
            캡처 단계라 편집기·터미널이 이벤트를 삼켜도 잡힌다 -->
       <div class="main-slot" @mousedown.capture="hideFloatingSideBar()">
         <div class="editor-slot">
-          <EditorArea />
+          <EditorArea
+            v-for="a in editorAreas"
+            :key="a.key"
+            v-show="a.id === sessions.activeId"
+            :session-id="a.id"
+            :ctx="a.ctx"
+          />
         </div>
       </div>
     </div>

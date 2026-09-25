@@ -7,7 +7,9 @@
 //! 데몬 — 원격이면 원격 데몬)·SUPERLITE_SESSION(폴백)과 자기 tty (데몬 resolve_requester 가
 //! "지금 이 터미널을 보는 세션" 을 고른다). 데몬 바이너리와 별개의 소형 바이너리 — 데몬 옆
 //! `cli/` 폴더에 `superlite` 와 `sl` 링크로 놓이고 데몬이 그 폴더를 PATH 앞에 넣는다.
-//! 종료 코드: 0 성공(result 가 문자열이면 stdout 에), 1 에러(stderr), 2 사용법.
+//! 종료 코드: 0 성공(result 가 문자열이면 stdout 에), 1 에러(stderr), 2 사용법, 3 연결 불가 — SUPERLITE_SOCK 없음·소켓 접속
+//! 실패·데몬이 code "unreachable" 로 답한 경우(세션 없음·프론트 미접속·요청 중 프론트 이탈). 훅·스크립트가 "superlite 안인가"
+//! 를 동사 실패와 구분하기 위한 것이고 `superlite ping` 이 그 판정용 동사다 (사용자 결정 2026-09-24).
 //!
 //! 예외 동사 `agent-event` (ticket agent-hooks-status): 에이전트 훅(Claude Code hooks 등)이 부른다.
 //! frontRequest 가 아니라 데몬 직접 요청 `agentEvent` 로 간다 — 상태는 응답이 필요 없고 그 tmux 세션을
@@ -20,6 +22,8 @@ use std::time::Duration;
 
 /// 프론트에 닿지 못할 때(앱 터미널 밖)의 사용법 — 동사 목록은 프론트만 안다
 const USAGE: &str = "Usage: superlite <verb> [args...]  (superlite --help inside a superlite terminal lists the verbs)";
+/// 연결 불가 종료 코드 — 1(동사 에러)·2(사용법)와 구분
+const UNREACHABLE: i32 = 3;
 
 fn main() {
     let mut args = std::env::args().skip(1);
@@ -44,7 +48,7 @@ fn main() {
             std::process::exit(2);
         }
         eprintln!("superlite: SUPERLITE_SOCK 없음 — superlite 앱의 터미널 안에서만 쓸 수 있다");
-        std::process::exit(1);
+        std::process::exit(UNREACHABLE);
     };
     let session = std::env::var("SUPERLITE_SESSION").ok();
     let tty = ctty_name();
@@ -63,7 +67,7 @@ fn main() {
         Ok(l) => l,
         Err(e) => {
             eprintln!("superlite: 데몬 접속 실패 {sock}: {e}");
-            std::process::exit(1);
+            std::process::exit(UNREACHABLE);
         }
     };
     let resp: serde_json::Value = match serde_json::from_str(&line) {
@@ -75,7 +79,7 @@ fn main() {
     };
     if let Some(e) = resp["error"].as_str() {
         eprintln!("superlite: {e}");
-        std::process::exit(1);
+        std::process::exit(if resp["code"].as_str() == Some("unreachable") { UNREACHABLE } else { 1 });
     }
     if let Some(s) = resp["result"].as_str() {
         println!("{s}");

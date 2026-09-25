@@ -49,6 +49,7 @@ mod agent;
 mod app;
 mod clean;
 mod front;
+mod proc;
 mod req;
 mod term;
 mod tmux;
@@ -189,6 +190,35 @@ async fn tmux_request(method: &str, p: &Value, root: Option<&Path>, tmux_id: Opt
         }
     }
 }
+
+/// 에이전트 하네스가 자기 자식에 심는 표식 환경변수 — 데몬이 띄우는 모든 자식(tmux 서버·plain 셸·앱 헬퍼·procRun)에서 뺀다
+/// (2026-09-25 사용자 결정). 데몬(또는 relay·tmux 서버)을 claude 세션 안에서 띄우면 이 변수가 카드 셸까지 내려가, 카드에서 뜬
+/// claude 가 자기를 그 세션의 자식으로 여긴다 — "Transcript saving is off (CLAUDE_CODE_CHILD_SESSION)" 경고·기록 미저장·부모
+/// 세션의 메시징 소켓·effort 상속. 접두 전체(`CLAUDE_*`·`CODEX_*`)를 지우지 않는 이유: CLAUDE_CONFIG_DIR·CODEX_HOME·
+/// OPENCODE_CONFIG 처럼 사용자가 셸 밖(Windows 시스템 환경 등)에서 준 설정 변수도 같은 접두라 잃는다. 목록은 실측 —
+/// claude 2.1.281 의 Bash 자식 env, codex 0.153 `codex exec` 의 셸 env, gemini-cli 의 shell 도구(GEMINI_CLI=1). 표식이
+/// 늘면 여기에 더한다
+const HARNESS_MARKERS: &[&str] = &[
+    // claude code
+    "CLAUDECODE",
+    "CLAUDE_CODE_CHILD_SESSION",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_SESSION_ATTENDED",
+    "CLAUDE_CODE_MESSAGING_SOCKET",
+    "CLAUDE_CODE_MESSAGING_TOKEN",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_EXECPATH",
+    "CLAUDE_PID",
+    "CLAUDE_EFFORT",
+    // codex
+    "CODEX_CI",
+    "CODEX_SESSION_ID",
+    "CODEX_THREAD_ID",
+    "CODEX_MANAGED_BY_NPM",
+    "CODEX_MANAGED_PACKAGE_ROOT",
+    // gemini cli
+    "GEMINI_CLI",
+];
 
 fn err<E: std::fmt::Display>(e: E) -> String {
     e.to_string()
@@ -852,7 +882,7 @@ async fn handle_conn(
                             front::request(&s.pending, &s.sink, &tx, id, p["method"].as_str().unwrap_or(""), params)
                         }
                         None => {
-                            let _ = tx.send(json!({"id": id, "error": "세션 없음"}).to_string());
+                            let _ = tx.send(json!({"id": id, "error": "세션 없음", "code": front::UNREACHABLE}).to_string());
                         }
                     }
                 });
@@ -935,6 +965,20 @@ async fn handle_conn(
                 let (tx, sessions) = (tx.clone(), sessions.clone());
                 tokio::spawn(async move {
                     let msg = match app::request(&method, &params, &root, &sessions).await {
+                        Ok(v) => json!({"id": id, "result": v}),
+                        Err(e) => json!({"id": id, "error": e}),
+                    };
+                    let _ = tx.send(msg.to_string());
+                });
+            }
+            // 한 번 실행하고 끝나는 명령 (와이어 v31, proc 모듈) — procRun{command, cwd?} → {code, stdout, stderr, truncated}.
+            // attach 된 연결만 (cwd 의 상대 기준이 세션 root). 프로세스 대기라 태스크
+            "procRun" => {
+                let Some(root) = session_root(&cleanup, &tx, &req["id"]) else { continue };
+                let (id, params) = (req["id"].clone(), req["params"].clone());
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let msg = match proc::run(&params, &root).await {
                         Ok(v) => json!({"id": id, "result": v}),
                         Err(e) => json!({"id": id, "error": e}),
                     };

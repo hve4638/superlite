@@ -1,10 +1,12 @@
 <script setup lang="ts">
 // 플러그인 뷰 (ticket plugin-core) — VS Code Extensions 뷰 자리. model/plugin.plugins 목록을 행으로: 이름·버전·dev 표식·
 // 상태, hover 액션으로 켜고 끄기(다음 로드부터). 우클릭 메뉴는 Enable/Disable·Reload Plugins. 개발 폴더 목록은 설정 탭
-// (사용자 결정 2026-09-23 — 설정 탭 절 대신 액티비티바 항목)
+// (사용자 결정 2026-09-23 — 설정 탭 절 대신 액티비티바 항목). 맨 아래 Built-in 절은 앱에 동봉된 플러그인(plugins.bundled)
+// 으로 Install/Uninstall — 설치는 설치 폴더로 복사라 위 절에 보통 플러그인으로 나타난다 (ticket orchestration-plugin)
 import { computed } from 'vue';
-import { loadPlugins, plugins, pluginsEnabled, setPluginEnabled, type PluginRecord } from '../../model/plugin';
+import { loadPlugins, plugins, pluginsEnabled, setBundledInstalled, setPluginEnabled, type BundledRecord, type PluginRecord } from '../../model/plugin';
 import { saveSettings } from '../../model/settings';
+import { errText, notify } from '../../model/notifications';
 import { openSettings } from '../../model/editors';
 import { openContextMenu } from '../../model/workbench';
 
@@ -19,6 +21,10 @@ const sections = computed(() => [
 function toggle(p: PluginRecord): void {
   setPluginEnabled(p.id, p.status === 'disabled');
   void saveSettings().then(loadPlugins);
+}
+
+function toggleBundled(b: BundledRecord): void {
+  setBundledInstalled(b.name, !b.installed).catch((e) => notify('error', `${b.installed ? 'Uninstall' : 'Install'} failed: ${errText(e)}`));
 }
 
 function tooltip(p: PluginRecord): string {
@@ -77,6 +83,28 @@ function onContextMenu(e: MouseEvent, p: PluginRecord): void {
             :class="{ primary: p.status === 'disabled' }"
             @click.stop="toggle(p)"
           >{{ p.status === 'disabled' ? 'Enable' : 'Disable' }}</button>
+        </div>
+      </template>
+      <template v-if="plugins.bundled.length > 0">
+        <div class="section builtin">
+          <span class="section-name">Built-in</span>
+          <span class="count">{{ plugins.bundled.length }}</span>
+        </div>
+        <div v-for="b in plugins.bundled" :key="b.name" class="row" :title="`${b.dir}\n${b.error ?? ''}`">
+          <span class="codicon codicon-extensions type-icon" />
+          <div class="main">
+            <div class="line1">
+              <span class="row-name">{{ b.id }}</span>
+              <span v-if="b.version" class="ver">{{ b.version }}</span>
+            </div>
+            <div class="line2">
+              <span class="pill" :class="b.installed ? 'active' : 'disabled'">{{ b.installed ? 'installed' : 'not installed' }}</span>
+              <span v-if="b.error" class="err">{{ b.error }}</span>
+            </div>
+          </div>
+          <button class="btn" :class="{ primary: !b.installed }" :disabled="b.error !== undefined" @click.stop="toggleBundled(b)">
+            {{ b.installed ? 'Uninstall' : 'Install' }}
+          </button>
         </div>
       </template>
     </div>

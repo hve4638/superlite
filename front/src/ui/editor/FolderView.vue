@@ -2,13 +2,13 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { DirEntry } from '../../backend/types';
 import {
-  editors, folderPrefs, navigateFolderTab, openFile, setFolderSort, setFolderStyle, toggleFolderPreviewPane,
+  folderPrefs, toggleFolderPreviewPane,
   type FolderStyle, type FolderTab,
 } from '../../model/editors';
-import { acquireDir, files, folderParent, isAbsPath, releaseDir, toAbsPath, toWorkspacePath } from '../../model/files';
+import { folderParent, isAbsPath, toAbsPath, toWorkspacePath } from '../../model/files';
 import { openFolder } from '../../model/host';
-import { createDir, createFile, deleteEntry, renameEntry, undoFileOp } from '../../model/fileops';
-import { openContextMenu, workbench, type ContextMenuItem } from '../../model/workbench';
+import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
+import { useSessionScope } from './sessionScope';
 import FolderColumn, { type ColumnRow } from './FolderColumn.vue';
 import FolderDetails from './FolderDetails.vue';
 import FolderIcons from './FolderIcons.vue';
@@ -29,6 +29,12 @@ import { endEditorDrag, startFileDrag } from './tabDnd';
 // Alt+↑ 위로, F2·Delete·Ctrl+Z 는 fileops. 워크스페이스 밖(절대 경로)에서는 파일 조작이 없다.
 // ponytail: 다중 선택·숨김 토글·썸네일 없음, 탐색기 트리 선택과 동기화하지 않는다
 const props = defineProps<{ groupId: number; tabId: string; path: string }>();
+// 자기 세션의 editors·files·fileops·workbench (ticket session-tab-editor-persist)
+const { ctx } = useSessionScope();
+const { editors, navigateFolderTab, openFile, setFolderSort, setFolderStyle } = ctx.editors;
+const { files, acquireDir, releaseDir } = ctx.files;
+const { createDir, createFile, deleteEntry, renameEntry, undoFileOp } = ctx.fileops;
+const workbench = ctx.workbench.workbench;
 
 const tab = computed(() => editors.groups.find((g) => g.id === props.groupId)?.tabs.find((t) => t.id === props.tabId) as FolderTab | undefined);
 const style = computed<FolderStyle>(() => tab.value?.style ?? 'columns');

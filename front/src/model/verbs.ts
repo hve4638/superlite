@@ -57,11 +57,13 @@ export function createVerbsApi(id: string): PluginVerbs {
     register(def) {
       register({ ...def, run: (a, c) => def.run(a, c) }, id);
     },
-    run(name, argv = []) {
+    // as 가 있으면 그 요청자(자기 동사의 run 이 받은 VerbContext)로 — card.new 처럼 요청자 tmux 가 필요한 동사를 플러그인 동사가
+    // 이어 부를 수 있다 (ticket orchestration-plugin: orchestrate 가 요청자 옆에 카드를 만든다). 없으면 워크스페이스 루트·tmux null
+    run(name, argv = [], as) {
       const ctx = activeSessionCtx();
       const tab = sessions.list.find((t) => t.id === sessions.activeId);
       if (ctx === null || tab === undefined) throw new Error('no active session');
-      return dispatch(tab, ctx, name, { args: argv, cwd: ctx.workbench.workbench.rootPath });
+      return dispatch(tab, ctx, name, { args: argv, cwd: as?.cwd ?? ctx.workbench.workbench.rootPath, tmux: as?.tmux ?? undefined });
     },
   };
 }

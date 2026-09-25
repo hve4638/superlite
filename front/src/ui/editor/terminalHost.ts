@@ -12,7 +12,7 @@ import { allSessionCtxs, allTerminals } from '../../model/sessions';
 import { savePasteImages } from '../../model/fileops';
 import { isShellSkippingChord } from '../../model/commands';
 import { imeProbe, openUrl } from '../../model/window';
-import { registerPathLinks } from './terminalPathLinks';
+import { registerHostPortLinks, registerPathLinks } from './terminalPathLinks';
 import { TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE, TERMINAL_LINE_HEIGHT } from '../../theme/fonts';
 
 // xterm 바인딩 — 터미널 인스턴스 id(페이지 전역 유일) 키의 모듈 맵. TerminalView 가 마운트될 때
@@ -357,6 +357,8 @@ function open(inst: TerminalInstance, b: Binding): void {
   new WebLinksAddon((e, uri) => {
     if (e.ctrlKey || e.metaKey) openUrl(uri);
   }).activate(linkTerm);
+  // 스킴 없는 `127.0.0.1:5173`·`localhost:3000` (ticket remote-port-forward) — addon 은 스킴 필수라 못 잡는다
+  registerHostPortLinks(linkTerm, term, openUrl);
   // 경로 링크 (ticket terminal-path-links) — 같은 래퍼를 타므로 조작이 URL 링크와 같다. URL 제공자가 먼저
   // 등록돼 같은 자리에 둘 다 걸리면 xterm 은 먼저 등록된 쪽을 쓴다
   registerPathLinks(linkTerm, term, inst);

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { editors } from '../../model/editors';
 import CardNotices from './CardNotices.vue';
+import { useSessionScope } from './sessionScope';
 import { TERMINAL_BACKGROUND, attachTerminal, fitTerminal, focusTerminal } from './terminalHost';
 
 // 터미널 탭의 본문 — xterm 은 terminalHost 의 바인딩이 소유하고 여기는 붙이고 크기를 맞출 뿐.
@@ -9,6 +9,8 @@ import { TERMINAL_BACKGROUND, attachTerminal, fitTerminal, focusTerminal } from 
 // active: 이 터미널이 활성 그룹의 활성 탭(덱이면 활성 덱의 활성 카드)인가 — TabBody 가 계산한다. 마운트돼 있다는 것이
 // 곧 자기 목록의 활성 탭이라는 뜻이므로 목록의 활성 여부만 받으면 된다
 const props = defineProps<{ term: number; active: boolean }>();
+const scope = useSessionScope();
+const editors = scope.ctx.editors.editors;
 
 const host = ref<HTMLElement | null>(null);
 let ro: ResizeObserver | null = null;
@@ -38,6 +40,15 @@ watch(
     if (!on) return;
     editors.pendingFocus = false;
     focusTerminal(props.term);
+  },
+);
+
+// 세션 탭 전환으로 이 세션이 다시 활성이 되면 활성 터미널에 포커스 — 종전 재마운트가 하던 일 (ticket session-tab-editor-persist).
+// 숨겨졌다 보이는 크기 변화는 ResizeObserver 가 fit 한다
+watch(
+  () => scope.active() && props.active,
+  (on) => {
+    if (on) void nextTick(() => focusTerminal(props.term));
   },
 );
 

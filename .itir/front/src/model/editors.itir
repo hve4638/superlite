@@ -25,6 +25,7 @@ export type DeckTab
 export type Card
 export type CardSet
 export type TabHolder
+// UrlTab: URL 탭 — url 은 사용자가 입력한 주소, proxy?(ticket remote-port-forward) 는 데몬 위치 기준 접속 토글 — 켜면 UrlView 가 relay 포워드(model/forward)를 거쳐 127.0.0.1:N 을 프레임에 넣고 주소칸은 원래 URL. 원격 세션의 앱에서만 의미. 창 이동·워크스페이스 복원에 실린다 (포워드 주소는 싣지 않는다 — 복원 때 다시 연다). app?(ticket plugin-url-app) 는 이 탭을 연 url 앱의 키 `<plugin>/<app>` — pluginApps 가 stop 때 이 값으로 찾아 닫는다, 복원에 실린다
 export type UrlTab
 export type SettingsTab
 export type DownloadsTab
@@ -44,8 +45,10 @@ export type TabHandoff
 export val editors
 export val HEX_CHUNK
 
-export fn createEditors(backend, isActive?) {
-  role: 세션별 에디터 모듈 생성 (터미널 헬퍼: openTerminalTab(at.host 면 그 탭의 카드, 아니면 새 덱 탭의 첫 카드)·closeTerminalTabs(카드 닫기 — 덱의 마지막 카드면 탭도)·renameTerminalTab(tmux 세션 이름 — 카드 이름, 덱 제목 갱신)·setDeckName(덱 탭의 deckName 반영 + 제목 갱신 — model/terminal 의 syncTitles 가 tmux 목록의 deckName 을 폴링마다 맞춘다)·focusTerminalTab(사이드바에서 열린 세션 선택)) — isActive 는 이 세션이 활성인지 (기본 항상 참) — monaco 훅(applyExternalEdit·disposeModels)이 세션 공용 슬롯이라 배경 세션의 문서 변경이 활성 세션의 monaco 를 건드리지 않도록 훅 호출을 막는 교차 세션 불변식. 그룹·배치·문서가 팩토리 클로저에 산다 (undo 이력은 monaco 모델 소유 — 창 이동·복원에서 잃는다). 창 이동(앱): snapshot/restore 는 세션 통째(그룹·배치·문서 버퍼 — JSON 왕복, undo·커서는 잃는다), takeTabForHandoff 는 탭 하나를 닫기 확인·이력 없이 떼어 탭+문서 버퍼로 만든다(마지막 참조면 버퍼·monaco 모델 폐기, 빈 그룹 접기; 터미널 탭은 탭만 떼고 문서 정리 없음 — PTY 몫은 sessions 가 terminals.snapshot/release 로), acceptTab 은 넘어온 탭을 그룹/index 에 붙인다 (이쪽에 같은 문서가 열려 있으면 이쪽 버퍼 유지, 버퍼 없는 탭은 디스크에서 열기, hex·folder 탭은 문서 없이 붙이고 뷰가 다시 읽는다; 터미널 탭은 받지 않는다 — adoptTerminals 가 새 인스턴스로 탭을 다시 연다). restore 는 스냅샷의 터미널 탭을 걷어낸다 — 인스턴스 id 가 창마다 달라 adoptTerminals 가 새로 연다 (그로 인해 비게 된 그룹만 접고, 원래 빈 그룹은 배치의 일부라 남긴다 — 스냅샷에는 빈 그룹(tabs [])·잠금(locked)이 그대로 실린다). hydrate 는 워크스페이스 상태 복원(workspaceState.restoreWorkspace)의 문서 채우기 — restore 로 세운 껍데기 탭 중 문서가 필요한 것(file·preview·삭제 아닌 diff)을 활성 탭부터 순차로 읽고(탭마다 loadingTabs 진행선), 읽기 실패한 탭은 걷어내 이름 목록으로 돌려준다. editors.viewStates(markRaw Map, path → monaco 뷰 상태)는 MonacoHost 가 커서·스크롤마다 적고 모델을 끼운 뒤 되돌린다 — 탭 전환에도 커서가 유지되고 워크스페이스 저장에 실린다. 터미널 탭(TerminalTab — 'terminal:'+인스턴스 id, path 없음, terminal-usability 2026-09-07)은 인스턴스 전용 API 로만 다룬다 (shim 없음, 같은 세션의 createTerminals 가 쓴다): openTerminalTab(term, name, at?) 은 탭을 at 그룹·index(창 간 드롭 위치, 없으면 활성 그룹 끝)에 연다, closeTerminalTabs(term) 은 셸 종료·세션 회수의 탭 몫으로 모든 그룹에서 닫는다 — 단 탭 자리를 맡은 터미널에 카드가 남아 있으면 닫지 않고 promoteCard: 카드 하나(터미널 카드 우선)가 그 자리의 탭이 되고 나머지 카드는 그대로 붙는다 (ticket card-hierarchy, 사용자 결정 2026-09-22 — 덱은 어느 카드가 죽어도 남는다; 탭 × 는 이 길이 아니라 덱 통째 detach), setTerminalCloser(fn) 은 탭 × (closeTab) 가 PTY 를 정리할 훅 등록 — editors 가 terminal 모듈을 모르기 위한 seam (이동·핸드오프의 takeTab 은 부르지 않는다). setRemoteOpener(fn) 은 다른 창으로 열기 넘김 훅 등록 (ticket editor-group-open-priority, 다중 창) — 그룹을 지정하지 않은 열기(OpenRequest — openFile·openFileAt·openDiff·openUrl·openFolderTab·openSettings·openDownloads; 자기 탭을 바꾸는 openHex·openHtmlPreview 는 제외)가 시작에서 훅을 부르고(이 창보다 순위가 높은 다른 창이 있는지는 sessions 가 판단) true 면 넘긴 것이라 여기서 열지 않는다, sessions.bindOpenPriority 가 컨텍스트마다 건다 (같은 seam 꼴)
+export type EditorsState
+
+export fn createEditors(backend) {
+  role: 세션별 에디터 모듈 생성 (터미널 헬퍼: openTerminalTab(at.host 면 그 탭의 카드, 아니면 새 덱 탭의 첫 카드)·closeTerminalTabs(카드 닫기 — 덱의 마지막 카드면 탭도)·renameTerminalTab(tmux 세션 이름 — 카드 이름, 덱 제목 갱신)·setDeckName(덱 탭의 deckName 반영 + 제목 갱신 — model/terminal 의 syncTitles 가 tmux 목록의 deckName 을 폴링마다 맞춘다)·focusTerminalTab(사이드바에서 열린 세션 선택)) — monaco 훅(applyExternalEdit·disposeModels)은 세션 공용 슬롯이지만 첫 인자로 이 세션의 editors 상태 객체(EditorsState)를 넘겨 어느 세션의 모델인지 가린다 — 모델 캐시가 세션별이라(ticket session-tab-editor-persist) 배경 세션의 문서 변경도 자기 모델에 바로 반영된다. 그룹·배치·문서가 팩토리 클로저에 산다 (undo 이력은 monaco 모델 소유 — 창 이동·복원에서 잃는다). 창 이동(앱): snapshot/restore 는 세션 통째(그룹·배치·문서 버퍼 — JSON 왕복, undo·커서는 잃는다), takeTabForHandoff 는 탭 하나를 닫기 확인·이력 없이 떼어 탭+문서 버퍼로 만든다(마지막 참조면 버퍼·monaco 모델 폐기, 빈 그룹 접기; 터미널 탭은 탭만 떼고 문서 정리 없음 — PTY 몫은 sessions 가 terminals.snapshot/release 로), acceptTab 은 넘어온 탭을 그룹/index 에 붙인다 (이쪽에 같은 문서가 열려 있으면 이쪽 버퍼 유지, 버퍼 없는 탭은 디스크에서 열기, hex·folder 탭은 문서 없이 붙이고 뷰가 다시 읽는다; 터미널 탭은 받지 않는다 — adoptTerminals 가 새 인스턴스로 탭을 다시 연다). restore 는 스냅샷의 터미널 탭을 걷어낸다 — 인스턴스 id 가 창마다 달라 adoptTerminals 가 새로 연다 (그로 인해 비게 된 그룹만 접고, 원래 빈 그룹은 배치의 일부라 남긴다 — 스냅샷에는 빈 그룹(tabs [])·잠금(locked)이 그대로 실린다). hydrate 는 워크스페이스 상태 복원(workspaceState.restoreWorkspace)의 문서 채우기 — restore 로 세운 껍데기 탭 중 문서가 필요한 것(file·preview·삭제 아닌 diff)을 활성 탭부터 순차로 읽고(탭마다 loadingTabs 진행선), 읽기 실패한 탭은 걷어내 이름 목록으로 돌려준다. editors.viewStates(markRaw Map, path → monaco 뷰 상태)는 MonacoHost 가 커서·스크롤마다 적고 모델을 끼운 뒤 되돌린다 — 탭 전환에도 커서가 유지되고 워크스페이스 저장에 실린다. 터미널 탭(TerminalTab — 'terminal:'+인스턴스 id, path 없음, terminal-usability 2026-09-07)은 인스턴스 전용 API 로만 다룬다 (shim 없음, 같은 세션의 createTerminals 가 쓴다): openTerminalTab(term, name, at?) 은 탭을 at 그룹·index(창 간 드롭 위치, 없으면 활성 그룹 끝)에 연다, closeTerminalTabs(term) 은 셸 종료·세션 회수의 탭 몫으로 모든 그룹에서 닫는다 — 단 탭 자리를 맡은 터미널에 카드가 남아 있으면 닫지 않고 promoteCard: 카드 하나(터미널 카드 우선)가 그 자리의 탭이 되고 나머지 카드는 그대로 붙는다 (ticket card-hierarchy, 사용자 결정 2026-09-22 — 덱은 어느 카드가 죽어도 남는다; 탭 × 는 이 길이 아니라 덱 통째 detach), setTerminalCloser(fn) 은 탭 × (closeTab) 가 PTY 를 정리할 훅 등록 — editors 가 terminal 모듈을 모르기 위한 seam (이동·핸드오프의 takeTab 은 부르지 않는다). setRemoteOpener(fn) 은 다른 창으로 열기 넘김 훅 등록 (ticket editor-group-open-priority, 다중 창) — 그룹을 지정하지 않은 열기(OpenRequest — openFile·openFileAt·openDiff·openUrl·openFolderTab·openSettings·openDownloads; 자기 탭을 바꾸는 openHex·openHtmlPreview 는 제외)가 시작에서 훅을 부르고(이 창보다 순위가 높은 다른 창이 있는지는 sessions 가 판단) true 면 넘긴 것이라 여기서 열지 않는다, sessions.bindOpenPriority 가 컨텍스트마다 건다 (같은 seam 꼴)
 }
 export fn activeGroup() -> EditorGroup {
   role: 활성 에디터 그룹
@@ -85,11 +88,14 @@ export fn setFolderSort(groupId, tabId, key) {
 export fn urlTabName(url) {
   role: URL 탭 이름 — 스킴을 뗀 주소, 빈 주소는 'New Tab'
 }
-export fn openUrl(url?) {
-  role: URL 탭('url:'+난수, ticket browser-tab-iframe) 열기 — 활성 그룹 끝에 새 탭, url 없으면 빈 탭(UrlView 가 주소칸에 포커스). 같은 URL 이 열려 있어도 새로 연다 — 주소칸으로 url 이 바뀌므로 id 에 url 을 넣지 않고 중복 판정도 없다. 문서 없음(path '') — 닫기는 최근 닫은 탭 이력 밖, 핸드오프는 탭만(url 이 실린다), acceptTab 은 hex·folder 처럼 문서 없이 붙인다, 워크스페이스 저장·복원에는 그대로 실린다(hydrate 대상 아님). 팔레트 'View: Open URL...' 이 진입점
+export fn openUrl(url?, opts?) {
+  role: opts.proxy 면 데몬 위치 접속 토글을 켠 채 연다 (UrlTab.proxy, ticket remote-port-forward), opts.app 은 UrlTab.app 으로 (plugin-url-app, OpenRequest 에도 실려 다른 창으로 넘어간다) — 프로그램 진입로 하나: 터미널 Ctrl+클릭(window.openUrl)·팔레트·plugin-url-app 이 이것을 부른다, 기본값은 호출자가 forward.forwardSupported(root) 로. URL 탭('url:'+난수, ticket browser-tab-iframe) 열기 — 활성 그룹 끝에 새 탭, url 없으면 빈 탭(UrlView 가 주소칸에 포커스). 같은 URL 이 열려 있어도 새로 연다 — 주소칸으로 url 이 바뀌므로 id 에 url 을 넣지 않고 중복 판정도 없다. 문서 없음(path '') — 닫기는 최근 닫은 탭 이력 밖, 핸드오프는 탭만(url 이 실린다), acceptTab 은 hex·folder 처럼 문서 없이 붙인다, 워크스페이스 저장·복원에는 그대로 실린다(hydrate 대상 아님). 팔레트 'View: Open URL...' 이 진입점
 }
 export fn navigateUrlTab(tabId, url) {
   role: URL 탭 주소칸 확정 — 탭의 url·name 만 바꾼다. iframe 교체는 UrlView 가 url 을 지켜보다 한다
+}
+export fn setUrlTabProxy(tabId, on) {
+  role: URL 탭의 데몬 위치 접속 토글 (ticket remote-port-forward) — 값만 바꾼다. 포워드 열기·닫기는 UrlView 가 proxy 를 지켜보다 한다
 }
 export val urlDiag
 export fn markUrlTabOpen(tabId) {
@@ -193,7 +199,7 @@ export fn updateContent(path, content) {
   role: 버퍼 갱신 + 파생 dirty 를 모든 탭에 전파
 }
 export fn setApplyExternalEdit(fn) {
-  role: 외부 변경을 monaco 모델에 편집으로 반영하는 훅 등록 — model 이 UI 를 모르기 위한 seam
+  role: 외부 변경을 monaco 모델에 편집으로 반영하는 훅 등록 — model 이 UI 를 모르기 위한 seam. fn(state: EditorsState, path, content) — state 가 세션의 모델 캐시를 고른다
 }
 export fn reloadDocFromDisk(path, r: FileContent) {
   role: 외부 변경 반영 — 깨끗한 문서만 조용히 재로드, 내용 같아도 etag 는 갱신 (스퓨리어스 충돌 방지). unopenable 전이(텍스트↔이진·크기 초과)도 여기서 반영 — 사유를 최신화하고 내용은 '' 로 수렴. 이미지 경로는 base64 재갱신만 한다 (호출측 watch 가 encoding=base64 로 읽어 온다는 전제)
@@ -212,7 +218,7 @@ export fn remapPaths(from, to) {
   role: 파일/디렉토리 rename 반영 — docs 키·탭 id/path/name 을 새 경로로 이관 (내용·dirty·etag 유지). monaco 모델은 훅으로 버리고 doc 스냅샷에서 재생성
 }
 export fn setDisposeModels(fn) {
-  role: rename/delete 시 monaco 모델을 버리는 훅 등록 — setApplyExternalEdit 와 같은 seam
+  role: rename/delete 시 monaco 모델을 버리는 훅 등록 — setApplyExternalEdit 와 같은 seam (fn(state, path))
 }
 export fn setOrphaned(path, on) {
   role: 외부 삭제 표시 토글 — watch 의 실존 재검증이 세우고, 재생성·저장 성공이 내린다

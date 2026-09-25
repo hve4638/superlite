@@ -11,6 +11,8 @@ import { activeSessionEmpty, cycleSession, sessionsEnabled } from './sessions';
 import { imeProbe, inApp, reloadWindow, zoomWindow } from './window';
 import { showAbout } from './version';
 import { toggleVimMode, vimAvailable } from './nvim';
+import { forwardSupported } from './forward';
+import { ctx } from './ctx';
 
 export interface Command {
   id: string;
@@ -111,7 +113,8 @@ export function installKeybindings(target: Window): void {
 
 export function setupCommands(): void {
   // URL 탭 (ticket browser-tab-iframe) — 빈 탭을 열고 주소칸에 포커스. 입력 대화상자 대신 탭 자체의 주소칸이 입력처
-  register({ id: 'view.openUrl', title: 'View: Open URL...', run: () => openUrl() });
+  // 원격 세션의 앱은 데몬 위치 접속 토글을 켠 빈 탭 (ticket remote-port-forward — 기본 켬)
+  register({ id: 'view.openUrl', title: 'View: Open URL...', run: () => openUrl('', { proxy: forwardSupported(ctx().root) }) });
   // 사용자 설정 (ticket user-settings) — 폼 탭과 JSON 원문 탭 (VS Code 의 두 명령과 같은 이름)
   register({ id: 'preferences.openSettings', title: 'Preferences: Open Settings', run: () => openSettings() });
   register({ id: 'downloads.showAll', title: 'Downloads: Show All Downloads', run: () => showAllDownloads() });

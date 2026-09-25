@@ -4,6 +4,7 @@ import { flushAllWorkspaces } from './workspaceState'
 import { errText, notify } from './notifications'
 import { ctx } from './ctx'
 import { urlTargetOf } from './settings'
+import { forwardSupported } from './forward'
 role: Tauri 창 제어 (앱 전용) — withGlobalTauri 전역(__TAURI__)으로 현재 창의 최소화·최대화 토글·닫기·줌을 노출하고, resize 이벤트로 최대화 상태를 추적한다 (최대화/복원 아이콘 전환용). windowLabel 은 이 창의 Tauri label(부팅 정보 boot.window) — 창 간 탭 이동에서 출처·대상 주소. 브라우저에서는 inApp=false·windowLabel null 이고 TitleBar 가 창 제어 버튼 자체를 숨긴다. ownerWindow 는 서브 창(에디터·터미널 탭 분리로 생긴 창)의 소속 메인 label(부팅 정보 boot.owner), subWindow 는 그 유무 — 메인 창(첫 창·세션 탭 분리 창)·웹·mock 은 null (decision/workspace-session-tabs.md 2026-09-08 개정). bootActiveSession 은 부팅 시 묶음의 활성 세션(부팅 정보 boot.active — 페이지 로드마다 native 에 묻는 값이라 창 새로고침 뒤에도 리로드 전 활성 탭이다). destroyWindow 는 onCloseRequested 를 거치지 않는 파괴, onWindowCloseRequested 는 X·OS 닫기 요청을 막고 핸들러를 부른다 — 서브 창이 탭을 메인에 되돌린 뒤 닫는 경로
 
 export val inApp
@@ -28,7 +29,7 @@ export fn clearWebviewCache() {
   role: 웹뷰 캐시 비우기 (app/src/main clear_webview_cache) — URL 탭 새로고침의 Ctrl+클릭이 프레임 재생성 전에 기다린다. cross-origin 프레임은 부모가 캐시 무시 재로드를 시킬 수 없어 캐시 자체를 비우는 길밖에 없다. Windows 앱만 실제로 비운다 — 웹·리눅스는 무동작(그냥 재생성), 그 환경은 dev 확인용이라 여기까지 (사용자 결정 2026-09-13). 범위는 웹뷰 프로필 전체
 }
 export fn openUrl(url) {
-  role: URL 열기의 단일 진입점 (터미널 링크 Ctrl+클릭 ticket terminal-links, 앞으로 생길 링크) — 사용자 설정의 분기 규칙(settings.urlTargetOf, ticket user-settings)이 내부면 활성 세션의 URL 탭(ctx().editors.openUrl), 외부면 openExternal
+  role: URL 열기의 단일 진입점 (터미널 링크 Ctrl+클릭 ticket terminal-links, 앞으로 생길 링크) — 사용자 설정의 분기 규칙(settings.urlTargetOf, ticket user-settings)이 내부면 활성 세션의 URL 탭(ctx().editors.openUrl — 원격 세션의 앱이면 proxy 켬, forward.forwardSupported(ctx().root), ticket remote-port-forward), 외부면 openExternal 에 원래 주소 그대로 — 원격 세션이어도 설정을 존중한다, 탭이 없으면 포워드 수명을 묶을 곳이 없다 (사용자 결정 2026-09-24)
 }
 export fn zoomWindow(action) {
   role: 이 창의 웹뷰 줌 — native set_zoom 커맨드 호출 ('in'·'out'·'reset'). 레벨·저장·적용은 native 몫이고 부른 창에만 적용된다 (app/src/main set_zoom, ticket zoom-per-window). 웹은 무동작

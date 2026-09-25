@@ -29,6 +29,11 @@ export interface SessionSnapshot {
 
 export interface SessionCtx {
   backend: ThinBackend;
+  /** 세션 탭의 root (원격이면 ssh://host/…) — 없으면 null. 세션 자신을 아는 모듈(포트 포워드 등)이 sessions 를 import 하지
+   *  않고(순환) 읽는 값 */
+  root: string | null;
+  /** 데몬 세션 id — relay /ws?session= 의 값 (서브 창은 미러 id). relay 자원(포워드)의 세션 키 */
+  session: string;
   files: ReturnType<typeof createFiles>;
   editors: ReturnType<typeof createEditors>;
   scm: ReturnType<typeof createScm>;
@@ -54,13 +59,13 @@ export interface SessionCtx {
  *  미러 세션 — 사이드바가 없으니 워크스페이스 정보·감시만 열고 트리·SCM 은 loadWorkspace 로 미룬다 */
 export type SessionInitMode = 'full' | 'browse' | 'lazy';
 
-export function createSessionCtx(backend: ThinBackend, mode: SessionInitMode = 'full'): SessionCtx {
-  // WHY: 훅(applyExternalEdit 등)은 활성 세션에서만 발화해야 한다 — 배경 세션의 재로드가
-  //      같은 경로를 가진 활성 세션의 monaco 모델을 덮으면 안 된다. 컨텍스트 완성 후
-  //      비교되도록 지연 평가 클로저로 넘긴다.
+export function createSessionCtx(
+  backend: ThinBackend, mode: SessionInitMode = 'full', ident: { root: string | null; session: string } = { root: null, session: '' },
+): SessionCtx {
+  // 플러그인 전역 버스로의 파일 이벤트는 활성 세션만 낸다 (watch) — 컨텍스트 완성 후 비교되도록 지연 평가 클로저
   const isActive = () => activeCtx.value === sessionCtx;
   const files = createFiles(backend);
-  const editors = createEditors(backend, isActive);
+  const editors = createEditors(backend);
   const scm = createScm(backend, editors);
   files.onDirLoaded(scm.noteDirEntries);
   const search = createSearch(backend);
@@ -101,7 +106,7 @@ export function createSessionCtx(backend: ThinBackend, mode: SessionInitMode = '
   let initP: Promise<void> | null = null;
   let connectionInit = false;
   const sessionCtx: SessionCtx = {
-    backend, files, editors, scm, search, workbench, terminals, fileops, watch, loadWorkspace,
+    backend, root: ident.root, session: ident.session, files, editors, scm, search, workbench, terminals, fileops, watch, loadWorkspace,
     init: () => {
       if (initP === null) {
         // 연결 상태 구독은 한 번 — 재시도 init 이 핸들러를 다시 걸 필요는 없다

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { Doc, PluginTab, TabHolder } from '../../model/editors';
-import { editors, openHex } from '../../model/editors';
 import { sessionsKind } from '../../model/sessions';
+import { useSessionScope } from './sessionScope';
 import { canOpenExternally, downloadEntry, openExternally } from '../../model/transfer';
 import MonacoHost from './MonacoHost.vue';
 import UrlView from './UrlView.vue';
@@ -21,6 +21,7 @@ import { fmtMB } from './folderFmt';
 // 그룹이면 활성 그룹, 덱이면 활성 그룹의 활성 탭이 그 덱 (MonacoHost·TerminalView 가 이 값으로 포커스를 받는다)
 const props = defineProps<{ holder: TabHolder; groupId: number; active: boolean }>();
 const emit = defineEmits<{ focus: [] }>();
+const { editors, openHex } = useSessionScope().ctx.editors;
 
 const activeTab = computed(() => props.holder.tabs.find((t) => t.id === props.holder.activeTabId) ?? null);
 /** holder 가 그룹인가(아니면 덱·탭의 카드 목록) — 플러그인 뷰의 자리 종류 */
@@ -68,7 +69,7 @@ const overlay = computed<Overlay | null>(() => {
   <!-- URL·preview 탭은 목록의 모든 해당 탭을 마운트한 채 v-show 로 활성 것만 보인다 — v-if 로 갈아 끼우면 탭을 오갈
        때마다 iframe 이 파괴되어 페이지를 처음부터 다시 로드한다 (browser-tab-iframe, tab-switch-view-reload) -->
   <template v-for="t in holder.tabs" :key="t.id">
-    <UrlView v-if="t.kind === 'url'" v-show="t.id === holder.activeTabId" :group-id="groupId" :tab-id="t.id" :url="t.url" @focus="emit('focus')" />
+    <UrlView v-if="t.kind === 'url'" v-show="t.id === holder.activeTabId" :group-id="groupId" :tab-id="t.id" :url="t.url" :proxy="t.proxy" @focus="emit('focus')" />
     <HtmlPreview v-else-if="t.kind === 'preview'" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
   </template>
   <!-- overlay 종류별 뷰 (hex 는 path 키라 탭 전환 시 컴포넌트가 갈린다) -->

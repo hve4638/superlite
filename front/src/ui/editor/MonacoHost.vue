@@ -1,15 +1,20 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { TabHolder } from '../../model/editors';
-import { editorView, editors, indentOf, wordWrapOf } from '../../model/editors';
-import { scm } from '../../model/scm';
+import { editorView, wordWrapOf } from '../../model/editors';
 import { openQuickInput } from '../../model/workbench';
+import { useSessionScope } from './sessionScope';
 import { EDITOR_OPTIONS, modelFor, monaco, originalModelFor, revisionModelFor } from './monaco';
 import { EDITOR_FONT_SIZE } from '../../theme/fonts';
 import { bindVim } from './vim';
 
 // holder 는 그룹 또는 덱(카드 목록) — active 는 이 목록이 포커스·커서를 소유하는가 (TabBody 가 계산, ticket terminal-tab-panes)
 const props = defineProps<{ holder: TabHolder; active: boolean }>();
+// 자기 세션의 editors·scm·모델 캐시 (ticket session-tab-editor-persist) — 세션 전환에도 인스턴스가 살아 있으므로
+// 활성 세션 shim 을 읽으면 배경 세션의 편집기가 활성 세션의 문서를 올린다
+const { ctx } = useSessionScope();
+const { editors, indentOf } = ctx.editors;
+const scm = ctx.scm.scm;
 
 const codeHost = ref<HTMLElement | null>(null);
 const diffHost = ref<HTMLElement | null>(null);
@@ -110,8 +115,8 @@ async function sync() {
   if (tab.kind === 'diff' && tab.commit) {
     // 커밋 diff — 양쪽 다 git 내용 (문서 없음). 이름 변경이면 original 은 옛 경로(from)
     const ed = ensureDiffEditor();
-    const original = await revisionModelFor(tab.from ?? tab.path, `${tab.commit}^`);
-    const modified = await revisionModelFor(tab.path, tab.commit);
+    const original = await revisionModelFor(ctx, tab.from ?? tab.path, `${tab.commit}^`);
+    const modified = await revisionModelFor(ctx, tab.path, tab.commit);
     if (active.value?.id !== tab.id) return; // WHY: await 사이에 탭이 바뀌었을 수 있다
     ed.updateOptions({ readOnly: true });
     const cur = ed.getModel();
@@ -128,7 +133,7 @@ async function sync() {
   if (tab.kind === 'file' && doc === undefined) return;
   if (tab.kind === 'diff' && tab.deleted) {
     const ed = ensureCodeEditor();
-    const model = await originalModelFor(tab.path);
+    const model = await originalModelFor(ctx, tab.path);
     if (active.value?.id !== tab.id) return; // WHY: await 사이에 탭이 바뀌었을 수 있다
     ed.updateOptions({ readOnly: true });
     if (ed.getModel() !== model) ed.setModel(model);
@@ -140,7 +145,7 @@ async function sync() {
   }
   if (tab.kind === 'file') {
     const ed = ensureCodeEditor();
-    const model = modelFor(tab.path);
+    const model = modelFor(ctx, tab.path);
     model.updateOptions({ tabSize: indentOf(tab.path) });
     ed.updateOptions({ readOnly: doc?.readOnly === true }); // 삭제 파일 탭에서 돌아오는 경우 false 로 복귀, 내장 default 프로필은 true
     if (ed.getModel() !== model) {
@@ -162,8 +167,8 @@ async function sync() {
     }
   } else {
     const ed = ensureDiffEditor();
-    const modified = modelFor(tab.path);
-    const original = await originalModelFor(tab.path);
+    const modified = modelFor(ctx, tab.path);
+    const original = await originalModelFor(ctx, tab.path);
     if (active.value?.id !== tab.id) return; // WHY: await 사이에 탭이 바뀌었을 수 있다
     ed.updateOptions({ readOnly: false }); // 커밋 diff 탭에서 돌아오는 경우
     const cur = ed.getModel();

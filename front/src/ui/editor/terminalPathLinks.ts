@@ -1,5 +1,5 @@
 import type { IBufferLine, ILink, Terminal } from '@xterm/xterm';
-import { detectLinks, type LinkOs, type ParsedLink } from './terminalLinkParsing';
+import { detectHostPorts, detectLinks, type LinkOs, type ParsedLink } from './terminalLinkParsing';
 import type { TerminalInstance } from '../../model/terminal';
 import type { SessionCtx } from '../../model/session';
 import { allSessionCtxs } from '../../model/sessions';
@@ -26,13 +26,13 @@ interface Resolved {
 }
 
 /** 논리 줄 — 줄바꿈(isWrapped)으로 이어진 버퍼 행들을 이은 텍스트와, 텍스트 오프셋 → 버퍼 셀 대응 */
-interface LogicalLine {
+export interface LogicalLine {
   text: string;
   /** text[i] 가 놓인 (x 0 기반, y 버퍼 행) */
   cells: { x: number; y: number }[];
 }
 
-function logicalLine(term: Terminal, y: number): LogicalLine | null {
+export function logicalLine(term: Terminal, y: number): LogicalLine | null {
   const buf = term.buffer.active;
   let start = y;
   while (start > 0 && buf.getLine(start)?.isWrapped) start--;
@@ -192,6 +192,33 @@ export function registerPathLinks(linkTerm: Terminal, term: Terminal, inst: Term
       const key = `${y}:${line.text}`;
       const p = cache.get(key) ?? remember(key, linksFor(y, line));
       void p.then((links) => cb(links.length ? links : undefined), () => cb(undefined));
+    },
+  });
+}
+
+/** 스킴 없는 `host:port` 링크 (localhost·IPv4, detectHostPorts) — `http://` 를 붙여 URL 링크와 같은 openUrl 로 보낸다.
+ *  URL 제공자(WebLinksAddon) 다음에 등록되므로 스킴 있는 주소는 그쪽이 먼저 잡는다 */
+export function registerHostPortLinks(linkTerm: Terminal, term: Terminal, open: (url: string) => void): void {
+  linkTerm.registerLinkProvider({
+    provideLinks: (bufferLineNumber, cb) => {
+      const y = bufferLineNumber - 1;
+      const line = logicalLine(term, y);
+      if (!line) return cb(undefined);
+      const links: ILink[] = [];
+      for (const h of detectHostPorts(line.text)) {
+        const startCell = line.cells[h.index];
+        const endCell = line.cells[h.index + h.text.length - 1];
+        if (!startCell || !endCell) continue;
+        if (!(startCell.y <= y && y <= endCell.y)) continue;
+        links.push({
+          range: { start: { x: startCell.x + 1, y: startCell.y + 1 }, end: { x: endCell.x + 1, y: endCell.y + 1 } },
+          text: h.text,
+          activate: (e) => {
+            if (e.ctrlKey || e.metaKey) open(`http://${h.text}`);
+          },
+        });
+      }
+      cb(links.length ? links : undefined);
     },
   });
 }

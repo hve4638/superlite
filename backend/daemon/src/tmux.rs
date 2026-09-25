@@ -207,6 +207,10 @@ fn command(bin: &Path) -> Result<std::process::Command, String> {
 fn command_on(bin: &Path, sock: Option<&Path>) -> Result<std::process::Command, String> {
     let mut c = std::process::Command::new(bin);
     c.env_remove("TMUX").env_remove("TMUX_PANE").args(base_args_on(sock)?);
+    // tmux 서버는 처음 부른 클라이언트의 환경을 전역 환경으로 기억해 모든 새 pane 에 준다 — 하네스 표식은 여기서 끊는다
+    for k in crate::HARNESS_MARKERS {
+        c.env_remove(k);
+    }
     if let Some(lang) = locale_fallback() {
         c.env("LANG", lang);
     }
@@ -220,6 +224,9 @@ fn async_command(bin: &Path) -> Result<tokio::process::Command, String> {
 fn async_command_on(bin: &Path, sock: Option<&Path>) -> Result<tokio::process::Command, String> {
     let mut c = tokio::process::Command::new(bin);
     c.env_remove("TMUX").env_remove("TMUX_PANE").args(base_args_on(sock)?);
+    for k in crate::HARNESS_MARKERS {
+        c.env_remove(k);
+    }
     if let Some(lang) = locale_fallback() {
         c.env("LANG", lang);
     }

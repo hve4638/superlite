@@ -12,12 +12,11 @@ import jsonWorker from 'monaco-editor/languages/features/json/json.worker?worker
 import cssWorker from 'monaco-editor/languages/features/css/css.worker?worker';
 import htmlWorker from 'monaco-editor/languages/features/html/html.worker?worker';
 import { language as markdownLanguage } from 'monaco-editor/languages/definitions/markdown/markdown';
-import { editors, setApplyExternalEdit, setDisposeModels, updateContent } from '../../model/editors';
+import { setApplyExternalEdit, setDisposeModels, type EditorsState } from '../../model/editors';
 import { languageOf } from '../../model/languages';
 import { registerCustomLanguages } from './languages';
-import { backend } from '../../model/host';
-import { repoOf, relPath } from '../../model/scm';
-import { setBeforeSessionSwitch } from '../../model/sessions';
+import type { SessionCtx } from '../../model/session';
+import { setSessionDisposer } from '../../model/sessions';
 import { EDITOR_FONT_SIZE, MONO_FONT_FAMILY } from '../../theme/fonts';
 
 self.MonacoEnvironment = {
@@ -204,36 +203,66 @@ idle(() => {
   });
 });
 
-/** path → 편집용 공유 모델. 그룹/diff 가 같은 파일이면 같은 모델을 쓴다. */
-const models = new Map<string, monaco.editor.ITextModel>();
+/**
+ * 세션별 모델 캐시 (ticket session-tab-editor-persist) — 세션 탭이 에디터 영역을 v-show 로 나눠 두므로 모델도 세션마다
+ * 산다. 키는 그 세션의 editors 상태 객체(SessionCtx.editors.editors — model 훅이 아는 유일한 세션 식별자). 모델 URI 는
+ * 세션 번호를 authority 에 실어 세션 간 같은 경로가 충돌하지 않게 한다 (file://s<n>/<path> — uri.path 는 종전과 같아
+ * MonacoHost.modelPath 가 그대로 읽는다). 세션이 닫히면(sessions 의 disposer) 그 세션 것만 버린다.
+ */
+interface SessionModels {
+  n: number;
+  /** path → 편집용 공유 모델. 그룹/diff 가 같은 파일이면 같은 모델을 쓴다. */
+  models: Map<string, monaco.editor.ITextModel>;
+  /** 커밋 시점 모델 (ticket scm-commit-detail) — rev('<hash>'·'<hash>^') 의 path 내용. (rev,path) 가 내용을 고정하므로
+   *  해시가 바뀔 일이 없어 한 번 만들면 세션이 닫힐 때까지 산다 (본 커밋 수만큼의 소규모 누수 — ponytail) */
+  revisions: Map<string, monaco.editor.ITextModel>;
+  /** diff original(HEAD 시점) 모델 — 소속 저장소의 HEAD 해시가 바뀌면 무효화되는 버전 키 캐시. 이전 버전 모델은 살아
+   *  있는 diff 에디터에 물려 있을 수 있어 dispose 하지 않는다 (커밋 횟수만큼의 소규모 누수 — mock 규모에서 무시 가능) */
+  originals: Map<string, { version: string; model: monaco.editor.ITextModel }>;
+}
+const sessionModels = new WeakMap<EditorsState, SessionModels>();
+let nextSessionNo = 1;
+function modelsOf(state: EditorsState): SessionModels {
+  let m = sessionModels.get(state);
+  if (!m) {
+    m = { n: nextSessionNo++, models: new Map(), revisions: new Map(), originals: new Map() };
+    sessionModels.set(state, m);
+  }
+  return m;
+}
+function fileUri(n: number, path: string): monaco.Uri {
+  return monaco.Uri.from({ scheme: 'file', authority: `s${n}`, path: '/' + path });
+}
 // WHY: HMR 복구로 getModel() 에서 회수한 모델은 change 리스너가 죽은 모듈 것이라
 //      다시 붙여야 한다 — 이중 부착을 막기 위해 부착 여부를 모델 단위로 기록한다.
 const changeListenerAttached = new WeakSet<monaco.editor.ITextModel>();
 
-export function modelFor(path: string): monaco.editor.ITextModel {
-  let model = models.get(path);
+export function modelFor(ctx: SessionCtx, path: string): monaco.editor.ITextModel {
+  const sm = modelsOf(ctx.editors.editors);
+  let model = sm.models.get(path);
   if (!model) {
-    const uri = monaco.Uri.file('/' + path);
+    const uri = fileUri(sm.n, path);
     // WHY: HMR 로 이 모듈이 리셋돼도 monaco 쪽 모델 레지스트리는 남는다 — 재생성하면 throw
     model = monaco.editor.getModel(uri) ?? undefined;
     if (!model) {
-      const doc = editors.docs.get(path);
+      const doc = ctx.editors.editors.docs.get(path);
       model = monaco.editor.createModel(doc?.content ?? '', languageOf(path), uri);
     }
-    models.set(path, model);
+    sm.models.set(path, model);
   }
   if (!changeListenerAttached.has(model)) {
     changeListenerAttached.add(model);
     const m = model;
-    m.onDidChangeContent(() => updateContent(path, m.getValue()));
+    m.onDidChangeContent(() => ctx.editors.updateContent(path, m.getValue()));
   }
   return model;
 }
 
 // 외부(디스크) 변경을 열린 모델에 반영 — 공통 프리픽스/서픽스를 제외한 단일 최소 편집으로
 // 적용해, 변경 지점 밖의 커서·선택·접기를 보존한다 (VS Code 의 조용한 재로드 근사).
-setApplyExternalEdit((path, content) => {
-  const model = models.get(path) ?? monaco.editor.getModel(monaco.Uri.file('/' + path));
+setApplyExternalEdit((state, path, content) => {
+  const sm = sessionModels.get(state);
+  const model = sm?.models.get(path) ?? (sm ? monaco.editor.getModel(fileUri(sm.n, path)) : null);
   if (!model || model.isDisposed()) return;
   const old = model.getValue();
   if (old === content) return;
@@ -281,69 +310,57 @@ function detachAndDispose(model: monaco.editor.ITextModel): void {
 
 // rename/delete 반영 — path(하위 포함)의 모델을 캐시와 monaco 레지스트리에서 제거한다.
 // 남기면 재생성·재열기 때 옛 내용의 좀비 모델이 잡힌다. 새 모델은 doc 스냅샷에서 만들어진다.
-setDisposeModels((path) => {
-  for (const [p, model] of [...models]) {
+setDisposeModels((state, path) => {
+  const sm = sessionModels.get(state);
+  if (!sm) return;
+  for (const [p, model] of [...sm.models]) {
     if (p !== path && !p.startsWith(`${path}/`)) continue;
-    models.delete(p);
+    sm.models.delete(p);
     detachAndDispose(model);
   }
 });
 
-// 세션(탭) 전환 — 모델 캐시를 통째로 버린다. 모델은 path 키·전역 URI 라 세션 간에
-// 같은 경로가 충돌한다. 새 세션의 모델은 그 세션의 doc 스냅샷에서 다시 만들어진다
-// (내용·dirty 는 model 계층이 보존 — monaco undo 이력만 전환마다 잃는다. ponytail).
-setBeforeSessionSwitch(() => {
-  for (const [p, model] of [...models]) {
-    models.delete(p);
-    detachAndDispose(model);
-  }
-  for (const [p, { model }] of [...originals]) {
-    originals.delete(p);
-    detachAndDispose(model);
-  }
-  for (const [k, model] of [...revisions]) {
-    revisions.delete(k);
-    detachAndDispose(model);
-  }
+// 세션 폐기(탭 닫기·미러 교체) — 그 세션의 모델 캐시를 통째로 버린다. 세션 전환은 아무것도 버리지 않는다 —
+// 배경 세션의 에디터 영역이 살아 있고 undo 이력도 그대로다 (ticket session-tab-editor-persist)
+setSessionDisposer((ctx) => {
+  const sm = sessionModels.get(ctx.editors.editors);
+  if (!sm) return;
+  sessionModels.delete(ctx.editors.editors);
+  for (const model of sm.models.values()) detachAndDispose(model);
+  for (const { model } of sm.originals.values()) detachAndDispose(model);
+  for (const model of sm.revisions.values()) detachAndDispose(model);
 });
 
-/** 커밋 시점 모델 (ticket scm-commit-detail) — rev('<hash>'·'<hash>^') 의 path 내용. (rev,path) 가 내용을
- *  고정하므로 해시가 바뀔 일이 없어 한 번 만들면 세션 전환까지 산다 (본 커밋 수만큼의 소규모 누수 — ponytail) */
-const revisions = new Map<string, monaco.editor.ITextModel>();
-
-export async function revisionModelFor(path: string, rev: string): Promise<monaco.editor.ITextModel> {
+export async function revisionModelFor(ctx: SessionCtx, path: string, rev: string): Promise<monaco.editor.ITextModel> {
+  const sm = modelsOf(ctx.editors.editors);
   const key = `${rev}:${path}`;
-  const cached = revisions.get(key);
+  const cached = sm.revisions.get(key);
   if (cached) return cached;
-  const repo = repoOf(path);
-  const content = repo ? await backend.gitOriginalContent(repo.path, relPath(repo, path), rev) : '';
-  const again = revisions.get(key); // WHY: await 중 동시 호출이 먼저 만들었을 수 있다
+  const repo = ctx.scm.repoOf(path);
+  const content = repo ? await ctx.backend.gitOriginalContent(repo.path, ctx.scm.relPath(repo, path), rev) : '';
+  const again = sm.revisions.get(key); // WHY: await 중 동시 호출이 먼저 만들었을 수 있다
   if (again) return again;
-  const model = monaco.editor.createModel(content, languageOf(path), monaco.Uri.parse(`git-original://${rev}/${path}`));
-  revisions.set(key, model);
+  const model = monaco.editor.createModel(content, languageOf(path), monaco.Uri.parse(`git-original://s${sm.n}-${rev}/${path}`));
+  sm.revisions.set(key, model);
   return model;
 }
 
-/** diff original(HEAD 시점) 모델 — 소속 저장소의 HEAD 해시가 바뀌면 무효화되는 버전 키 캐시.
- *  이전 버전 모델은 살아 있는 diff 에디터에 물려 있을 수 있어 dispose 하지 않는다
- *  (커밋 횟수만큼의 소규모 누수 — mock 규모에서 무시 가능). */
-const originals = new Map<string, { version: string; model: monaco.editor.ITextModel }>();
-
-export async function originalModelFor(path: string): Promise<monaco.editor.ITextModel> {
+export async function originalModelFor(ctx: SessionCtx, path: string): Promise<monaco.editor.ITextModel> {
+  const sm = modelsOf(ctx.editors.editors);
   // 중첩 저장소면 가장 깊은 저장소가 파일의 주인이다 — 그 저장소 기준 상대 경로로 HEAD 내용을 읽는다
-  const repo = repoOf(path);
+  const repo = ctx.scm.repoOf(path);
   const version = repo?.head ?? '';
-  const cached = originals.get(path);
+  const cached = sm.originals.get(path);
   // '' (비 git·일시 조회 실패)는 내용을 식별하지 못한다 — 캐시·URI 재사용 불가, 매번 다시 읽는다
   if (cached && version !== '' && cached.version === version) return cached.model;
 
-  const uri = monaco.Uri.parse(`git-original://v${version}/${path}`);
+  const uri = monaco.Uri.parse(`git-original://s${sm.n}-v${version}/${path}`);
   let model = version === '' ? undefined : (monaco.editor.getModel(uri) ?? undefined);
   if (!model) {
-    const content = repo ? await backend.gitOriginalContent(repo.path, relPath(repo, path)) : '';
+    const content = repo ? await ctx.backend.gitOriginalContent(repo.path, ctx.scm.relPath(repo, path)) : '';
     // WHY: 왕복 중 HEAD 가 움직였으면 이 내용이 어느 해시의 것인지 불명 — (hash,path)=내용
     //      불변식을 지키기 위해 새 head 로 다시 시도한다
-    if ((repoOf(path)?.head ?? '') !== version) return originalModelFor(path);
+    if ((ctx.scm.repoOf(path)?.head ?? '') !== version) return originalModelFor(ctx, path);
     model = monaco.editor.getModel(uri) ?? undefined; // WHY: await 중 동시 호출이 먼저 만들었을 수 있다
     if (model) {
       if (version === '') model.setValue(content); // '' URI 는 과거 '' 시점의 내용일 수 있다
@@ -351,7 +368,7 @@ export async function originalModelFor(path: string): Promise<monaco.editor.ITex
       model = monaco.editor.createModel(content, languageOf(path), uri);
     }
   }
-  originals.set(path, { version, model });
+  sm.originals.set(path, { version, model });
   return model;
 }
 

@@ -28,6 +28,8 @@ use tokio::net::TcpListener;
 use tower_http::services::{ServeDir, ServeFile};
 
 mod ssh;
+// 원격 포트 포워드 레지스트리 (/forward·/forward/close) — 데몬 와이어 밖 relay 자체 자원 (ticket remote-port-forward)
+mod forward;
 mod gitcred;
 // 클라이언트 설정 파일(tmux 프로필·~/.ssh/config) — 편집기 탭이 HTTP 로 읽고 쓴다 (ticket config-editors)
 mod conf;
@@ -99,6 +101,8 @@ struct App {
     grace: Option<u64>,
     /// 호스트별 예비 ssh 파이프 — relay 들이 공유 (ticket ssh-spare-pipe)
     spares: Arc<ssh::Spares>,
+    /// 원격 포트 포워드 레지스트리 — (세션, host, port) → ssh -L child, /ws 수명에 묶인다 (ticket remote-port-forward)
+    forwards: Arc<forward::Forwards>,
 }
 
 /// 서버 기동 단일 진입점 — 제어 연결을 spawn 하고 /ws(+옵션 dist) 라우터를 listener 위에 serve.
@@ -119,8 +123,13 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/settings", get(settings_get).put(settings_put).options(conf_options))
         .route("/plugins", get(plugins_get))
         .route("/plugins/file", get(plugin_file_get))
+        .route("/plugins/bundled", get(plugins_bundled_get))
+        .route("/plugins/install", axum::routing::post(plugin_install_post))
+        .route("/plugins/uninstall", axum::routing::post(plugin_uninstall_post))
         .route("/plugin-storage", get(plugin_storage_get).put(plugin_storage_put).options(conf_options))
         .route("/plugins/deploy", axum::routing::post(plugin_deploy_post))
+        .route("/forward", axum::routing::post(forward_post))
+        .route("/forward/close", axum::routing::post(forward_close_post))
         .route("/version", get(version_handler))
         .route("/github/oauth", axum::routing::post(github_oauth_handler))
         .route("/git/credentials", get(git_credentials_get).post(git_credentials_post))
@@ -145,7 +154,7 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
     let grace = matches!(roots, SessionRoots::Fixed(_)).then(|| {
         std::env::var("SUPERLITE_SESSION_GRACE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(12 * 3600)
     });
-    let app = app.with_state(App { roots, password, cookie, grace, spares: Arc::default() });
+    let app = app.with_state(App { roots, password, cookie, grace, spares: Arc::default(), forwards: Arc::default() });
     axum::serve(listener, app).await.unwrap();
 }
 
@@ -395,6 +404,56 @@ async fn plugins_get(
     cors(Json(conf::list_plugins(&dev)).into_response())
 }
 
+/// GET /plugins/bundled — 앱 옆 plugins/ 의 동봉 플러그인 목록 (폴더 이름·매니페스트 원문·설치 여부, ticket orchestration-plugin).
+/// 로더 목록(/plugins)과 별개 — 설치해야 로드된다
+async fn plugins_bundled_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    cors(Json(conf::list_bundled()).into_response())
+}
+
+/// POST /plugins/install?name=<폴더 이름> — 동봉 플러그인을 설치 폴더로 복사 (이미 있으면 409)
+async fn plugin_install_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some(name) = query.get("name") else {
+        return cors((StatusCode::BAD_REQUEST, "name 필요").into_response());
+    };
+    cors(match conf::install_bundled(name) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) if e.starts_with("이미 설치됨") => (StatusCode::CONFLICT, e).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    })
+}
+
+/// POST /plugins/uninstall?name=<폴더 이름> — 설치본 폴더 삭제 (동봉 원본이 있는 이름만)
+async fn plugin_uninstall_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let Some(name) = query.get("name") else {
+        return cors((StatusCode::BAD_REQUEST, "name 필요").into_response());
+    };
+    cors(match conf::uninstall_bundled(name) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    })
+}
+
 /// POST /plugins/deploy?host=<ssh host>&id=<플러그인 id>&dir=<플러그인 폴더 절대 경로> — 그 플러그인의 backend/ 를 원격에 올리고
 /// (이미 있으면 올리지 않고) 원격 절대 경로를 text 로 답한다 (와이어 v30, ticket plugin-apps — 원격 세션의 appStart cwd).
 /// 프론트가 원격 세션에서 앱을 start 할 때마다 부른다. 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
@@ -414,6 +473,70 @@ async fn plugin_deploy_post(
         Ok(path) => path.into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
     })
+}
+
+/// 포워드 요청의 ssh host — 세션이 원격일 때만. Registry(Tauri 앱)는 등록 세션의 root 에서, Fixed(bin)는
+/// /ws 와 같은 ?folder= 의 ssh:// 표기에서 (bin 은 root 를 세션 단위로 들지 않는다 — 웹 모드는 이번 범위 밖이라
+/// 프론트가 부르지 않지만 검증 스크립트·curl 이 같은 인자로 확인한다). 로컬 세션은 None → 400
+fn forward_ssh_host(app: &App, query: &std::collections::HashMap<String, String>, session: &str) -> Option<String> {
+    match (&app.roots, query.get("folder").filter(|f| !f.is_empty())) {
+        (SessionRoots::Fixed(_), Some(folder)) => ssh::parse_remote(folder).map(|(h, _)| h),
+        _ => match app.roots.resolve(Some(session)).map(to_target)? {
+            Target::Remote { host, .. } => Some(host),
+            Target::Local(_) => None,
+        },
+    }
+}
+
+/// 포워드 인자 (session·host·port) — 셋 다 있어야 하고 port 는 u16. 실패는 400 사유
+fn forward_args(query: &std::collections::HashMap<String, String>) -> Result<(&str, &str, u16), &'static str> {
+    let session = query.get("session").map(String::as_str).filter(|s| !s.is_empty()).ok_or("session 필요")?;
+    let host = query.get("host").map(String::as_str).filter(|s| !s.is_empty()).ok_or("host 필요")?;
+    let port = query.get("port").and_then(|p| p.parse::<u16>().ok()).filter(|p| *p != 0).ok_or("port 필요 (1..65535)")?;
+    Ok((session, host, port))
+}
+
+/// POST /forward?session=&host=&port=(&folder=) → {"port": N, "url": "http://127.0.0.1:N/"} (ticket remote-port-forward).
+/// 세션이 원격이면 `ssh -N -L 127.0.0.1:N:host:port <ssh host>` 를 띄우거나 같은 키의 기존 포워드를 공유한다
+/// (forward::Forwards). 대상 host 는 원격 sshd 가 해석 — localhost 든 내부망 주소든 그대로. 로컬 세션은 400,
+/// ssh 실패는 502 + 사유. 인자는 쿼리로(preflight 없음), 인증·CORS 는 /ssh/* 와 같다. 데몬 와이어 밖
+async fn forward_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let (session, host, port) = match forward_args(&query) {
+        Ok(a) => a,
+        Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+    };
+    let Some(ssh_host) = forward_ssh_host(&app, &query, session) else {
+        return cors((StatusCode::BAD_REQUEST, "원격 세션이 아니다 — 포워드 대상이 없다").into_response());
+    };
+    cors(match app.forwards.open(session, &ssh_host, host, port).await {
+        Ok(p) => Json(json!({ "port": p, "url": format!("http://127.0.0.1:{p}/") })).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    })
+}
+
+/// POST /forward/close?session=&host=&port= — 참조 하나 반납, 마지막이면 ssh 종료. 모르는 키(이미 /ws 종료로
+/// 거둔 것)는 그냥 204. 탭 닫힘·토글 끔·재접속 직전에 프론트가 부른다
+async fn forward_close_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let (session, host, port) = match forward_args(&query) {
+        Ok(a) => a,
+        Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+    };
+    app.forwards.close(session, host, port);
+    cors(StatusCode::NO_CONTENT.into_response())
 }
 
 /// GET /plugins/file?dir=<절대 경로>&path=<상대 경로> — 플러그인 파일 하나 (main.js·css). 프론트가 동적 import 하므로
@@ -933,8 +1056,9 @@ async fn ws_handler(
         },
     };
     let spares = app.spares.clone();
+    let forwards = app.forwards.clone();
     let grace = app.grace;
-    ws.on_upgrade(move |sock| relay(sock, target, session, grace, spares))
+    ws.on_upgrade(move |sock| relay(sock, target, session, grace, spares, forwards))
 }
 
 /// payload 프레임의 상한 — READ_MAX_BYTES(50MB)보다 넉넉한 방어선. 초과는 프레임
@@ -1129,8 +1253,18 @@ async fn connect_remote(
 /// 정리한다 (원격은 detach 전환 — 원격 데몬의 세션 grace 가 재접속을 기다린다).
 /// 방향별 전용 태스크 — 바이너리 프레임 읽기(read_frame)는 다중 await 라 select 취소에
 /// 안전하지 않아, 종전의 단일 select 루프 구조를 쓸 수 없다.
-async fn relay(ws: WebSocket, target: Target, session: Option<String>, grace: Option<u64>, spares: Arc<ssh::Spares>) {
+async fn relay(
+    ws: WebSocket,
+    target: Target,
+    session: Option<String>,
+    grace: Option<u64>,
+    spares: Arc<ssh::Spares>,
+    forwards: Arc<forward::Forwards>,
+) {
     use futures_util::{SinkExt, StreamExt};
+    // 이 연결이 살아 있는 동안 세션의 포트 포워드가 산다 — 어느 반환 경로든 가드 drop 이 세션의 마지막 연결이면
+    // 포워드를 거둔다 (ticket remote-port-forward). 익명 세션(체크 스크립트)은 포워드가 없다
+    let _forward_conn = session.as_deref().map(|s| forwards.enter(s));
     let (mut ws_tx, mut ws_rx) = ws.split();
     let (read_half, mut write_half, root_str, mut remote): (
         DaemonRead,

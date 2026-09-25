@@ -56,6 +56,21 @@ class PluginEntry {
 fn list_plugins(dev_dirs) -> entries {
   role: 설치 폴더의 하위 폴더 전부 + 개발 폴더(plugin.json 이 있으면 그 자체, 없으면 하위 폴더들). plugin.json 없는 폴더는 건너뛰고 설치 폴더 부재는 빈 목록
 }
+fn bundled_plugins_dir() -> path? {
+  role: 동봉 플러그인 폴더 — SUPERLITE_PLUGINS_DIR 우회, 아니면 실행 파일 옆 `plugins/` (build.sh 가 repo plugins/ 를 번들 리소스로 둔다, ticket orchestration-plugin)
+}
+class BundledEntry {
+  role: GET /plugins/bundled 항목 — name(폴더 이름, 설치·제거 키이자 설치본 폴더 이름)·dir·manifest 원문·installed(설치 폴더에 같은 이름이 있는지)
+}
+fn list_bundled() -> entries {
+  role: 동봉 폴더의 하위 폴더 중 plugin.json 이 있는 것. 로더 목록(list_plugins)과 별개 — 설치해야 로드된다 (사용자 결정 2026-09-25: 설치는 복사, 로더는 설치 폴더 한 곳만 본다)
+}
+fn install_bundled(name) {
+  role: 동봉 폴더를 `config_dir()/plugins/<name>/` 으로 재귀 복사. 이름은 영숫자·-·_·. 만(구분자·선행 . 거부). 이미 있으면 거부 — 사용자가 고친 설치본을 덮지 않는다. 복사 실패는 반쯤 복사된 폴더를 지운다
+}
+fn uninstall_bundled(name) {
+  role: 설치본 폴더 삭제 — 동봉 원본에 같은 이름이 있을 때만 (사용자가 직접 둔 플러그인은 못 지운다)
+}
 fn plugin_file_path(dir, rel) -> path {
   role: dir 아래 상대 path — `..`·절대 경로는 거부
 }

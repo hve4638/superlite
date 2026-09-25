@@ -167,6 +167,9 @@ port ThinBackend {
   fn appSend(plugin, app, message) {
     role: 앱 stdin 에 JSON 한 줄 — 헬퍼가 붙어 있지 않으면(connected false) 에러
   }
+  fn procRun(command, cwd?) -> ProcResult {
+    role: 한 번 실행하고 끝나는 셸 명령 (와이어 v31, 옵셔널 — WsBackend 만, ticket orchestration-plugin) — 데몬 머신(원격이면 원격)의 로그인 셸(`$SHELL -lc`, Windows `cmd /C`)로 cwd(절대 또는 root 상대, 없으면 root)에서 실행해 {code, stdout, stderr, truncated} 를 통째로 돌려준다. TMUX 는 빼고 넘긴다. 앱 백엔드(appStart)와 달리 상주하지 않는다. 종료 코드가 0 이 아니어도 거부가 아니다 — code 를 본다. 타임아웃 없음. 호출자는 model/plugin 의 api.proc
+  }
   fn onAppEvent(cb) {
     role: 앱 이벤트 구독 (와이어 v30 appState·appMessage, 옵셔널 — WsBackend 만) — 이 세션 root 의 앱 상태(started·connected·disconnected·stopped{code})·메시지(앱 stdout JSON 한 줄). 구독자는 model/pluginApps.watchAppEvents
   }
@@ -224,4 +227,6 @@ export type TermCwd
 export type WriteResult
 export type TerminalSession
 export type AppInfo
+// procRun 결과 (와이어 v31) — code(시그널 종료면 null)·stdout·stderr(각 1MiB 에서 잘림)·truncated
+export type ProcResult
 export type AppEvent

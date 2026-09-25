@@ -1,10 +1,8 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { Tab } from '../../model/editors';
-import { closeCard, editors, moveCards, setActiveCard } from '../../model/editors';
-import { groupListedTerminal, groupListedTerminals, killDeckListed, renameListedTerminal, requestKillTerminal, terminalState, terminals } from '../../model/terminal';
-import { instanceDot } from '../../model/agent';
 import { openContextMenu } from '../../model/workbench';
+import { useSessionScope } from './sessionScope';
 import { confirm } from '../../model/dialog';
 import { errText, notify } from '../../model/notifications';
 import FileIcon from '../widgets/FileIcon.vue';
@@ -16,6 +14,14 @@ import TerminalBadge from './TerminalBadge.vue';
 // 있다. 카드는 덱에 종속돼 (ticket card-hierarchy) 목록에서 빼면 곧 그 tmux 세션 종료다 — detach 로 사이드바에 유령처럼 남지 않는다.
 // 탭 자리의 터미널을 죽이면 남은 카드 하나가 탭이 된다 (editors.promoteCard)
 const props = defineProps<{ tab: Tab & { cards: NonNullable<Tab['cards']> }; groupId: number }>();
+// 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
+const scope = useSessionScope();
+const { editors, closeCard, moveCards, setActiveCard } = scope.ctx.editors;
+const {
+  terminals, state: terminalState, groupListed: groupListedTerminal, groupListedMany: groupListedTerminals, killDeck: killDeckListed,
+  renameListed: renameListedTerminal, requestKill: requestKillTerminal,
+} = scope.ctx.terminals;
+const instanceDot = (id: number) => scope.ctx.terminals.agent.dotOfInstance(id);
 
 /** 표시 행 (ticket card-hierarchy) — 그룹 없는 것(탭 자신 포함)들, 그 뒤 그룹마다 헤더 + 그 그룹의 터미널 카드(탭 자신 포함). 그룹은
  *  tmux 세션의 group(와이어 v28, `superlite group`)으로만 정해지고 터미널 아닌 카드는 늘 그룹 없음. 부모·자식 관계는 없다 */

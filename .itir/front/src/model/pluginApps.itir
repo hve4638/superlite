@@ -6,12 +6,13 @@ import { backendApiUrl } from './host'
 import { errText, notify } from './notifications'
 import { plugins } from './plugin'
 import { openView } from './pluginViews'
-import { remoteHost, sessions } from './sessions'
+import { allSessionCtxs, remoteHost, sessions } from './sessions'
+import { SessionCtx } from './session'
 import { attachTerminal, renameListedTerminal } from './terminal'
 import { emitEvent, wakePlugins } from './pluginBus'
 import { registerVerb } from './verbs'
 
-role: 플러그인 앱 백엔드의 프론트 쪽 (ticket plugin-apps, decision/plugin-architecture B "앱 백엔드"·"앱 등록·기동"·"원격 배치", 와이어 v30). 앱 정의는 로드된 플러그인 목록(plugins.list, active·waiting)의 매니페스트 apps[] 에서 그때그때 읽는다 — 별도 등록부가 없어 플러그인이 deactivate 되면 정의는 사라지고 도는 프로세스는 남는다 (앱 수명은 tmux 세션이 쥔다 — 결정 B). 켜는 길 셋(api.apps.start·심 동사 `superlite app start`·팔레트 "App: Start <plugin>/<app>")은 모두 startApp 하나를 부른다. 대상은 활성 세션(ctx())의 데몬 — 원격 세션(sessions 활성 탭 root 가 ssh://)이면 relay POST /plugins/deploy 로 그 플러그인의 backend/ 를 원격에 올린(내용 해시 폴더, 이미 있으면 그대로) 뒤 그 절대 경로를 cwd 로 appStart, 로컬은 플러그인 폴더의 backend/ 가 곧 cwd. 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자 집합 — 세션마다 백엔드가 달라 활성 세션(activeCtx)이 바뀔 때마다 그 백엔드에 watchAppEvents 를 한 번 건다 (아직 활성화된 적 없는 배경 세션의 이벤트는 받지 않는다; 어느 세션의 앱이든 같은 키면 받는다 — 플러그인 코드는 문서에 하나). 앱 started 이벤트는 `app:<id>` 필터의 대기 플러그인을 깨우고(pluginBus.wakePlugins) 버스에 app.started 를, stopped 는 app.stopped 를 넣는다(pluginBus.emitEvent). 이 모듈은 최상위 부작용이 없다 — 모듈 평가 순환(verbs → plugin → pluginApps → verbs) 때문에 최상위에서 plugins·registry 를 만지면 TDZ 다 (2026-09-24 실측: session.ts 에서 import 하자 verbs 의 onPluginDeactivate 가 plugin 의 Set 보다 먼저 돌아 부팅이 깨졌다). host.ts 가 부팅 끝에 initPluginApps 를 한 번 부른다. Sessions 뷰 others 절(ticket sessions-view)의 원장 appsState 도 여기 — 활성 세션의 살아 있는 앱, refreshApps 로 갱신(뷰 열림·뷰가 열려 있는 동안 3초 폴링·appState 이벤트·활성 세션 전환). 항목 열기(openApp)는 매니페스트 apps[].view 가 있으면 그 플러그인 뷰(state {app}), 없으면 앱 pane 을 터미널 탭으로(로그) — 사용자 확정 2026-09-24
+role: 플러그인 앱 백엔드의 프론트 쪽 (ticket plugin-apps, decision/plugin-architecture B "앱 백엔드"·"앱 등록·기동"·"원격 배치", 와이어 v30). 앱 정의는 로드된 플러그인 목록(plugins.list, active·waiting)의 매니페스트 apps[] 에서 그때그때 읽는다 — 별도 등록부가 없어 플러그인이 deactivate 되면 정의는 사라지고 도는 프로세스는 남는다 (앱 수명은 tmux 세션이 쥔다 — 결정 B). 켜는 길 셋(api.apps.start·심 동사 `superlite app start`·팔레트 "App: Start <plugin>/<app>")은 모두 startApp 하나를 부른다. 대상은 활성 세션(ctx())의 데몬 — 원격 세션(sessions 활성 탭 root 가 ssh://)이면 relay POST /plugins/deploy 로 그 플러그인의 backend/ 를 원격에 올린(내용 해시 폴더, 이미 있으면 그대로) 뒤 그 절대 경로를 cwd 로 appStart, 로컬은 플러그인 폴더의 backend/ 가 곧 cwd. 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자 집합 — 세션마다 백엔드가 달라 활성 세션(activeCtx)이 바뀔 때마다 그 백엔드에 watchAppEvents 를 한 번 건다 (아직 활성화된 적 없는 배경 세션의 이벤트는 받지 않는다; 어느 세션의 앱이든 같은 키면 받는다 — 플러그인 코드는 문서에 하나). 앱 started 이벤트는 `app:<id>` 필터의 대기 플러그인을 깨우고(pluginBus.wakePlugins) 버스에 app.started 를, stopped 는 app.stopped 를 넣는다(pluginBus.emitEvent). 이 모듈은 최상위 부작용이 없다 — 모듈 평가 순환(verbs → plugin → pluginApps → verbs) 때문에 최상위에서 plugins·registry 를 만지면 TDZ 다 (2026-09-24 실측: session.ts 에서 import 하자 verbs 의 onPluginDeactivate 가 plugin 의 Set 보다 먼저 돌아 부팅이 깨졌다). host.ts 가 부팅 끝에 initPluginApps 를 한 번 부른다. Sessions 뷰 others 절(ticket sessions-view)의 원장 appsState 도 여기 — 활성 세션의 살아 있는 앱, refreshApps 로 갱신(뷰 열림·뷰가 열려 있는 동안 3초 폴링·appState 이벤트·활성 세션 전환). 항목 열기(openApp)는 url 앱이면 URL 탭, 매니페스트 apps[].view 가 있으면 그 플러그인 뷰(state {app}), 없으면 앱 pane 을 터미널 탭으로(로그) — 사용자 확정 2026-09-24. url 앱(ticket plugin-url-app, 결정 C): 매니페스트 apps[].url 이 있는 앱은 start 뒤 그 URL 을 URL 탭(editors.openUrl proxy:true, UrlTab.app 에 키 `<plugin>/<app>`)으로 연다 — 원격 세션이면 UrlView 가 relay 포워드를 거치고 로컬·웹·https 는 원래 주소(model/forward 판정, 여기서 forward 를 부르지 않는다 — 포워드 수명은 탭). url 이 빈 문자열이면 동적 포트 — start 한 세션을 urlPending 에 두고 stdout 첫 줄 JSON {"url"}(appMessage)이 오면 그 세션에서 연다 (이벤트는 같은 root 의 세션 전부에 방송되므로). 앱 stopped 는 그 백엔드의 세션들에서 같은 키의 URL 탭을 닫는다 (사용자 확정 2026-09-25: 탭은 URL 을 안 뒤 열고 stop 때 닫는다)
 
 export type AppDef
 export fn appDefs() -> AppDef[] {
@@ -24,7 +25,7 @@ fn backendCwd(d) -> cwd {
   role: 원격 세션이면 relay /plugins/deploy 로 backend/ 를 올리고 원격 절대 경로를, 로컬이면 `<dir>/backend`
 }
 export fn startApp(d) -> AppInfo {
-  role: 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수. backendCwd 뒤 backend.appStart; 데몬이 이미 돌고 있으면 거부(reject)
+  role: 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수. backendCwd 뒤 backend.appStart; 데몬이 이미 돌고 있으면 거부(reject). url 앱이면 기동 뒤 openUrlApp(고정 url) 또는 urlPending 등록(빈 url — stdout 통지 대기)
 }
 export fn stopApp(plugin, app)
 export fn listApps(all?) -> AppInfo[] {
@@ -35,7 +36,7 @@ export fn refreshApps() {
   role: appsState.list ← 활성 세션 backend.appList() (앱 미지원·실패면 빈 목록)
 }
 export fn openApp(info) {
-  role: Sessions 뷰 others 항목 열기 — 정의의 view 가 있으면 pluginViews.openView(plugin, view, {app}, {as tab, key app}), 없으면 appAsTerminal 로 attachTerminal (앱 tmux pane 을 터미널 탭으로 — 로그). 폴백 "pid:N" 은 pane 이 없어 에러
+  role: Sessions 뷰 others 항목 열기 — url 앱(정의의 url 이 있거나 데몬 항목의 url 이 null 이 아님)이면 openUrlApp (주소는 정의 url → 데몬 url → urlKnown 순, 셋 다 비면 '아직 통지 없음' 에러), 아니면 정의의 view 가 있으면 pluginViews.openView(plugin, view, {app}, {as tab, key app}), 없으면 appAsTerminal 로 attachTerminal (앱 tmux pane 을 터미널 탭으로 — 로그). 폴백 "pid:N" 은 pane 이 없어 에러
 }
 fn appAsTerminal(info) -> TerminalInfo {
   role: 앱 세션을 TerminalInfo 모양으로 — attachTerminal 이 보는 id·name·deck(혼자인 덱)만 채운다
@@ -43,11 +44,19 @@ fn appAsTerminal(info) -> TerminalInfo {
 export fn renameApp(info, name) {
   role: 앱 세션 이름 바꾸기 — tmux 세션이라 terminal.renameListedTerminal 그대로 (표식은 이름과 무관)
 }
+val urlPending
+val urlKnown
+fn openUrlApp(session, key, url) {
+  role: 그 세션에 UrlTab.app === key 인 탭이 있으면 활성화(주소가 다르면 navigateUrlTab), 없으면 editors.openUrl(url, {proxy: true, app: key})
+}
+fn closeUrlApp(backend, key) {
+  role: 그 백엔드의 세션들(allSessionCtxs 중 backend 일치)에서 같은 키의 URL 탭을 force 로 닫는다 — 포워드는 탭이 닫히며 반납
+}
 export fn onAppState(cb) -> unsubscribe {
   role: 앱 상태 변화(started·connected·disconnected·stopped) 구독 — sessions-view others 절이 목록을 다시 읽는 신호
 }
 export fn watchAppEvents(backend) {
-  role: 세션 백엔드의 onAppEvent 를 받는다 (백엔드마다 한 번 — WeakSet) — message 는 `<plugin>/<app>` 구독자에게(핸들러 예외는 console.error 로 격리), started 는 wakePlugins(`app:<id>`) + emitEvent(app.started), stopped 는 emitEvent(app.stopped), 상태는 onAppState 구독자에게
+  role: 세션 백엔드의 onAppEvent 를 받는다 (백엔드마다 한 번 — WeakSet) — message 는 `<plugin>/<app>` 구독자에게(핸들러 예외는 console.error 로 격리), started 는 wakePlugins(`app:<id>`) + emitEvent(app.started), stopped 는 emitEvent(app.stopped) + urlPending·urlKnown 정리 + closeUrlApp, 상태는 onAppState 구독자에게. message 에 문자열 url 이 있으면 urlKnown 에 적고 urlPending 의 세션이 있으면 그 세션에 openUrlApp
 }
 export fn initPluginApps() {
   role: 부팅 끝(host.ts, 내장 동사 뒤)에 한 번 — registerAppVerbs + activeCtx 의 backend 를 watch 해 watchAppEvents + installAppCommands

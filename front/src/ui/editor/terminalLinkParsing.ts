@@ -133,3 +133,18 @@ function detectPathsNoSuffix(line: string, os: LinkOs): ParsedLink[] {
   }
   return results;
 }
+
+/** 스킴 없는 `host:port[/경로]` 후보 (ticket remote-port-forward 부수 — dev 서버가 `127.0.0.1:5173` 처럼 스킴 없이 찍는
+ *  주소는 WebLinksAddon(스킴 필수)이 못 잡는다). host 는 localhost·IPv4 만 — 임의 호스트명은 `main.rs:12` 같은 경로:줄과
+ *  구분이 안 된다. 앞 글자가 `/`·`@`·영숫자·`.`·`:` 면 제외 (`http://…`·`user@host:`·경로 안). 반환 text 는 매치 그대로
+ *  (열 때 http:// 를 붙인다) */
+export function detectHostPorts(line: string): { index: number; text: string }[] {
+  const re = /(?<![\w.:/@-])(localhost|(?:\d{1,3}\.){3}\d{1,3}):(\d{1,5})(?![\d.])(\/[^\s'"<>)\]]*)?/g;
+  const out: { index: number; text: string }[] = [];
+  for (const m of line.matchAll(re)) {
+    const port = Number(m[2]);
+    if (port < 1 || port > 65535) continue;
+    out.push({ index: m.index, text: m[0] });
+  }
+  return out;
+}

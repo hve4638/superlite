@@ -12,13 +12,24 @@
 // 주소칸은 입력한 URL 만 보인다 — 프레임 안에서 링크를 따라간 현재 URL 은 cross-origin 이라 읽을 수 없다
 // (VS Code Simple Browser 와 같은 제약, 실제 추적은 browser-tab-full 의 자식 웹뷰). 새로고침·외부 열기도
 // 입력한 URL 기준. 뒤로/앞으로는 부모 history 를 움직이되 urlNav 장부로 앱 페이지를 떠나지 않게 한다.
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { editors, navigateUrlTab, pushUrlDiag } from '../../model/editors';
+//
+// 데몬 위치 접속 토글 (ticket remote-port-forward): 원격 세션의 앱에서만 보인다. 켜면 relay 포워드(model/forward)를 열어
+// 프레임에는 http://127.0.0.1:N/… 을 넣고 주소칸은 원래 URL 을 유지한다 — 원격 터미널의 localhost·내부망 주소가 사용자 PC
+// 에서 안 닿는 문제의 해법. 수명은 이 탭이 쥔다 (끄거나 닫히면 close). 세션 재접속 뒤에는 relay 가 거둔 뒤라 다시 연다.
+// https 는 인증서 이름 불일치라 토글 비활성 (후속 ticket). 외부 열기도 켜져 있으면 포워드 주소 — 사용자 PC 의 브라우저가
+// 원격 대상에 닿는 길은 그 포트뿐이다.
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { pushUrlDiag } from '../../model/editors';
+import { useSessionScope } from './sessionScope';
 import { errText, notify } from '../../model/notifications';
 import { clearWebviewCache, openExternal } from '../../model/window';
+import { closeForward, forwardSupported, forwardTarget, forwardedUrl, openForward } from '../../model/forward';
 import { canGoBack, canGoForward, goBack, goForward, onFrameGone, onFrameLoad } from './urlNav';
 
-const props = defineProps<{ groupId: number; tabId: string; url: string }>();
+const props = defineProps<{ groupId: number; tabId: string; url: string; proxy?: boolean }>();
+// 자기 세션 (ticket session-tab-editor-persist) — editors·포워드의 세션 id·연결 상태 모두 이 세션 것
+const session = useSessionScope().ctx;
+const { editors, navigateUrlTab, setUrlTabProxy } = session.editors;
 // iframe 안의 클릭은 부모에 mousedown 이 오지 않아 그룹 활성화가 빠진다 — HtmlPreview 와 같은 window blur 트릭
 const emit = defineEmits<{ focus: [] }>();
 const frame = ref<HTMLIFrameElement | null>(null);
@@ -33,6 +44,64 @@ const error = ref('');
 const loaded = ref(false);
 /** 마지막으로 load 를 받은 프레임 요소 — 요소가 바뀌었으면 그 프레임의 첫 로드 (urlNav 가 세지 않는다) */
 let loadedEl: HTMLIFrameElement | null = null;
+
+// ---- 데몬 위치 접속 (포트 포워드)
+const supported = forwardSupported(session.root);
+const sshHost = /^ssh:\/\/([^/]+)/.exec(session.root ?? '')?.[1] ?? '';
+/** 토글이 실제로 작동하는가 — 켜져 있고, 지원 세션이고, 현재 주소가 http 대상 */
+const proxyOn = computed(() => props.proxy === true && supported && forwardTarget(src.value) !== null);
+/** 열린 포워드의 로컬 포트 (없으면 null — 여는 중이거나 실패·꺼짐) */
+const fwdPort = ref<number | null>(null);
+const fwdBusy = ref(false);
+/** relay 에 쥔 참조 — close 로 반납할 키 */
+let held: { host: string; port: number } | null = null;
+let fwdSeq = 0;
+/** 프레임에 넣는 주소 — 토글이 작동하면 포워드 주소, 포워드가 아직 없으면 빈 값(프레임을 만들지 않는다 — 원래 주소는 사용자 PC 에서 안 닿는다) */
+const frameSrc = computed(() => {
+  if (src.value === '' || !proxyOn.value) return src.value;
+  return fwdPort.value === null ? '' : forwardedUrl(src.value, fwdPort.value);
+});
+const proxyTitle = computed(() => {
+  if (src.value !== '' && forwardTarget(src.value) === null) return 'Open from the session host is not available for https (or non-http) URLs';
+  const base = `Open from the session host (${sshHost})`;
+  return props.proxy === true && fwdPort.value !== null ? `${base} — forwarded to http://127.0.0.1:${fwdPort.value}/` : base;
+});
+
+function releaseForward(): void {
+  fwdSeq++;
+  if (held !== null) closeForward(session.session, held);
+  held = null;
+  fwdPort.value = null;
+  fwdBusy.value = false;
+}
+/** 원하는 상태(proxyOn·대상)와 쥔 포워드를 맞춘다 — 대상이 바뀌면 반납 후 새로 연다 */
+async function syncForward(): Promise<void> {
+  const want = proxyOn.value ? forwardTarget(src.value) : null;
+  if (want !== null && held !== null && held.host === want.host && held.port === want.port) return;
+  releaseForward();
+  if (want === null) return;
+  const my = ++fwdSeq;
+  held = want;
+  fwdBusy.value = true;
+  error.value = '';
+  try {
+    const port = await openForward(session.session, want);
+    if (my !== fwdSeq) {
+      closeForward(session.session, want); // 기다리는 사이 반납·교체됨 — relay 참조만 되돌린다
+      return;
+    }
+    onFrameGone(props.tabId);
+    loaded.value = false;
+    fwdPort.value = port;
+    diagNav(forwardedUrl(src.value, port));
+  } catch (e) {
+    if (my !== fwdSeq) return;
+    held = null;
+    error.value = `Port forward failed: ${errText(e)}`;
+  } finally {
+    if (my === fwdSeq) fwdBusy.value = false;
+  }
+}
 
 // 진단 (ticket url-tab-slow-first-load, 임시) — 창 안에서 몇 번째 프레임 항해인지(첫 프레임 비용 분리)와 항해 시각.
 // 같은 URL 을 프레임 밖에서 no-cors fetch 해 네트워크 왕복만 따로 잰다 (응답은 안 읽는다)
@@ -96,7 +165,11 @@ async function reload(hard = false): Promise<void> {
   onFrameGone(props.tabId);
   loaded.value = false;
   frameKey.value++;
-  diagNav(src.value);
+  if (frameSrc.value !== '') diagNav(frameSrc.value);
+}
+/** 외부 브라우저 — 토글이 작동 중이면 포워드 주소 (원래 주소는 사용자 PC 에서 안 닿는다) */
+function external(): void {
+  openExternal(frameSrc.value !== '' ? frameSrc.value : props.url);
 }
 function onLoad(): void {
   const el = frame.value;
@@ -126,7 +199,19 @@ watch(() => props.url, (u) => {
   error.value = '';
   loaded.value = false;
   src.value = u;
-  if (u !== '') diagNav(u);
+  if (u !== '' && !proxyOn.value) diagNav(u);
+});
+// 토글·주소가 바뀌면 포워드를 맞춘다. 토글을 끄면 error(포워드 실패)도 걷어 원래 주소로 돌아간다
+watch([proxyOn, src], () => {
+  if (!proxyOn.value && error.value.startsWith('Port forward failed')) error.value = '';
+  void syncForward();
+});
+// 세션 재접속 — relay 가 /ws 종료 때 세션의 포워드를 거뒀으므로 반납(무해)하고 다시 연다
+watch(() => session.watch.connection.ok, (ok) => {
+  if (ok && proxyOn.value) {
+    releaseForward();
+    void syncForward();
+  }
 });
 
 // 포커스 요청 소비 — 빈 탭은 주소칸으로. 페이지가 있으면 프레임에 주지 않는다 (프레임이 포커스를 가지면
@@ -150,12 +235,14 @@ function onWindowBlur(): void {
 onMounted(() => {
   window.addEventListener('blur', onWindowBlur);
   pushUrlDiag(props.tabId, 'mount');
-  if (src.value !== '') diagNav(src.value);
+  if (src.value !== '' && !proxyOn.value) diagNav(src.value);
+  void syncForward();
   if (editors.pendingFocus && isActiveTab()) consumeFocus();
 });
 onBeforeUnmount(() => {
   window.removeEventListener('blur', onWindowBlur);
   onFrameGone(props.tabId);
+  releaseForward();
 });
 </script>
 
@@ -181,16 +268,23 @@ onBeforeUnmount(() => {
         @keydown.escape.prevent="input = url"
         @focus="($event.target as HTMLInputElement).select()"
       >
-      <span class="nav codicon codicon-link-external" :class="{ disabled: url === '' }" title="Open in External Browser" @click="openExternal(url)" />
+      <span
+        v-if="supported"
+        class="nav codicon"
+        :class="[fwdBusy ? 'codicon-loading codicon-modifier-spin' : 'codicon-remote', { active: proxy === true, disabled: src !== '' && forwardTarget(src) === null }]"
+        :title="proxyTitle"
+        @click="setUrlTabProxy(tabId, proxy !== true)"
+      />
+      <span class="nav codicon codicon-link-external" :class="{ disabled: url === '' }" title="Open in External Browser" @click="external()" />
     </div>
     <div v-if="error !== ''" class="blocked">{{ error }}</div>
     <iframe
-      v-else-if="src !== ''"
+      v-else-if="frameSrc !== ''"
       ref="frame"
       :key="frameKey"
       class="frame"
       :class="{ loaded }"
-      :src="src"
+      :src="frameSrc"
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
       :title="url"
       @load="onLoad"
@@ -231,6 +325,9 @@ onBeforeUnmount(() => {
 .nav.disabled {
   opacity: 0.35;
   pointer-events: none;
+}
+.nav.active {
+  color: var(--vscode-textLink-foreground);
 }
 .addr {
   flex: 1;

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watchEffect } from 'vue';
-import { editors, ensureHex, HEX_CHUNK, loadHexChunk } from '../../model/editors';
+import { HEX_CHUNK } from '../../model/editors';
+import { useSessionScope } from './sessionScope';
 
 // hex 뷰어 — HxD 식 3열(offset / 16바이트 hex / ASCII). 보이는 행만 그리고, 바이트도 보이는
 // 행이 걸친 청크만 범위 읽기로 가져온다 (editors.hex 의 HexDoc — 크기는 ensureHex, 청크는
@@ -8,6 +9,7 @@ import { editors, ensureHex, HEX_CHUNK, loadHexChunk } from '../../model/editors
 // scrollTop 을 행 인덱스로 사상한다 — 렌더 행은 scrollTop 을 따라가는 컨테이너 안에 상대 배치라
 // 트랙 높이와 무관하다. ponytail: 뷰어 전용 — 편집·선택·검색 없음
 const props = defineProps<{ path: string }>();
+const { editors, ensureHex, loadHexChunk } = useSessionScope().ctx.editors;
 
 const ROW_BYTES = 16;
 const ROW_H = 20;

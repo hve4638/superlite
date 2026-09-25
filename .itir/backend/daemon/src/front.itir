@@ -5,12 +5,15 @@ role: 데몬→프론트 요청 통로 (와이어 v9) — 소켓 요청자(셸 �
 // 세션별 미응답 요청 — rid → (요청자 연결 tx, 요청자 id)
 type Pending
 
+// 요청자 응답의 code — 프론트에 닿지 못한 실패. 심(backend/cli)이 동사 실패(exit 1)와 구분해 exit 3 (사용자 결정 2026-09-24). 선택 필드라 옛 심은 무시
+val UNREACHABLE
+
 fn request() {
-  role: 세션 sink 가 Attached 일 때만 rid 발급·pending 등록 후 request 이벤트 전송(비폐기). detach 상태면 즉시 에러 — 셸 명령의 기대는 버퍼링·재접속 대기가 아니다
+  role: 세션 sink 가 Attached 일 때만 rid 발급·pending 등록 후 request 이벤트 전송(비폐기). detach 상태면 즉시 에러(code unreachable) — 셸 명령의 기대는 버퍼링·재접속 대기가 아니다
 }
 fn reply() {
   role: requestReply → pending 에서 rid 를 꺼내 요청자에게 {id, result|error} 회신. 미대응 rid(늦은 답)는 무시
 }
 fn fail_all() {
-  role: 프론트 연결 소실(ConnCleanup) 시 대기 요청 전부 에러 회신 — 응답이 올 수 없다
+  role: 프론트 연결 소실(ConnCleanup) 시 대기 요청 전부 에러 회신(code unreachable) — 응답이 올 수 없다
 }

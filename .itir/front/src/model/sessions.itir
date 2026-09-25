@@ -32,8 +32,8 @@ export fn sessionsKind() -> String {
 export fn sessionsEnabled() -> Bool {
   role: 탭 UI 표시 여부 — mock 만 아니면 단일 탭이어도 그린다 (+ 버튼 발견성)
 }
-export fn setBeforeSessionSwitch(fn) {
-  role: 전환 직전 훅 등록 — monaco 가 모델 캐시 전체 폐기를 건다 (path 키가 세션 간 충돌하므로. 새 세션 모델은 doc 스냅샷에서 재생성 — undo 만 잃는다)
+export fn setSessionDisposer(fn) {
+  role: 세션 컨텍스트 폐기 훅 등록 (removeLocal·replaceLocal 이 옛 ctx 로 부른다) — monaco 가 그 세션의 모델 캐시 폐기를 건다. 세션 전환은 아무것도 버리지 않는다 — 에디터 영역이 세션마다 살아 있어 undo 이력·iframe 이 유지된다 (ticket session-tab-editor-persist)
 }
 export fn bootSession(tab, backend) {
   role: 부팅 세션 등록 (host.ts 평가 시점) — 마지막 등록이 활성 등록(addLocal)마다 초기 로드가 끝나면 워크스페이스 상태를 복원한 뒤 추적한다(restoreWorkspace → trackWorkspace — 빈 세션·원격 빈 세션 제외, ticket workspace-state-restore); removeLocal 은 untrackWorkspace. 서브 창은 복원하지 않고(메인이 detach_tabs 의 'restore' 핸드오프로 채운다 — applyHandoff → applyWorkspaceState) 미러 세션만 restoreSubWorkspace(새로고침이면 자기 몫 되살림) 뒤 trackWorkspace(sub=미러 id)로 자기 몫을 저장한다. 서브 창 X·마지막 탭 이탈은 forgetWorkspace(저장 삭제), 세션 닫기의 회수(session-recall)는 untrack 만 하고 응답을 보낸 뒤에 창을 파괴한다 (파괴가 앞서면 메인이 1.5초 타임아웃을 기다린다)

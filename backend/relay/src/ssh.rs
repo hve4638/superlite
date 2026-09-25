@@ -436,6 +436,14 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 /// decision/process-topology.md 개정). Windows OpenSSH 는 ControlMaster 미지원이라 뺀다
 /// — 접속마다 인증할 뿐 동작은 같다. opts 는 ssh_opts 로 접속 시작 시 한 번 읽어 넘긴다
 fn ssh_cmd(host: &str, opts: &[String]) -> Command {
+    let mut c = ssh_base(opts);
+    c.arg(host);
+    c
+}
+
+/// ssh_cmd 에서 host 인자를 뺀 골격 — host 뒤는 원격 명령이라 `-N -L` 같은 옵션은 host 앞에 와야
+/// 한다 (forward_cmd). 옵션·stdio·Windows 콘솔 처리는 여기 하나
+fn ssh_base(opts: &[String]) -> Command {
     let mut c = Command::new("ssh");
     c.arg("-o").arg("BatchMode=yes");
     #[cfg(unix)]
@@ -449,7 +457,6 @@ fn ssh_cmd(host: &str, opts: &[String]) -> Command {
     for line in opts {
         c.arg("-o").arg(line);
     }
-    c.arg(host);
     // CREATE_NO_WINDOW(0x08000000) — GUI 앱(콘솔 없음)이 콘솔 프로그램을 spawn 하면 Windows 가
     // 새 콘솔 창을 만들어 접속마다 빈 창이 깜빡인다. stdio 는 전부 파이프라 콘솔이 필요 없다
     #[cfg(windows)]
@@ -634,6 +641,28 @@ pub fn pipe_conn(host: &str, opts: &[String], bin: &str, tx: Option<&StageTx>) -
     c.arg(format!(r#""{bin}" --pipe"#));
     // 헬퍼 stderr 는 relay 가 읽어 백엔드 로그로 흘리고 마지막 줄을 실패 사유로 쓴다 (lib.rs relay)
     c.stderr(Stdio::piped());
+    c.kill_on_drop(true);
+    c.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))
+}
+
+/// 로컬 포트 포워드 (ticket remote-port-forward) — `ssh -N -L 127.0.0.1:<local>:<host>:<port> <ssh host>`.
+/// 대상 host 는 원격 sshd 가 자기 네트워크에서 해석·접속하므로 localhost 뿐 아니라 원격에서만 닿는
+/// 내부망 주소·호스트명도 그대로 넣는다. 빈 포트는 호출자(forward.rs)가 얻어 명시한다 — `-L` 의 포트 0 은
+/// 할당 포트를 알려 주지 않는다 ("Allocated port" 는 -R 전용). `-N` 이라 성공하면 출력 없이 산다 —
+/// 준비 판정은 로컬 포트 접속 여부 (forward.rs). kill_on_drop — 레지스트리에서 빠지면 곧 프로세스 종료
+pub fn forward_cmd(ssh_host: &str, opts: &[String], local_port: u16, host: &str, port: u16) -> Result<Child, String> {
+    if !host_ok(ssh_host) {
+        return Err("잘못된 ssh host".into());
+    }
+    if host.is_empty() || host.starts_with('-') || host.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/' || c == '[' || c == ']') {
+        return Err(format!("잘못된 대상 host: {host}"));
+    }
+    // IPv6 리터럴은 -L 표기에서 대괄호로 감싼다
+    let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
+    let mut c = ssh_base(opts);
+    c.arg("-N").arg("-L").arg(format!("127.0.0.1:{local_port}:{host}:{port}"));
+    c.arg("-o").arg("ExitOnForwardFailure=yes");
+    c.arg(ssh_host);
     c.kill_on_drop(true);
     c.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))
 }

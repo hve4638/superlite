@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, ref } from 'vue';
-import { editors, imageMime } from '../../model/editors';
+import { imageMime } from '../../model/editors';
+import { useSessionScope } from './sessionScope';
 
 // 이미지 뷰어 — 체커보드 배경, 영역 전체에서 휠 줌(커서 지점 고정)·드래그 팬,
 // 더블클릭으로 fit 복귀. 해상도·크기·배율 표시는 statusbar 몫 (editors.imageView 를
 // 여기서 세우고 statusbar 가 읽는다). 데이터는 doc.image(base64)에서 온다.
 const props = defineProps<{ path: string; data: string }>();
+const editors = useSessionScope().ctx.editors.editors;
 
 /** 휠 줌 배율 한계 — VS Code 이미지 프리뷰의 min 10% / max 2000% 와 동일 */
 const ZOOM_MIN = 0.1;

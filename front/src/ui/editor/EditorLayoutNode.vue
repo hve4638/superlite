@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import type { LayoutBranch, LayoutNode } from '../../model/editors';
-import { editors, resizeSplit } from '../../model/editors';
+import { resizeSplit } from '../../model/editors';
 import EditorGroupView from './EditorGroupView.vue';
 import Sash from '../widgets/Sash.vue';
+import { useSessionScope } from './sessionScope';
 
 const props = defineProps<{ node: LayoutNode }>();
+const editors = useSessionScope().ctx.editors.editors;
 
 // VS Code 에디터 그룹 최소 크기 (MINIMUM_EDITOR_WIDTH/HEIGHT)
 const MIN_W = 220;

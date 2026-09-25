@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { editors, indentOf, overwriteConflict, revertConflict } from '../../model/editors';
 import { EDITOR_OPTIONS, modelFor, monaco } from '../editor/monaco';
+import { ctx } from '../../model/ctx';
 
 // 파일 탭 본문 (ticket mobile-shell) — Monaco 하나. 미니맵·자동완성 팝업·접기 없음, 자동 줄바꿈. vim 모드 없음 (normal 이
 // readOnly 라 소프트 키보드가 뜨지 않는다 — decision/mobile.md). 문서·dirty·저장·충돌은 model/editors 그대로 — 탭은 이미
@@ -28,7 +29,7 @@ async function show(): Promise<void> {
     editor = null;
     return;
   }
-  const model = modelFor(props.path);
+  const model = modelFor(ctx(), props.path); // 모바일 셸은 활성 세션 하나만 그린다
   model.updateOptions({ tabSize: indentOf(props.path) });
   if (editor) {
     editor.setModel(model);

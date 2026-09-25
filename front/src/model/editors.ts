@@ -162,6 +162,13 @@ export interface UrlTab extends WithCards {
   dirty: boolean;
   preview: boolean;
   url: string;
+  /** 데몬 위치 기준 접속 (ticket remote-port-forward) — 켜면 UrlView 가 relay 포워드(model/forward)를 거쳐 127.0.0.1:N 을
+   *  프레임에 넣는다. url 은 사용자가 입력한 주소 그대로. 원격 세션의 앱에서만 의미가 있고 그 밖은 무시된다. 창 이동·
+   *  워크스페이스 복원에 실린다 (포워드 주소는 싣지 않는다 — 복원 때 다시 연다) */
+  proxy?: boolean;
+  /** 이 탭을 연 url 앱의 키 `<plugin>/<app>` (ticket plugin-url-app) — 앱 stop 때 pluginApps 가 이 값으로 탭을 찾아 닫는다.
+   *  창 이동·워크스페이스 복원에 실린다 (재시작 뒤 stop 해도 닫힌다) */
+  app?: string;
 }
 
 /** 설정 탭 (ticket user-settings) — 사용자 설정 폼(SettingsView). 문서 없음(path ''), 창에 하나만(id 고정) —
@@ -267,7 +274,7 @@ export type OpenPriority = 'high' | 'low';
 export type OpenRequest =
   | { kind: 'file'; path: string; preview?: boolean; line?: number; focus?: boolean }
   | { kind: 'diff'; path: string; deleted?: boolean; commit?: string; from?: string }
-  | { kind: 'url'; url: string }
+  | { kind: 'url'; url: string; proxy?: boolean; app?: string }
   | { kind: 'folder'; path: string }
   | { kind: 'settings' }
   | { kind: 'downloads' };
@@ -449,8 +456,8 @@ export function base64Bytes(b64: string): number {
  * (model 계층이 UI 를 모른 채 재로드를 완결하기 위한 seam)
  * 세션 공용 슬롯 — 훅은 경로를 받는 UI 능력이지 세션 상태가 아니다.
  */
-let applyExternalEdit: ((path: string, content: string) => void) | null = null;
-export function setApplyExternalEdit(fn: (path: string, content: string) => void): void {
+let applyExternalEdit: ((state: EditorsState, path: string, content: string) => void) | null = null;
+export function setApplyExternalEdit(fn: (state: EditorsState, path: string, content: string) => void): void {
   applyExternalEdit = fn;
 }
 
@@ -459,15 +466,16 @@ export function setApplyExternalEdit(fn: (path: string, content: string) => void
  * 새 경로의 모델은 doc 스냅샷에서 재생성된다 (VS Code 의 "새 경로 재해석" 과 동일 감각 —
  * 언어도 새 확장자로 재판정된다. 커서·undo 는 잃는다).
  */
-let disposeModels: ((path: string) => void) | null = null;
-export function setDisposeModels(fn: (path: string) => void): void {
+let disposeModels: ((state: EditorsState, path: string) => void) | null = null;
+export function setDisposeModels(fn: (state: EditorsState, path: string) => void): void {
   disposeModels = fn;
 }
 
-/** 세션별 에디터 모듈 — 탭·그룹·문서 상태와 열기/저장/충돌 처리가 팩토리 안에 산다.
- *  isActive: 이 세션이 활성인가 — monaco 훅은 활성 세션에서만 발화한다 (모델 캐시가
- *  활성 세션 소유라, 배경 세션의 재로드가 같은 경로의 활성 모델을 덮으면 안 된다.
- *  배경 세션의 모델은 재활성화 때 doc 스냅샷에서 다시 만들어진다) */
+/** 세션의 editors 상태 객체 — monaco 훅(applyExternalEdit·disposeModels)이 어느 세션의 모델인지 가리는 키.
+ *  모델 캐시가 세션별이라(ticket session-tab-editor-persist) 배경 세션의 재로드도 자기 모델에 바로 반영된다 */
+export type EditorsState = ReturnType<typeof createEditors>['editors'];
+
+/** 세션별 에디터 모듈 — 탭·그룹·문서 상태와 열기/저장/충돌 처리가 팩토리 안에 산다. */
 /** 플러그인 뷰로 열기 (ticket plugin-views) — model/pluginViews 가 등록한 훅 (플러그인은 세션 무관이라 모듈 전역). 파일 열기가
  *  편집기 탭을 만들기 전에 묻는다: files glob 이 맞는 뷰가 있으면 그 뷰의 탭을 열고 true. editors 가 플러그인을 모르기 위한
  *  seam (setRemoteOpener 와 같은 꼴) */
@@ -476,14 +484,10 @@ export function setViewOpener(fn: (path: string) => Promise<boolean>): void {
   viewOpener = fn;
 }
 
-export function createEditors(backend: ThinBackend, isActive: () => boolean = () => true) {
+export function createEditors(backend: ThinBackend) {
   let nextGroupId = 1;
-  const applyExternalEditHook = (path: string, content: string) => {
-    if (isActive()) applyExternalEdit?.(path, content);
-  };
-  const disposeModelsHook = (path: string) => {
-    if (isActive()) disposeModels?.(path);
-  };
+  const applyExternalEditHook = (path: string, content: string) => applyExternalEdit?.(editors, path, content);
+  const disposeModelsHook = (path: string) => disposeModels?.(editors, path);
 
   const editors = reactive({
     groups: [{ id: 0, tabs: [], activeTabId: null }] as EditorGroup[],
@@ -977,13 +981,16 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
    *  (창 이동·복원·재열기 모두 같은 경로로 수렴) */
   /** URL 탭 열기 — 활성 그룹의 활성 탭 오른쪽에 새 탭. url 이 없으면 빈 탭(주소칸에 포커스, UrlView 몫). 같은 URL 의 탭이
    *  있어도 새로 연다 (주소칸으로 URL 이 바뀌므로 중복 판정에 의미가 없다) */
-  function openUrl(url = ''): void {
-    if (openElsewhere({ kind: 'url', url })) return;
+  function openUrl(url = '', opts?: { proxy?: boolean; app?: string }): void {
+    if (openElsewhere({ kind: 'url', url, proxy: opts?.proxy, app: opts?.app })) return;
     const group = openTarget();
     const id = `url:${Math.random().toString(36).slice(2, 10)}`;
     markUrlTabOpen(id);
     pushUrlDiag(id, `open ${url || '(empty)'}`);
-    const tab: UrlTab = { kind: 'url', id, path: '', name: urlTabName(url), dirty: false, preview: false, url };
+    const tab: UrlTab = {
+      kind: 'url', id, path: '', name: urlTabName(url), dirty: false, preview: false, url,
+      ...(opts?.proxy ? { proxy: true } : {}), ...(opts?.app !== undefined ? { app: opts.app } : {}),
+    };
     group.tabs.splice(openIndex(group), 0, tab);
     activate(group, id);
     editors.activeGroupId = group.id;
@@ -997,6 +1004,17 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
       if (t?.kind === 'url') {
         t.url = url;
         t.name = urlTabName(url);
+        return;
+      }
+    }
+  }
+
+  /** URL 탭의 데몬 위치 접속 토글 (ticket remote-port-forward) — 값만 바꾼다. 포워드 열기·닫기는 UrlView 가 proxy 를 지켜보다 한다 */
+  function setUrlTabProxy(tabId: string, on: boolean): void {
+    for (const g of editors.groups) {
+      const t = g.tabs.find((t) => t.id === tabId);
+      if (t?.kind === 'url') {
+        t.proxy = on;
         return;
       }
     }
@@ -1903,7 +1921,7 @@ export function createEditors(backend: ThinBackend, isActive: () => boolean = ()
   }
 
   return {
-    editors, activeGroup, openTarget, activeTab, openFile, openFileAt, openDiff, openHex, openUrl, navigateUrlTab, openSettings, openDownloads, ensureHex, loadHexChunk, openHtmlPreview, toggleHtmlPreview, setActiveTab, pinTab,
+    editors, activeGroup, openTarget, activeTab, openFile, openFileAt, openDiff, openHex, openUrl, navigateUrlTab, setUrlTabProxy, openSettings, openDownloads, ensureHex, loadHexChunk, openHtmlPreview, toggleHtmlPreview, setActiveTab, pinTab,
     openFolderTab, openFolderTabSplit, navigateFolderTab, addGroupBeside, setFolderStyle, setFolderSort,
     openFileSplit, closeTab,
     reopenClosedEditor, moveTabToGroup, moveTabSplit,
@@ -1945,7 +1963,7 @@ export const openFileAt = (path: string, line: number): Promise<void> =>
 export const openDiff = (path: string, opts?: { deleted?: boolean }): Promise<void> =>
   ctx().editors.openDiff(path, opts);
 export const openHex = (path: string): void => ctx().editors.openHex(path);
-export const openUrl = (url?: string): void => ctx().editors.openUrl(url);
+export const openUrl = (url?: string, opts?: { proxy?: boolean; app?: string }): void => ctx().editors.openUrl(url, opts);
 
 // ---- URL 탭 로딩 진단 (ticket url-tab-slow-first-load, 임시) — 탭 열기→마운트→항해→프레임 load 의 경과와 같은 URL 의
 //      fetch 왕복을 한 줄씩 남긴다 (프레임 밖 fetch 가 빠르면 프레임 생성 비용, 같이 느리면 네트워크·프록시 쪽).
@@ -1966,6 +1984,7 @@ export function pushUrlDiag(tabId: string, line: string): void {
 export const openSettings = (): void => ctx().editors.openSettings();
 export const openDownloads = (): void => ctx().editors.openDownloads();
 export const navigateUrlTab = (tabId: string, url: string): void => ctx().editors.navigateUrlTab(tabId, url);
+export const setUrlTabProxy = (tabId: string, on: boolean): void => ctx().editors.setUrlTabProxy(tabId, on);
 export const openFolderTab = (path: string, opts: { groupId?: number; index?: number } = {}): void => ctx().editors.openFolderTab(path, opts);
 export const addGroupBeside = (refGroupId: number, side: SplitSide): number | null => ctx().editors.addGroupBeside(refGroupId, side);
 export const openFolderTabSplit = (path: string, refGroupId: number, side: SplitSide): void =>

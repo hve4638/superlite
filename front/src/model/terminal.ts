@@ -602,8 +602,14 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     await refreshTerminals();
   }
 
-  /** tmux 세션 이름 바꾸기 — 덱 이름이 있으면 제목은 그쪽이 우선이라 그대로다 (syncTitles) */
+  /** tmux 세션 이름 바꾸기 — 덱 이름이 있으면 제목은 그쪽이 우선이라 그대로다 (syncTitles). `@` 로 시작하는 이름은
+   *  거부(cardNameError — 사이드바·카드 목록의 이름 편집도 여기를 지나므로 UI 와 동사가 같은 규칙) */
   async function renameListed(tmuxId: string, name: string): Promise<void> {
+    const bad = cardNameError(name);
+    if (bad !== null) {
+      notify('error', `Rename terminal: ${bad}`);
+      return;
+    }
     try {
       await backend.renameTerminal?.(tmuxId, name);
     } catch (e) {
@@ -657,6 +663,12 @@ function clampTerminalZoom(percent: number): number {
   const snapped = Math.round(percent / EDITOR_ZOOM_STEP) * EDITOR_ZOOM_STEP;
   return Math.min(EDITOR_ZOOM_MAX, Math.max(EDITOR_ZOOM_MIN, snapped));
 }
+/** 카드·에이전트 이름 규칙 (사용자 결정 2026-09-24) — `@` 로 시작할 수 없다: `@N`·`@this`·`@parent` 가 동사의 id·지칭이라 이름과
+ *  첫 글자로 갈린다 (host.ts pubId·refId). 위반이면 이유 문자열, 아니면 null */
+export function cardNameError(name: string): string | null {
+  return name.startsWith('@') ? `이름은 @ 로 시작할 수 없다: ${name} (@ 는 카드 id·@this·@parent 지칭)` : null;
+}
+
 export const terminalView = reactive({ zoom: loadWindowZoom(TERMINAL_ZOOM_KEY) });
 
 export function setTerminalZoom(percent: number): void {

@@ -155,6 +155,9 @@ async fn start(root: &Path, id: &str, command: &str, cwd: &Path, url: Option<Str
     // 폴백 — 헬퍼를 데몬 자식으로. pane 이 없으니 JSON 아닌 출력·stderr 는 daemon.log 로
     let mut c = std::process::Command::new(exe);
     c.arg("--app-host").current_dir(cwd).stdin(std::process::Stdio::null());
+    for k in crate::HARNESS_MARKERS {
+        c.env_remove(k);
+    }
     for (k, v) in &env {
         c.env(k, v);
     }
@@ -337,6 +340,9 @@ pub(crate) async fn host_main() -> i32 {
     };
     c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::inherit());
     c.env_remove(ENV_CMD).env_remove("TMUX").env_remove("TMUX_PANE");
+    for k in crate::HARNESS_MARKERS {
+        c.env_remove(k);
+    }
     let mut child = match c.spawn() {
         Ok(ch) => ch,
         Err(e) => {

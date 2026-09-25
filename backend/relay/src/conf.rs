@@ -311,6 +311,96 @@ pub fn list_plugins(dev_dirs: &[String]) -> Vec<PluginEntry> {
     out
 }
 
+// ---- 내장 플러그인 (ticket orchestration-plugin) — 앱 옆 `plugins/<폴더>/` (build.sh 가 repo plugins/ 를 번들 리소스로 둔다,
+// 개발은 SUPERLITE_PLUGINS_DIR 우회). 로더는 이 폴더를 직접 읽지 않는다 — 사용자가 Plugins 뷰에서 설치하면 그 폴더를
+// `config_dir()/plugins/<같은 이름>/` 으로 복사하고, 그 뒤로는 사용자 플러그인과 구분 없이 로드·켜고 끄기 (사용자 결정
+// 2026-09-25: 설치본을 직접 고쳐 쓸 수 있고 로더가 한 곳만 본다). 제거는 그 복사본 삭제
+
+fn bundled_plugins_dir() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("SUPERLITE_PLUGINS_DIR") {
+        return Some(PathBuf::from(p));
+    }
+    std::env::current_exe().ok().map(|e| e.with_file_name("plugins"))
+}
+
+/// GET /plugins/bundled 항목 — name 은 폴더 이름(설치·제거의 키이자 설치본 폴더 이름), installed 는 설치 폴더에 같은 이름이
+/// 있는지
+#[derive(Serialize)]
+pub struct BundledEntry {
+    pub name: String,
+    pub dir: String,
+    pub manifest: String,
+    pub installed: bool,
+}
+
+pub fn list_bundled() -> Vec<BundledEntry> {
+    let mut out = Vec::new();
+    let (Some(root), Some(inst)) = (bundled_plugins_dir(), plugins_dir()) else { return out };
+    let Ok(rd) = std::fs::read_dir(&root) else { return out };
+    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    for d in dirs {
+        let Ok(manifest) = std::fs::read_to_string(d.join("plugin.json")) else { continue };
+        let name = d.file_name().unwrap().to_string_lossy().into_owned();
+        let installed = inst.join(&name).is_dir();
+        out.push(BundledEntry { name, dir: d.to_string_lossy().into_owned(), manifest, installed });
+    }
+    out
+}
+
+/// 설치·제거 대상 두 경로 (동봉 원본, 설치본). name 은 폴더 이름 하나 — 구분자·`..` 거부
+fn bundled_paths(name: &str) -> Result<(PathBuf, PathBuf), String> {
+    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) || name.starts_with('.') {
+        return Err(format!("잘못된 플러그인 폴더 이름: {name}"));
+    }
+    let src = bundled_plugins_dir().ok_or("내장 플러그인 폴더 없음")?.join(name);
+    let dst = plugins_dir().ok_or("설정 폴더 없음")?.join(name);
+    Ok((src, dst))
+}
+
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(dst)?;
+    for e in std::fs::read_dir(src)? {
+        let e = e?;
+        let to = dst.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &to)?;
+        } else {
+            std::fs::copy(e.path(), &to)?;
+        }
+    }
+    Ok(())
+}
+
+/// POST /plugins/install — 동봉 폴더를 설치 폴더로 복사. 이미 있으면 거부 (사용자가 고친 설치본을 덮지 않는다 — 갱신은
+/// 제거 뒤 설치)
+pub fn install_bundled(name: &str) -> Result<(), String> {
+    let (src, dst) = bundled_paths(name)?;
+    if !src.join("plugin.json").is_file() {
+        return Err(format!("내장 플러그인 없음: {name}"));
+    }
+    if dst.exists() {
+        return Err(format!("이미 설치됨: {}", dst.display()));
+    }
+    copy_dir(&src, &dst).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&dst);
+        format!("{}: {e}", dst.display())
+    })
+}
+
+/// POST /plugins/uninstall — 설치본 폴더 삭제. 동봉 원본에 같은 이름이 있을 때만 (사용자가 직접 둔 플러그인은 이 끝점으로 못
+/// 지운다)
+pub fn uninstall_bundled(name: &str) -> Result<(), String> {
+    let (src, dst) = bundled_paths(name)?;
+    if !src.is_dir() {
+        return Err(format!("내장 플러그인 없음: {name}"));
+    }
+    if !dst.is_dir() {
+        return Err(format!("설치되지 않음: {name}"));
+    }
+    std::fs::remove_dir_all(&dst).map_err(|e| format!("{}: {e}", dst.display()))
+}
+
 /// GET /plugins/file — dir(절대 경로) 아래의 상대 path. `..` 와 절대 상대경로는 거부
 pub fn plugin_file_path(dir: &str, rel: &str) -> Result<PathBuf, String> {
     let rel_p = std::path::Path::new(rel);

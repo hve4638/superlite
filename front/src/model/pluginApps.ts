@@ -8,6 +8,13 @@
 // 세션의 앱 이벤트는 받지 않는다 — 플러그인은 활성 세션에 앱을 띄운다). 앱 started 이벤트는 `app:<id>` 필터의 대기
 // 플러그인을 깨우고(pluginBus.wakePlugins) 버스에 app.started·app.stopped 를 넣는다(emitEvent). 이 모듈은 최상위에 부작용을 두지 않는다 —
 // plugin ↔ verbs ↔ pluginApps 가 순환이라 최상위에서 plugins·registry 를 만지면 TDZ 다. host.ts 가 부팅 끝에 initPluginApps
+//
+// url 앱 (ticket plugin-url-app, 결정 C "앱의 화면 방식은 둘"): 매니페스트 apps[].url 이 있는 앱은 start 뒤 그 URL 을 URL 탭
+// (editors.openUrl, proxy:true — 원격 세션의 앱이면 UrlView 가 relay 포워드를 거친다, 그 밖은 원래 주소)으로 연다. url 이 빈
+// 문자열이면 포트가 고정이 아닌 앱 — stdout 첫 줄 JSON {"url": ...}(appMessage) 이 오면 그때 연다 (start 한 세션에서만 —
+// 이벤트는 같은 root 의 세션 전부에 방송되므로 pending 으로 시작한 쪽을 기억한다). 탭은 UrlTab.app 에 `<plugin>/<app>` 을
+// 싣고, 앱 stopped 이벤트가 그 백엔드의 세션들에서 같은 키의 탭을 닫는다 (사용자 확정 2026-09-25: 탭은 URL 을 알게 된 뒤
+// 열고, stop 때 닫는다). 포워드 수명은 탭이 쥔다 — 여기서 forward 를 직접 부르지 않는다
 import { reactive, watch } from '@vue/reactivity';
 import type { AppConnection, AppInfo, PluginAppDef, PluginApps } from '../../../plugin-api';
 import type { AppEvent, TerminalInfo, ThinBackend } from '../backend/types';
@@ -17,7 +24,8 @@ import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
 import { plugins } from './plugin';
 import { openView } from './pluginViews';
-import { remoteHost, sessions } from './sessions';
+import { allSessionCtxs, remoteHost, sessions } from './sessions';
+import type { SessionCtx } from './session';
 import { attachTerminal, renameListedTerminal } from './terminal';
 import { emitEvent, wakePlugins } from './pluginBus';
 import { registerVerb } from './verbs';
@@ -88,6 +96,10 @@ export async function startApp(d: AppDef): Promise<AppInfo> {
   const be = appBackend();
   const cwd = await backendCwd(d);
   const r = await be.appStart(d.plugin, d.def.id, d.def.command, cwd, d.def.url);
+  if (d.def.url !== undefined) {
+    if (d.def.url !== '') openUrlApp(ctx(), keyOf(d), d.def.url);
+    else urlPending.set(keyOf(d), ctx());
+  }
   return {
     plugin: d.plugin,
     app: d.def.id,
@@ -129,7 +141,16 @@ export async function refreshApps(): Promise<void> {
 /** Sessions 뷰 others 항목 클릭 — 매니페스트 apps[].view 가 있으면 그 플러그인 뷰(state {app}), 없으면 앱의 tmux pane 을 터미널
  *  탭으로 붙여 로그를 본다 (사용자 확정 2026-09-24). 폴백 "pid:N"(Windows·plain) 은 pane 이 없어 열 수 없다 */
 export function openApp(info: AppInfo): void {
-  const view = appDefs().find((d) => d.plugin === info.plugin && d.def.id === info.app)?.def.view;
+  const key = `${info.plugin}/${info.app}`;
+  const def = appDefs().find((d) => d.plugin === info.plugin && d.def.id === info.app)?.def;
+  // url 앱 (ticket plugin-url-app) — 정의의 url, 없으면(정의가 사라짐) 데몬이 아는 url, 둘 다 비면(동적 포트) stdout 으로 알린 것
+  if (def?.url !== undefined || info.url !== null) {
+    const url = def?.url || info.url || urlKnown.get(key);
+    if (!url) throw new Error('this app has not announced its URL yet (stdout {"url": ...})');
+    openUrlApp(ctx(), key, url);
+    return;
+  }
+  const view = def?.view;
   if (view !== undefined) {
     openView(info.plugin, view, { app: info.app }, { as: 'tab', key: info.app });
     return;
@@ -151,6 +172,37 @@ export function renameApp(info: AppInfo, name: string): Promise<void> {
   return renameListedTerminal(info.id, name);
 }
 
+// ---- url 앱의 URL 탭 (ticket plugin-url-app)
+/** 동적 포트 url 앱 중 stdout {"url"} 을 기다리는 것 — 키 → start 한 세션 */
+const urlPending = new Map<string, SessionCtx>();
+/** stdout 으로 알려 온 URL — Sessions 뷰 클릭이 다시 연다. stopped 에 지운다 */
+const urlKnown = new Map<string, string>();
+
+/** 앱의 URL 탭을 연다 — 그 세션에 같은 키의 탭이 있으면 그것을 활성화(주소가 바뀌었으면 항해), 없으면 새 탭.
+ *  proxy 는 늘 true — 원격 세션의 앱에서만 작동하고 로컬·웹·https 는 UrlView 가 무시해 원래 주소로 연다 (model/forward) */
+function openUrlApp(session: SessionCtx, key: string, url: string): void {
+  const e = session.editors;
+  for (const g of e.editors.groups) {
+    const t = g.tabs.find((t) => t.kind === 'url' && t.app === key);
+    if (t) {
+      if (t.kind === 'url' && t.url !== url) e.navigateUrlTab(t.id, url);
+      e.setActiveTab(g.id, t.id);
+      return;
+    }
+  }
+  e.openUrl(url, { proxy: true, app: key });
+}
+
+/** 앱 stop — 그 백엔드의 세션들에서 같은 키의 URL 탭을 닫는다 (포워드는 탭이 닫히며 반납) */
+function closeUrlApp(backend: ThinBackend, key: string): void {
+  for (const c of allSessionCtxs()) {
+    if (c.backend !== backend) continue;
+    for (const g of c.editors.editors.groups) {
+      for (const t of g.tabs.filter((t) => t.kind === 'url' && t.app === key)) c.editors.closeTab(g.id, t.id, true);
+    }
+  }
+}
+
 // ---- 메시지 통로. 구독자는 `<plugin>/<app>` 키 — 어느 세션의 앱이든 같은 키면 받는다 (플러그인 코드는 문서에 하나)
 const listeners = new Map<string, Set<(message: unknown) => void>>();
 const stateListeners = new Set<(ev: Extract<AppEvent, { kind: 'state' }>) => void>();
@@ -168,8 +220,19 @@ export function watchAppEvents(backend: ThinBackend): void {
   if (hooked.has(backend)) return;
   hooked.add(backend);
   backend.onAppEvent?.((ev) => {
+    const key = `${ev.plugin}/${ev.app}`;
     if (ev.kind === 'message') {
-      for (const cb of listeners.get(`${ev.plugin}/${ev.app}`) ?? []) {
+      // url 앱의 주소 통지 — 기다리던 세션(start 한 쪽)에서만 탭을 연다
+      const url = (ev.message as { url?: unknown } | null)?.url;
+      if (typeof url === 'string' && url !== '') {
+        urlKnown.set(key, url);
+        const pending = urlPending.get(key);
+        if (pending !== undefined) {
+          urlPending.delete(key);
+          openUrlApp(pending, key, url);
+        }
+      }
+      for (const cb of listeners.get(key) ?? []) {
         try {
           cb(ev.message);
         } catch (e) {
@@ -184,6 +247,9 @@ export function watchAppEvents(backend: ThinBackend): void {
       emitEvent({ kind: 'app.started', id: ev.app });
     } else if (ev.state === 'stopped') {
       emitEvent({ kind: 'app.stopped', id: ev.app });
+      urlPending.delete(key);
+      urlKnown.delete(key);
+      closeUrlApp(backend, key);
     }
     for (const cb of stateListeners) cb(ev);
     void refreshApps();

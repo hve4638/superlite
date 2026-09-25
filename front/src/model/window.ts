@@ -5,6 +5,7 @@ import { flushAllWorkspaces } from './workspaceState';
 import { errText, notify } from './notifications';
 import { ctx } from './ctx';
 import { urlTargetOf } from './settings';
+import { forwardSupported } from './forward';
 
 // Tauri 창 제어 (앱 전용) — withGlobalTauri 전역으로 현재 창을 다룬다.
 // 브라우저에서는 inApp=false 이고 TitleBar 가 창 제어 버튼 자체를 숨긴다.
@@ -119,9 +120,11 @@ export async function clearWebviewCache(): Promise<void> {
 
 /** 이 창의 웹뷰 줌 — 레벨·저장·적용은 native (set_zoom) 몫, 부른 창에만 적용된다 (ticket zoom-per-window). 웹은 브라우저 줌이 있어 무동작 */
 /** URL 열기의 단일 진입점 (터미널 링크 Ctrl+클릭, 앞으로 생길 링크) — 사용자 설정의 분기 규칙(settings.urlTargetOf,
- *  ticket user-settings)으로 내부 URL 탭(editors.openUrl)과 외부 브라우저(openExternal)를 가른다 */
+ *  ticket user-settings)으로 내부 URL 탭(editors.openUrl)과 외부 브라우저(openExternal)를 가른다. 내부면 원격 세션의
+ *  앱에서는 데몬 위치 접속 토글을 켠 채 연다 (ticket remote-port-forward — 원격 터미널의 localhost·내부망 링크는 사용자
+ *  PC 에서 안 닿는다). 외부는 설정대로 원래 주소 그대로 — 탭이 없으면 포워드 수명을 묶을 곳이 없다 (사용자 결정 2026-09-24) */
 export function openUrl(url: string): void {
-  if (urlTargetOf(url) === 'internal') ctx().editors.openUrl(url);
+  if (urlTargetOf(url) === 'internal') ctx().editors.openUrl(url, { proxy: forwardSupported(ctx().root) });
   else openExternal(url);
 }
 

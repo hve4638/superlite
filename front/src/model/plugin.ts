@@ -37,7 +37,19 @@ export interface PluginRecord {
 }
 
 /** 설정 탭이 그리는 목록 — 로드 순서(위상 순)대로 */
-export const plugins = reactive({ list: [] as PluginRecord[], loading: false });
+/** 동봉(내장) 플러그인 한 줄 — Plugins 뷰 Built-in 절. name 은 앱 옆 plugins/ 의 폴더 이름(설치·제거 키), 설치되면 같은
+ * 이름으로 설치 폴더에 복사되어 list 에 보통 플러그인으로 나타난다 (ticket orchestration-plugin) */
+export interface BundledRecord {
+  name: string;
+  id: string;
+  version: string;
+  dir: string;
+  installed: boolean;
+  /** plugin.json 파싱 실패 사유 */
+  error?: string;
+}
+
+export const plugins = reactive({ list: [] as PluginRecord[], bundled: [] as BundledRecord[], loading: false });
 
 interface Loaded {
   mod: PluginModule;
@@ -62,6 +74,38 @@ async function fetchIndex(): Promise<IndexEntry[]> {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
   return (await res.json()) as IndexEntry[];
+}
+
+interface BundledEntry {
+  name: string;
+  dir: string;
+  manifest: string;
+  installed: boolean;
+}
+
+/** GET /plugins/bundled — 실패는 조용히 빈 목록 (동봉 폴더가 없는 개발 실행이 보통) */
+async function fetchBundled(): Promise<BundledRecord[]> {
+  const url = backendApiUrl('/plugins/bundled');
+  if (url === null) return [];
+  const res = await fetch(url);
+  if (!res.ok) return [];
+  return ((await res.json()) as BundledEntry[]).map((e) => {
+    try {
+      const m = parseManifest(e.manifest);
+      return { name: e.name, id: m.id, version: m.version, dir: e.dir, installed: e.installed };
+    } catch (err) {
+      return { name: e.name, id: e.name, version: '', dir: e.dir, installed: e.installed, error: errText(err) };
+    }
+  });
+}
+
+/** POST /plugins/install|uninstall?name= 뒤 전체 재로드 — 설치본이 보통 플러그인으로 list 에 들어오거나 빠진다 */
+export async function setBundledInstalled(name: string, on: boolean): Promise<void> {
+  const url = backendApiUrl(on ? '/plugins/install' : '/plugins/uninstall', { name });
+  if (url === null) return;
+  const res = await fetch(url, { method: 'POST' });
+  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  await loadPlugins();
 }
 
 function strList(v: unknown): string[] | null {
@@ -215,6 +259,7 @@ export async function loadPlugins(): Promise<void> {
     const ordered = orderByDepends(recs.filter((r) => r.status === 'active'));
     for (const r of ordered) if (r.status === 'active') await activateOne(r);
     plugins.list = [...ordered, ...rest];
+    plugins.bundled = await fetchBundled();
     // 오류는 한 건으로 묶어 알린다 — 플러그인마다 토스트를 내면 상한 3 에 밀려 무엇을 봐야 할지 모른다 (사용자 지적 2026-09-23).
     // 사유는 액티비티바 Plugins 뷰의 Errors 절에 있다
     const failed = plugins.list.filter((r) => r.status === 'error');
@@ -330,6 +375,15 @@ export function createStorage(id: string): PluginApi['storage'] {
   };
 }
 
+/** api.proc (와이어 v31) — 활성 세션 백엔드의 procRun 감싸기. 원격 세션이면 원격 머신에서 돈다 */
+const proc: PluginApi['proc'] = {
+  async run(command, opts) {
+    const be = ctx().backend;
+    if (!be.procRun) throw new Error('이 세션의 백엔드는 명령 실행을 지원하지 않는다');
+    return await be.procRun(command, opts?.cwd);
+  },
+};
+
 function createApi(id: string): PluginApi {
   return {
     plugins: { get: <T>(other: string) => loaded.get(other)?.exports as T | undefined },
@@ -343,6 +397,7 @@ function createApi(id: string): PluginApi {
     settings: createSettingsApi(id),
     verbs: createVerbsApi(id),
     apps: createAppsApi(id),
+    proc,
     commands: createCommandsApi(id),
   };
 }

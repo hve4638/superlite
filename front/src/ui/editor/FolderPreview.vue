@@ -2,9 +2,8 @@
 import { ref, watch } from 'vue';
 import type { DirEntry } from '../../backend/types';
 import { fmtMB } from './folderFmt';
-import { editors, imageMime } from '../../model/editors';
-import { files } from '../../model/files';
-import { backend } from '../../model/host';
+import { imageMime } from '../../model/editors';
+import { useSessionScope } from './sessionScope';
 import FolderColumn from './FolderColumn.vue';
 import HexView from './HexView.vue';
 import ImageView from './ImageView.vue';
@@ -13,6 +12,10 @@ import ImageView from './ImageView.vue';
 // acquireDir 로 든다), 파일이면 텍스트 앞부분(열린 문서는 버퍼)·이미지(ImageView)·이진은 HexView·
 // 크기 초과는 안내. columns 스타일의 셋째 열과 details·icons 스타일의 미리보기 창이 공유한다
 const props = defineProps<{ entry: DirEntry | null }>();
+const { ctx } = useSessionScope();
+const editors = ctx.editors.editors;
+const files = ctx.files.files;
+const backend = ctx.backend;
 const emit = defineEmits<{ open: [entry: DirEntry] }>();
 
 /** 텍스트 미리보기 읽기 상한 — 넘으면 크기 안내 (편집기 상한과 별개, 미리보기는 앞부분이면 족하다) */

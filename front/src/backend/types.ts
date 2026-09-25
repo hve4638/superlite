@@ -209,6 +209,15 @@ export interface AppInfo {
   created: number;
 }
 
+/** procRun 결과 (와이어 v31, ticket orchestration-plugin) — code 는 종료 코드(시그널 종료면 null), stdout·stderr 는 각각 1MiB 에서
+ *  잘리고 잘렸으면 truncated */
+export interface ProcResult {
+  code: number | null;
+  stdout: string;
+  stderr: string;
+  truncated: boolean;
+}
+
 /** 앱 이벤트 (와이어 v30 appState·appMessage) — 데몬이 같은 root 에 attach 된 세션 전부에 방송한다. state: started(기동)·
  *  connected(헬퍼 접속 — 이때부터 appSend 가 닿는다)·disconnected(헬퍼 연결만 끊김, 앱은 살아 있을 수 있다)·stopped(종료,
  *  code 는 앱이 스스로 끝났을 때의 종료 코드). message 는 앱 stdout 의 JSON 한 줄 */
@@ -377,6 +386,10 @@ export interface ThinBackend {
   appList?(all?: boolean): Promise<AppInfo[]>;
   /** 앱 stdin 에 JSON 한 줄 — 헬퍼가 붙어 있지 않으면(connected false) 에러 */
   appSend?(plugin: string, app: string, message: unknown): Promise<void>;
+  /** 한 번 실행하고 끝나는 셸 명령 (와이어 v31, 옵셔널 — WsBackend 만, ticket orchestration-plugin) — 데몬 머신(원격이면 원격)의
+   *  로그인 셸(`$SHELL -lc`, Windows `cmd /C`)로 cwd(절대 또는 root 상대, 없으면 root)에서 실행해 출력을 통째로 돌려준다.
+   *  TMUX 는 빼고 넘긴다. 앱 백엔드(appStart)와 달리 상주하지 않는다. 명령이 안 끝나면 응답도 없다 (타임아웃 없음) */
+  procRun?(command: string, cwd?: string): Promise<ProcResult>;
   /** 앱 이벤트 구독 (와이어 v30, 옵셔널 — WsBackend 만) — 이 세션 root 의 앱 상태·메시지 */
   onAppEvent?(cb: (ev: AppEvent) => void): void;
   /** 데몬의 터미널 방식 구독 — attach 응답마다 (재접속 포함). error 는 plain 의 사유 */

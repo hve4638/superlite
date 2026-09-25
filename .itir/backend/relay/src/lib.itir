@@ -1,4 +1,4 @@
-role: 중계 코어 — 준비된 TcpListener 위에 /ws·/auth(GET — 인증 여부 204/401)·/auth/login(POST — 비밀번호 본문 → superlite_auth 쿠키, ticket web-remote-access)·/ssh/hosts·/ssh/state·/daemon/clean·/tmux-conf(GET/PUT/OPTIONS — 클라이언트 tmux 프로필 내용, 편집기 탭이 연다)·/tmux-conf/profiles(GET/POST — 프로필 목록·CRUD·select)·/ssh-config(GET/PUT/OPTIONS — 이 머신의 ~/.ssh/config)·/settings(GET/PUT/OPTIONS — 이 머신의 사용자 설정 settings.json 원문, ticket user-settings)·/plugins(GET — 설치·개발 폴더의 플러그인 목록)·/plugins/file(GET — 플러그인 파일 하나, 프론트가 동적 import)·/plugin-storage(GET/PUT/OPTIONS — 플러그인별 storage, ticket plugin-core; 전부 conf.rs)·/plugins/deploy(POST ?host=&id=&dir= — 그 플러그인 backend/ 를 원격에 올리고 원격 절대 경로를 text 로, ssh::ensure_remote_backend, 와이어 v30 ticket plugin-apps — 원격 세션의 appStart cwd)·/version·/github/oauth·/git/credentials(gitcred.rs)·/nvim(nvim.rs — 임베드 Neovim 중계, 데몬 와이어 밖) 라우터를 얹어 serve. HTTP 핸들러는 각자 authed()+cors() 전문을 앞세운다(미들웨어 없음 — WS 둘은 예외라 라우터를 갈라야 해서) — 새 엔드포인트가 전문을 빠뜨리면 곧 무인증이다. attach 직후 클라이언트 tmux 적용 프로필(conf::active_content)을 데몬에 tmuxConf 로 밀어 넣는다 (와이어 v17 — 원격별 관리 없이 이 백엔드 머신의 프로필이 원본). 데몬 spawn·attach, 상주 제어 연결 포함. dist 는 옵션 (bin 은 정적 서빙, Tauri 앱은 자산 번들이라 불필요). root 는 세션 해석기(SessionRoots)가 정한다 — 고정 root(bin) 또는 세션 레지스트리 조회(Tauri 앱, decision/workspace-session-tabs.md). root 문자열이 ssh:// 스킴이면 원격 — 해석(Target)은 접속 직전 한 곳에서만 한다
+role: 중계 코어 — 준비된 TcpListener 위에 /ws·/auth(GET — 인증 여부 204/401)·/auth/login(POST — 비밀번호 본문 → superlite_auth 쿠키, ticket web-remote-access)·/ssh/hosts·/ssh/state·/daemon/clean·/tmux-conf(GET/PUT/OPTIONS — 클라이언트 tmux 프로필 내용, 편집기 탭이 연다)·/tmux-conf/profiles(GET/POST — 프로필 목록·CRUD·select)·/ssh-config(GET/PUT/OPTIONS — 이 머신의 ~/.ssh/config)·/settings(GET/PUT/OPTIONS — 이 머신의 사용자 설정 settings.json 원문, ticket user-settings)·/plugins(GET — 설치·개발 폴더의 플러그인 목록)·/plugins/file(GET — 플러그인 파일 하나, 프론트가 동적 import)·/plugins/bundled(GET — 앱 옆 동봉 플러그인 목록·설치 여부)·/plugins/install·/plugins/uninstall(POST ?name= — 동봉 플러그인을 설치 폴더로 복사·삭제, ticket orchestration-plugin)·/plugin-storage(GET/PUT/OPTIONS — 플러그인별 storage, ticket plugin-core; 전부 conf.rs)·/plugins/deploy(POST ?host=&id=&dir= — 그 플러그인 backend/ 를 원격에 올리고 원격 절대 경로를 text 로, ssh::ensure_remote_backend, 와이어 v30 ticket plugin-apps — 원격 세션의 appStart cwd)·/forward(POST ?session=&host=&port= — 원격 세션의 ssh -L 포트 포워드 열기 → {port, url}, forward.rs, ticket remote-port-forward — URL 탭의 데몬 위치 접속)·/forward/close(POST — 참조 반납)·/version·/github/oauth·/git/credentials(gitcred.rs)·/nvim(nvim.rs — 임베드 Neovim 중계, 데몬 와이어 밖) 라우터를 얹어 serve. HTTP 핸들러는 각자 authed()+cors() 전문을 앞세운다(미들웨어 없음 — WS 둘은 예외라 라우터를 갈라야 해서) — 새 엔드포인트가 전문을 빠뜨리면 곧 무인증이다. attach 직후 클라이언트 tmux 적용 프로필(conf::active_content)을 데몬에 tmuxConf 로 밀어 넣는다 (와이어 v17 — 원격별 관리 없이 이 백엔드 머신의 프로필이 원본). 데몬 spawn·attach, 상주 제어 연결 포함. dist 는 옵션 (bin 은 정적 서빙, Tauri 앱은 자산 번들이라 불필요). root 는 세션 해석기(SessionRoots)가 정한다 — 고정 root(bin) 또는 세션 레지스트리 조회(Tauri 앱, decision/workspace-session-tabs.md). root 문자열이 ssh:// 스킴이면 원격 — 해석(Target)은 접속 직전 한 곳에서만 한다
 
 // Registry: SessionRoots::Registry 의 본체 — (세션 id, root?) 등록 순서 목록(Arc<Mutex<Vec>>). 앱(native)이 만들어 넘기고 relay 는 읽기만
 export type Registry
@@ -12,7 +12,7 @@ class Target {
   role: 접속 대상 — Local(데몬 IPC 소켓) 또는 Remote{host, path}(ssh exec 채널). root 문자열의 ssh:// 스킴 여부로 to_target 이 가른다
 }
 fn serve() {
-  role: 서버 기동 단일 진입점 — control_loop spawn + 모듈 role 의 라우트 전부(+옵션 dist ServeDir — 이것만 authed 밖, 번들에 비밀 없음, dist_cache_control 층과 gzip CompressionLayer 로 감싼다 — gzip 은 ticket url-tab-slow-first-load: 원격 PC 에서 캐시 없이 열면 비압축 번들 약 5MB 로 load 가 2초를 넘었다; dist 가 있으면 /mobile·/mobile/ 은 dist/mobile.html 을 ServeFile 로 — 모바일 셸의 별개 vite 진입, ticket mobile-shell) axum serve. bin 과 Tauri 앱이 공유한다. root 대신 SessionRoots 를 받는다. App 상태에 ssh::Spares(호스트별 예비 파이프)를 함께 둔다 — relay 들이 공유. password 의 sha256 hex(쿠키 값)와 Fixed 모드의 세션 유예(SUPERLITE_SESSION_GRACE_SECS, 기본 12시간 — attach 에 실을 값, 와이어 v26)도 여기서 한 번 계산해 App 에 둔다 (Registry 는 None — 데몬 기본 300초)
+  role: 서버 기동 단일 진입점 (App 상태에 forward::Forwards 도 — 세션의 마지막 /ws 종료가 그 세션의 포워드를 거둔다) — control_loop spawn + 모듈 role 의 라우트 전부(+옵션 dist ServeDir — 이것만 authed 밖, 번들에 비밀 없음, dist_cache_control 층과 gzip CompressionLayer 로 감싼다 — gzip 은 ticket url-tab-slow-first-load: 원격 PC 에서 캐시 없이 열면 비압축 번들 약 5MB 로 load 가 2초를 넘었다; dist 가 있으면 /mobile·/mobile/ 은 dist/mobile.html 을 ServeFile 로 — 모바일 셸의 별개 vite 진입, ticket mobile-shell) axum serve. bin 과 Tauri 앱이 공유한다. root 대신 SessionRoots 를 받는다. App 상태에 ssh::Spares(호스트별 예비 파이프)를 함께 둔다 — relay 들이 공유. password 의 sha256 hex(쿠키 값)와 Fixed 모드의 세션 유예(SUPERLITE_SESSION_GRACE_SECS, 기본 12시간 — attach 에 실을 값, 와이어 v26)도 여기서 한 번 계산해 App 에 둔다 (Registry 는 None — 데몬 기본 300초)
 }
 fn dist_cache_control() {
   role: dist 정적 응답의 Cache-Control (ticket url-tab-stale-content) — /assets/(내용 해시 이름)는 public·1년·immutable, 그 밖(index.html·아이콘)은 no-cache 로 매번 재검증(If-Modified-Since → 304). ServeDir 는 Cache-Control 을 안 붙여 브라우저 휴리스틱 캐시가 걸리고, 앱 URL 탭(iframe) 재로드는 재검증 없이 그 캐시를 써서 dist 재빌드가 반영되지 않았다. 앱 in-process serve(dist 없음)는 무관
@@ -66,7 +66,7 @@ fn token_eq() {
   role: 상수시간 토큰 비교 — 이른 반환 없이 XOR 누적
 }
 fn relay() {
-  role: WebSocket ↔ 데몬 양방향 중계 (Local 은 IPC 소켓, Remote 는 ssh::pipe_conn 의 stdio — 프레이밍은 동일, 헬퍼는 생 바이트 중계) — 프레이밍만 알고 내용은 불투명 (데몬이 유일한 해석자). 데몬발은 JSON 줄('{' 시작)→WS Text, 0x00 매직+4B BE 길이 프레임(와이어 v6)→WS Binary 재프레이밍. 방향별 전용 태스크 — 바이너리 프레임 읽기(read_frame)가 다중 await 라 select 취소에 안전하지 않아 단일 select 루프를 못 쓴다, 한쪽 종료 시 반대쪽 abort. 첫 줄 attach 에 해석된 root(원격은 원격 경로 — ssh::probe_remote 로 홈·OS·arch 를 얻어 `/~` 를 expand_home 으로 치환, OS·arch 에 맞는 데몬을 배치)와 (있으면) session id, (Fixed 면) grace(초, 와이어 v26 — 폰의 화면 잠금을 견디는 detach 유예, 원격 데몬에도 이 값이 간다)를 실어 보낸다. 경로 없는 ssh://host(원격 빈 세션)는 홈에 watch:false(와이어 v7, 재귀 워처 생략)로 attach — 시작 페이지의 폴더 열기가 그 호스트를 탐색만 한다. 원격 폴더 세션은 첫 줄(attach 응답)의 rootPath 를 ssh::record_recent 로 적어 원격 탐색기의 최근 폴더가 된다. ssh child 는 relay 수명에 묶인다(kill_on_drop) — 종료 시 원격 데몬이 세션을 detach 로 돌린다. 접속 실패는 close 4502 + 사유(123B 내, close_with)로 프론트에 — ssh 접속 실패뿐 아니라 첫 프레임(attach 응답)이 에러이거나 응답 전에 EOF(원격 헬퍼의 데몬 기동 실패·바이너리 실행 불가 — 이때 사유는 ssh child stderr 의 마지막 줄)인 경우도 같은 통로. 4403 과 같은 '재시도 무의미' 통로로, 프론트는 재연결을 멈추고 사유를 보인다 (종전에는 코드 없는 close 라 1초 재연결·매번 ssh 재시도에 빠져 'Reconnecting…' 만 영원히 보였다). 첫 프레임을 기다리는 동안 프론트 Text 요청은 그대로 데몬에 흘리고 프론트 close 는 즉시 접는다. 원격 접속 절차는 connect_remote 가 맡고, 그 결과(RemoteConn: child·enter 가드·host·browse_only·stderr 마지막 줄·접속 중 모아 둔 요청)를 attach 이후에 쓴다
+  role: 시작에서 forwards.enter(session) 가드를 잡아 연결 수명 동안 쥔다 — 어느 반환 경로든 drop 이 세션의 마지막 연결이면 그 세션의 포트 포워드를 거둔다 (ticket remote-port-forward, 익명 세션은 제외). WebSocket ↔ 데몬 양방향 중계 (Local 은 IPC 소켓, Remote 는 ssh::pipe_conn 의 stdio — 프레이밍은 동일, 헬퍼는 생 바이트 중계) — 프레이밍만 알고 내용은 불투명 (데몬이 유일한 해석자). 데몬발은 JSON 줄('{' 시작)→WS Text, 0x00 매직+4B BE 길이 프레임(와이어 v6)→WS Binary 재프레이밍. 방향별 전용 태스크 — 바이너리 프레임 읽기(read_frame)가 다중 await 라 select 취소에 안전하지 않아 단일 select 루프를 못 쓴다, 한쪽 종료 시 반대쪽 abort. 첫 줄 attach 에 해석된 root(원격은 원격 경로 — ssh::probe_remote 로 홈·OS·arch 를 얻어 `/~` 를 expand_home 으로 치환, OS·arch 에 맞는 데몬을 배치)와 (있으면) session id, (Fixed 면) grace(초, 와이어 v26 — 폰의 화면 잠금을 견디는 detach 유예, 원격 데몬에도 이 값이 간다)를 실어 보낸다. 경로 없는 ssh://host(원격 빈 세션)는 홈에 watch:false(와이어 v7, 재귀 워처 생략)로 attach — 시작 페이지의 폴더 열기가 그 호스트를 탐색만 한다. 원격 폴더 세션은 첫 줄(attach 응답)의 rootPath 를 ssh::record_recent 로 적어 원격 탐색기의 최근 폴더가 된다. ssh child 는 relay 수명에 묶인다(kill_on_drop) — 종료 시 원격 데몬이 세션을 detach 로 돌린다. 접속 실패는 close 4502 + 사유(123B 내, close_with)로 프론트에 — ssh 접속 실패뿐 아니라 첫 프레임(attach 응답)이 에러이거나 응답 전에 EOF(원격 헬퍼의 데몬 기동 실패·바이너리 실행 불가 — 이때 사유는 ssh child stderr 의 마지막 줄)인 경우도 같은 통로. 4403 과 같은 '재시도 무의미' 통로로, 프론트는 재연결을 멈추고 사유를 보인다 (종전에는 코드 없는 close 라 1초 재연결·매번 ssh 재시도에 빠져 'Reconnecting…' 만 영원히 보였다). 첫 프레임을 기다리는 동안 프론트 Text 요청은 그대로 데몬에 흘리고 프론트 close 는 즉시 접는다. 원격 접속 절차는 connect_remote 가 맡고, 그 결과(RemoteConn: child·enter 가드·host·browse_only·stderr 마지막 줄·접속 중 모아 둔 요청)를 attach 이후에 쓴다
 }
 fn connect_remote(ws_tx, ws_rx, host, path, spares) -> conn? {
   role: 원격 접속 절차. 먼저 ssh::Spares 의 예비 파이프를 소비한다 (ticket ssh-spare-pipe) — 있으면 exec 없이 attach 만 남고 connectStage 도 흐르지 않는다, 없거나 죽었으면 원격 정보 조회(probe_remote) → 헬퍼 배치(ensure_remote_bin) → 파이프 spawn(pipe_conn). 접속은 별도 태스크로 돌리며 단계(ssh→helper→upload→daemon)를 {"event":"connectStage"} 로 프론트에 흘린다 (relay 자체 이벤트 — ssh-connect-status) — 그동안 프론트 Close 는 태스크 abort(= ssh child kill)로 즉시 접고, Text 요청은 RemoteConn.early 에 모아 relay 가 attach 줄 뒤에 순서대로 보낸다. 어느 쪽이든 접속 성립 직후 Spares.fill 로 다음 접속용 예비를 보충하고, 접속 수명은 Spares.enter 가드(RemoteConn._enter)로 표시한다 (실제 접속 0 → 만료 타이머). 경로 없는 ssh://host 는 browse_only — 홈(`/~` → expand_home)에 attach. 실패는 close 4502 + 사유로 프론트에 알린 뒤 None, 프론트가 먼저 끊어도 None
@@ -116,6 +116,27 @@ fn settings_put() {
 }
 fn plugins_get() {
   role: GET /plugins?dev=<JSON 문자열 배열> — conf::list_plugins 를 JSON 으로 (ticket plugin-core). 해석은 프론트 model/plugin
+}
+fn plugins_bundled_get() {
+  role: GET /plugins/bundled — conf::list_bundled 를 JSON 으로 (ticket orchestration-plugin). 로더 목록과 별개
+}
+fn plugin_install_post() {
+  role: POST /plugins/install?name= — conf::install_bundled. 이미 설치됨은 409, 그 외 실패 400. 인자는 쿼리(preflight 없음)
+}
+fn plugin_uninstall_post() {
+  role: POST /plugins/uninstall?name= — conf::uninstall_bundled. 실패 400
+}
+fn forward_ssh_host(app, query, session) -> host? {
+  role: 포워드 요청의 ssh host — 세션이 원격일 때만. Registry(Tauri 앱)는 등록 세션의 root(to_target Remote)에서, Fixed(bin)는 /ws 와 같은 ?folder= 의 ssh:// 표기에서 (bin 은 root 를 세션 단위로 들지 않는다 — 웹 모드는 범위 밖이라 프론트가 부르지 않지만 검증 스크립트·curl 이 같은 인자로 확인). 로컬 세션은 None
+}
+fn forward_args(query) -> args {
+  role: 포워드 인자 검증 — 셋 다 있어야 하고 port 는 1..65535. 실패는 400 사유
+}
+fn forward_post() {
+  role: POST /forward?session=&host=&port=(&folder=) → {"port": N, "url": "http://127.0.0.1:N/"} (ticket remote-port-forward). forward::Forwards.open — 세션이 원격이면 `ssh -N -L` 을 띄우거나 같은 키의 기존 포워드를 공유. 대상 host 는 원격 sshd 가 해석 (localhost·내부망 주소 그대로). 로컬 세션 400, ssh 실패 502 + 사유. 인자는 쿼리(preflight 없음), 인증·CORS 는 /ssh/* 와 같다. 데몬 와이어 밖 — 데몬 사영·port ThinBackend 는 손대지 않는다
+}
+fn forward_close_post() {
+  role: POST /forward/close?session=&host=&port= — 참조 하나 반납, 마지막이면 ssh 종료. 모르는 키(이미 /ws 종료로 거둔 것)는 그냥 204. 탭 닫힘·토글 끔·재접속 직전에 프론트가 부른다
 }
 fn plugin_file_get() {
   role: GET /plugins/file?dir=&path= — 플러그인 파일 하나 (확장자별 content-type, js 는 text/javascript). 프론트가 동적 import 하므로 CORS(앱은 tauri.localhost 오리진)와 no-cache(재로드는 ?v=mtime 으로 가른다). 경로 검증은 conf::plugin_file_path

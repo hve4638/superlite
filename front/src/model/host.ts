@@ -14,6 +14,7 @@ import { mobileShell } from './shell';
 import { loadMobileSessions } from './mobileSessions';
 import { configureWorkspaceStore } from './workspaceState';
 import type { SessionCtx } from './session';
+import { cardNameError } from './terminal';
 import { tauri } from './tauri';
 import {
   activateSession,
@@ -144,14 +145,20 @@ registerVerb({
   },
 });
 
-// open <path>: 파일은 그 세션 편집기, 폴더는 폴더 열기. 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로
+// open <path|url>: 파일은 그 세션 편집기, 폴더는 폴더 열기, http(s) URL 은 URL 탭. 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로
 // 가져오는 것과 같은 의미 — OS 수준 창 포커스는 없음). 상대 경로는 cwd 기준 (에이전트는 `superlite open src/a.ts` 처럼 친다)
 registerVerb({
   name: 'open',
-  help: 'Open a file in this session\'s editor, or a folder as a workspace',
-  args: [{ name: 'path', kind: 'positional', required: true }],
+  help: 'Open a file in this session\'s editor, a folder as a workspace, or an http(s) URL in a URL tab',
+  args: [{ name: 'path', kind: 'positional', required: true, help: 'file or folder path, or http(s) URL' }],
   async run(a, v) {
     const { tab, ctx } = v;
+    // URL 이면 URL 탭 (ticket plugin-url-app) — proxy 는 원격 세션의 앱에서만 작동하고 그 밖은 무시된다 (model/forward)
+    if (/^https?:\/\//i.test(a.path as string)) {
+      activateSession(tab.id);
+      ctx.editors.openUrl(a.path as string, { proxy: true });
+      return { kind: 'url' };
+    }
     const abs = resolveAgainst(v.cwd, a.path as string);
     const { full, wire } = requestPath(ctx.workbench.workbench.rootPath, abs);
     // 파일인가 — stat 은 정규 파일만 성공한다. 아니면 폴더 나열(browseDir, 절대 경로)로
@@ -212,8 +219,8 @@ registerVerb({
 /**
  * 에이전트 등록부 동사 agent.register|list|whoami (ticket superlite-agent-registry, 와이어 v23). 등록 단위는 요청자의 tmux 세션 id —
  * 데몬이 request params 에 동봉한 tmux. 저장은 데몬의 tmux 세션 환경변수라 세션과 함께 사라진다 (사용자 결정
- * 2026-09-13). 이름은 중복될 수 있어 표시는 늘 `이름 ($id)` 이고, --parent 는 이름 또는 `$id` — 이름이 둘 이상에
- * 맞으면 에러로 `$id` 지목을 요구한다. list 는 서버 전체(모든 워크트리), whoami 는 자기 세션의 등록 한 줄.
+ * 2026-09-13). 이름은 중복될 수 있어 표시는 늘 `이름 (@id)` 이고, --parent 는 이름 또는 `@id`·`@this`·`@parent` — 이름이 둘 이상에
+ * 맞으면 에러로 `@id` 지목을 요구한다 (식별자 규칙은 pubId·refId). list 는 서버 전체(모든 워크트리), whoami 는 자기 세션의 등록 한 줄.
  * plain·Windows 터미널(tmux 없음)은 register·whoami 가 에러 — 등록 단위가 없다. 하위 워커 자동 등록
  * (superlite-card-control)은 같은 registerAgent 를 새 세션의 id 와 요청자의 id(parent)로 부르면 된다
  */
@@ -242,7 +249,7 @@ registerVerb({
     if (v.tmux === null) throw new Error(NO_TMUX);
     const list = await be.listAgents();
     const self = list.find((a) => a.id === v.tmux);
-    if (!self) throw new Error(`미등록 (tmux 세션 ${v.tmux}) — superlite agent register <이름> 으로 등록한다`);
+    if (!self) throw new Error(`미등록 (${pubId(v.tmux)}) — superlite agent register <이름> 으로 등록한다`);
     return agentLine(self, list);
   },
 });
@@ -254,18 +261,19 @@ registerVerb({
     { name: 'name', kind: 'positional', required: true },
     { name: 'role', kind: 'option' },
     { name: 'lane', kind: 'option' },
-    { name: 'parent', kind: 'option', value: 'name|$id' },
+    { name: 'parent', kind: 'option', value: 'name|@id' },
   ],
   async run(a, v) {
     const be = agentBackend(v);
     if (v.tmux === null) throw new Error(NO_TMUX);
+    checkName(a.name as string);
     let parent: string | undefined;
     if (a.parent !== undefined) {
-      parent = resolveAgent(await be.listAgents(), a.parent as string).id;
+      parent = (await resolveAgent(v, await be.listAgents(), a.parent as string)).id;
       if (parent === v.tmux) throw new Error('자기 자신을 parent 로 둘 수 없다');
     }
     await be.registerAgent({ id: v.tmux, name: a.name as string, role: a.role as string | undefined, lane: a.lane as string | undefined, parent });
-    return `registered ${a.name} (${v.tmux})`;
+    return `registered ${a.name} (${pubId(v.tmux)})`;
   },
 });
 
@@ -292,11 +300,28 @@ function cardBackend(v: VerbCtx): CardBackend {
 }
 
 const NO_TMUX_CARD = 'tmux 세션 밖 — 카드 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다';
-const TARGET_HELP = '$id, a registered agent name, or a tmux session name (name:<n> forces a name)';
+const TARGET_HELP = '@N (card id), @this, @parent, or a name (registered agent, else tmux session name)';
+
+/**
+ * 연결 확인 (사용자 결정 2026-09-24) — 훅·스크립트가 "superlite 안인가" 를 한 줄로 판정한다: `superlite ping >/dev/null 2>&1`.
+ * 프론트까지 닿으면 자기 카드의 `@id 이름` 을 찍고 0, 못 닿으면 심이 exit 3 (SUPERLITE_SOCK 없음·소켓 접속 실패·데몬의
+ * code unreachable). 환경변수 유무만 보는 판정은 프론트가 떨어져 있을 때 틀린다. tmux 없는 터미널은 연결 자체는 되므로 0
+ */
+registerVerb({
+  name: 'ping',
+  help: 'Print this terminal\'s @id and name; exit 3 when superlite is not reachable',
+  async run(_a, v) {
+    if (v.tmux === null) return 'connected (no tmux session)';
+    const be = v.ctx.backend;
+    if (!be.terminalInfo) return pubId(v.tmux);
+    const self = await be.terminalInfo(v.tmux);
+    return `${pubId(self.id)} ${self.name}`;
+  },
+});
 
 registerVerb({
   name: 'card.new',
-  help: 'Open a new shell card next to this terminal and register it as a child agent; prints its $id',
+  help: 'Open a new shell card next to this terminal and register it as a child agent; prints its @id',
   args: [
     { name: 'cwd', kind: 'option', value: 'dir', help: 'working folder (default: this shell\'s cwd)' },
     { name: 'name', kind: 'option' },
@@ -310,6 +335,7 @@ registerVerb({
     const { ctx } = v;
     const me = v.tmux;
     if (me === null) throw new Error(NO_TMUX_CARD);
+    if (a.name !== undefined) checkName(a.name as string);
     const dir = a.cwd !== undefined ? resolveAgainst(v.cwd, a.cwd as string) : v.cwd;
     const mine = ctx.terminals.terminals.list.find((t) => t.tmux?.id === me);
     const place = mine ? ctx.terminals.hostTabFor(mine.id) : null;
@@ -335,7 +361,7 @@ registerVerb({
     });
     const command = a.command as string[] | undefined;
     if (command !== undefined) await be.sendTerminal(created.id, command.map(shellQuote).join(' '), true);
-    return created.id;
+    return pubId(created.id);
   },
 });
 
@@ -348,7 +374,7 @@ registerVerb({
   ],
   async run(a, v) {
     const be = cardBackend(v);
-    const id = await resolveCard(v.ctx, a.target as string);
+    const id = await resolveCard(v, a.target as string);
     const lines = a.lines !== undefined ? Number(a.lines) : undefined;
     if (lines !== undefined && !(lines > 0)) throw new Error('--lines 는 양의 정수');
     return await be.captureTerminal(id, lines);
@@ -365,7 +391,7 @@ registerVerb({
   ],
   async run(a, v) {
     const be = cardBackend(v);
-    const id = await resolveCard(v.ctx, a.target as string);
+    const id = await resolveCard(v, a.target as string);
     await be.sendTerminal(id, ((a.text as string[] | undefined) ?? []).join(' '), a['no-enter'] !== true);
     return null;
   },
@@ -390,11 +416,11 @@ registerVerb({
     } else {
       const targets = a.target as string[] | undefined;
       if (targets === undefined) throw new Error('missing <target...> or --cwd <dir>');
-      ids = await Promise.all(targets.map((t) => resolveCard(ctx, t)));
+      ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
     }
     const reason = a.cwd !== undefined ? `워크트리가 삭제되었습니다: ${a.cwd}` : '에이전트가 닫기를 요청했습니다';
     for (const id of ids) await ctx.terminals.requestClose(id, reason);
-    return ids.map((id) => `close requested ${id}`).join('\n');
+    return ids.map((id) => `close requested ${pubId(id)}`).join('\n');
   },
 });
 
@@ -402,7 +428,7 @@ registerVerb({
  * 자기 카드 (ticket card-hierarchy, 사용자 결정 2026-09-19) — 요청자 자신의 tmux 세션을 terminalInfo 로 읽어 카드
  * 사실(id·name·group·deck(덱 id, 늘 있다)·deckName·cwd·root)과 등록 정보(agent·role·lane·parent)를 JSON 한 줄로 낸다 — jq 등 JSON 도구로 파이프를
  * 잇기 위함이다 (사용자 결정 2026-09-19). 없는 값은 키 자체를 내지 않는다 (`jq -r .group` 은 없어도 null 을 준다). parent 는
- * 상위의 tmux 세션 id 그대로 — 이름은 `agent list` 가 안다. `agent whoami` 와 별개다: 그쪽은 등록부 한 줄이라 그룹을 모른다
+ * 상위의 `@id` — 이름은 `agent list` 가 안다. id·parent 는 바깥 식별자 `@N` (pubId). `agent whoami` 와 별개다: 그쪽은 등록부 한 줄이라 그룹을 모른다
  * (그룹은 등록부가 아니라 세션 환경에 산다). 미등록 카드도 답을 받는다
  */
 registerVerb({
@@ -417,17 +443,17 @@ registerVerb({
     const self = await be.terminalInfo(v.tmux);
     const reg = self.registration;
     return JSON.stringify({
-      id: self.id,
+      id: pubId(self.id),
       name: self.name,
       ...(self.group ? { group: self.group } : {}),
-      deck: self.deck,
+      deck: pubId(self.deck),
       ...(self.deckName ? { deckName: self.deckName } : {}),
       cwd: self.cwd,
       ...(self.root ? { root: self.root } : {}),
       ...(reg ? { agent: reg.name } : {}),
       ...(reg?.role ? { role: reg.role } : {}),
       ...(reg?.lane ? { lane: reg.lane } : {}),
-      ...(reg?.parent ? { parent: reg.parent } : {}),
+      ...(reg?.parent ? { parent: pubId(reg.parent) } : {}),
     });
   },
 });
@@ -445,9 +471,9 @@ registerVerb({
 async function groupCards(v: VerbCtx, group: string | null, targets: string[]): Promise<string> {
   const be = v.ctx.backend;
   if (!be.listTerminals || !be.listAgents || !be.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
-  const ids = await Promise.all(targets.map((t) => resolveCard(v.ctx, t)));
+  const ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
   for (const id of ids) await v.ctx.terminals.groupListed(id, group);
-  return ids.map((id) => (group === null ? `ungrouped ${id}` : `grouped ${id} → ${group}`)).join('\n');
+  return ids.map((id) => (group === null ? `ungrouped ${pubId(id)}` : `grouped ${pubId(id)} → ${group}`)).join('\n');
 }
 
 registerVerb({
@@ -471,25 +497,56 @@ registerVerb({
 // pluginApps → verbs) 때문에 pluginApps 는 최상위 부작용이 없다 — 내장 동사가 다 선 뒤 여기서 한 번
 initPluginApps();
 
-/** 카드 대상 — `$id`(맨 숫자도 늘 id — 셸이 `$154` 를 `$1`+`54` 로 펼치므로 따옴표 없이 `154` 로 칠 수 있게), 아니면 등록
- *  이름(resolveAgent — 모호하면 에러), 그것도 없으면 tmux 세션 이름 (서버 전체). 이름이 숫자뿐이면(`7`) id 와 구분되지
- *  않으므로 `name:7` 로 지목한다 — `name:` 접두사는 id 해석을 건너뛴다 (사용자 지적 2026-09-23) */
-async function resolveCard(ctx: SessionCtx, ref: string): Promise<string> {
-  const be = ctx.backend;
-  const list = await be.listTerminals!(true);
-  const named = ref.startsWith('name:');
-  if (named) ref = ref.slice('name:'.length);
-  if (!named && (ref.startsWith('$') || /^\d+$/.test(ref))) {
-    const id = ref.startsWith('$') ? ref : `$${ref}`;
-    if (!list.some((t) => t.id === id)) throw new Error(`없는 카드: ${id}${list.some((t) => t.name === ref) ? ` (이름 ${ref} 은 name:${ref})` : ''}`);
+/**
+ * 바깥 식별자 (사용자 결정 2026-09-24) — 카드·에이전트의 id 는 셸 밖에서 `@N` 으로 보인다. tmux 의 `$N` 은 셸이 `$154` 를 `$1`+`54`
+ * 로 펼쳐 따옴표가 필요했고, 그 우회로 맨 숫자를 id 로 받느라 숫자 이름에 `name:` 접두사가 필요했다. 내부 id·와이어·등록부는
+ * `$N` 그대로 — 동사 경계(입력 refId, 출력 pubId)에서만 바꾼다. `@this` 는 요청자 자신, `@parent` 는 요청자의 등록 parent.
+ * 이름은 `@` 로 시작할 수 없으므로(cardNameError — 카드 이름·등록 이름 공통) `@` 로 시작하면 늘 id·지칭이고 아니면 늘 이름이다.
+ * 옛 `$id`·맨 숫자 id·`name:` 은 폐기
+ */
+function pubId(id: string): string {
+  return id.startsWith('$') ? `@${id.slice(1)}` : id;
+}
+
+function checkName(name: string): void {
+  const bad = cardNameError(name);
+  if (bad !== null) throw new Error(bad);
+}
+
+/** `@…` 지칭 → 내부 id. 이름이면 null, 모르는 `@…` 는 에러 */
+async function refId(v: VerbCtx, ref: string): Promise<string | null> {
+  if (!ref.startsWith('@')) return null;
+  if (ref === '@this') {
+    if (v.tmux === null) throw new Error(NO_TMUX_CARD);
+    return v.tmux;
+  }
+  if (ref === '@parent') {
+    if (v.tmux === null) throw new Error(NO_TMUX_CARD);
+    const me = (await agentBackend(v).listAgents()).find((a) => a.id === v.tmux);
+    if (!me) throw new Error(`미등록 (${pubId(v.tmux)}) — @parent 를 쓸 수 없다`);
+    if (!me.parent) throw new Error(`등록에 parent 가 없다 (${me.name} ${pubId(me.id)})`);
+    return me.parent;
+  }
+  if (/^@\d+$/.test(ref)) return `$${ref.slice(1)}`;
+  throw new Error(`알 수 없는 지칭: ${ref} (@N, @this, @parent — 이름은 @ 로 시작하지 않는다)`);
+}
+
+/** 카드 대상 — `@…` 지칭(refId)이면 그 id(존재 확인), 아니면 등록 이름(resolveAgent — 모호하면 에러), 그것도 없으면 tmux 세션 이름
+ *  (서버 전체, 유일할 때만) */
+async function resolveCard(v: VerbCtx, ref: string): Promise<string> {
+  const be = v.ctx.backend;
+  const id = await refId(v, ref);
+  if (id !== null) {
+    const list = await be.listTerminals!(true);
+    if (!list.some((t) => t.id === id)) throw new Error(`없는 카드: ${pubId(id)}`);
     return id;
   }
   const agents = await be.listAgents!();
-  if (agents.some((a) => a.name === ref)) return resolveAgent(agents, ref).id;
-  const byName = list.filter((t) => t.name === ref);
+  if (agents.some((a) => a.name === ref)) return (await resolveAgent(v, agents, ref)).id;
+  const byName = (await be.listTerminals!(true)).filter((t) => t.name === ref);
   if (byName.length === 1) return byName[0].id;
   if (byName.length === 0) throw new Error(`없는 카드: ${ref}`);
-  throw new Error(`모호한 이름 ${ref}: ${byName.map((t) => t.id).join(', ')} — $id 로 지목한다`);
+  throw new Error(`모호한 이름 ${ref}: ${byName.map((t) => pubId(t.id)).join(', ')} — @id 로 지목한다`);
 }
 
 /** wtree post-destroy 훅의 on_dead_path 와 같은 규칙 — 그 경로 자체·하위, 삭제된 cwd 의 ' (deleted)' 접미 */
@@ -511,31 +568,32 @@ function shellQuote(a: string): string {
   return /^[A-Za-z0-9_\-./=:@%+,]+$/.test(a) ? a : `'${a.replace(/'/g, "'\\''")}'`;
 }
 
-/** 등록 한 줄 — `이름 ($id)` 뒤에 있는 필드만 `key=값`, parent 는 목록에서 이름을 찾아 `이름 ($id)` */
+/** 등록 한 줄 — `이름 (@id)` 뒤에 있는 필드만 `key=값`, parent 는 목록에서 이름을 찾아 `이름 (@id)` */
 function agentLine(a: AgentInfo, all: AgentInfo[]): string {
-  const cols = [`${a.name} (${a.id})`];
+  const cols = [`${a.name} (${pubId(a.id)})`];
   if (a.role) cols.push(`role=${a.role}`);
   if (a.lane) cols.push(`lane=${a.lane}`);
   if (a.parent) {
     const pa = all.find((x) => x.id === a.parent);
-    cols.push(`parent=${pa ? `${pa.name} (${pa.id})` : a.parent}`);
+    cols.push(`parent=${pa ? `${pa.name} (${pubId(pa.id)})` : pubId(a.parent)}`);
   }
   cols.push(`session=${a.session}`);
   if (a.root) cols.push(`root=${a.root}`);
   return cols.join('  ');
 }
 
-/** 이름 또는 `$id` 로 에이전트 하나를 고른다 — 없으면 에러, 이름이 여럿에 맞으면 후보를 나열하며 `$id` 지목을 요구 */
-function resolveAgent(list: AgentInfo[], ref: string): AgentInfo {
-  if (ref.startsWith('$')) {
-    const hit = list.find((a) => a.id === ref);
-    if (!hit) throw new Error(`없는 에이전트: ${ref}`);
+/** 이름 또는 `@…` 지칭(refId)으로 에이전트 하나를 고른다 — 없으면 에러, 이름이 여럿에 맞으면 후보를 나열하며 `@id` 지목을 요구 */
+async function resolveAgent(v: VerbCtx, list: AgentInfo[], ref: string): Promise<AgentInfo> {
+  const id = await refId(v, ref);
+  if (id !== null) {
+    const hit = list.find((a) => a.id === id);
+    if (!hit) throw new Error(`없는 에이전트: ${pubId(id)}`);
     return hit;
   }
   const hits = list.filter((a) => a.name === ref);
   if (hits.length === 1) return hits[0];
   if (hits.length === 0) throw new Error(`없는 에이전트: ${ref}`);
-  throw new Error(`모호한 이름 ${ref}: ${hits.map((a) => `${a.name} (${a.id})`).join(', ')} — $id 로 지목한다`);
+  throw new Error(`모호한 이름 ${ref}: ${hits.map((a) => `${a.name} (${pubId(a.id)})`).join(', ')} — @id 로 지목한다`);
 }
 
 /** 요청자가 준 절대 경로 → full('/' 구분 절대 경로 — 폴더 열기·browseDir 용)과 wire(파일

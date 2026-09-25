@@ -1,12 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { closeEmptyGroup, closeTab, deckHasTerminal, editors, isHtml, moveTabToGroup, openFile, openFolderTab, pinTab, reloadPreview, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } from '../../model/editors';
+import { deckHasTerminal, isHtml, reloadPreview } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
-import { createTerminal, killDeckListed, requestKillTerminal, terminalState, terminals } from '../../model/terminal';
-import { tabDot } from '../../model/agent';
 import TerminalBadge from './TerminalBadge.vue';
-import { DND_EDITOR, detachEditorTab, multiWindow, requestTabsMove, sessionRoot, sessions } from '../../model/sessions';
+import { DND_EDITOR, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
+import { useSessionScope } from './sessionScope';
 import { windowLabel } from '../../model/window';
 import { DETACH_DX, DETACH_DY, insertIndexAt, pointerOutside } from '../dndUtil';
 import { editorDrag, endEditorDrag, isForeignDrag, readForeignDrop, startTabDrag } from './tabDnd';
@@ -16,6 +15,11 @@ import ProgressBar from '../widgets/ProgressBar.vue';
 import StripScroll from '../widgets/StripScroll.vue';
 
 const props = defineProps<{ group: EditorGroup }>();
+// 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
+const scope = useSessionScope();
+const { editors, closeEmptyGroup, closeTab, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } = scope.ctx.editors;
+const { terminals, state: terminalState, createTerminal, killDeck: killDeckListed, requestKill: requestKillTerminal } = scope.ctx.terminals;
+const tabDot = (tab: Tab) => scope.ctx.terminals.agent.dotOfTab(tab);
 
 // 열기 우선순위 (ticket editor-group-open-priority) — 아이콘 클릭은 보통 → high → low → 보통 순환, 빈 영역 우클릭 메뉴는 직접 선택
 const PRIORITY_ICON: Record<'high' | 'low' | 'normal', string> = { high: 'codicon-arrow-up', low: 'codicon-arrow-down', normal: 'codicon-remove' };
@@ -143,7 +147,7 @@ function onDragStart(e: DragEvent, tab: Tab) {
   if (multiWindow()) {
     e.dataTransfer?.setData(
       DND_EDITOR,
-      JSON.stringify({ window: windowLabel, session: sessions.activeId, root: sessionRoot(sessions.activeId), groupId: props.group.id, tabId: tab.id }),
+      JSON.stringify({ window: windowLabel, session: scope.id, root: sessionRoot(scope.id), groupId: props.group.id, tabId: tab.id }),
     );
   }
   if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';

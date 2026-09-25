@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { cardNotices, cardNoticesCollapsed, runCardNotice, setCardNoticesCollapsed } from '../../model/terminal';
 import type { CardNotice, CardNoticeAction } from '../../model/terminal';
+import { useSessionScope } from './sessionScope';
 import { pluginCardNotices, pluginCardNoticesCollapsed, runPluginCardNotice, setPluginCardNoticesCollapsed } from '../../model/pluginViews';
 import { focusTerminal } from './terminalHost';
 
@@ -10,6 +10,12 @@ import { focusTerminal } from './terminalHost';
 // 터미널로 포커스를 돌려준다 (종전 닫기 요청 상자의 거절과 같다 — 삭제로 세션이 죽으면 focus 는 무동작).
 // term 은 터미널 카드(모델 terminal.ts), card 는 플러그인 뷰 탭·카드 id(모델 pluginViews — ticket plugin-views) — 둘 중 하나
 const props = defineProps<{ term?: number; card?: string }>();
+// 터미널 카드의 알림은 자기 세션의 terminals 에서 (ticket session-tab-editor-persist); 플러그인 카드 알림은 세션 무관
+const t = useSessionScope().ctx.terminals;
+const cardNotices = t.noticesOf;
+const cardNoticesCollapsed = t.isNoticesCollapsed;
+const setCardNoticesCollapsed = t.setNoticesCollapsed;
+const runCardNotice = t.runNotice;
 
 const list = computed(() => (props.card !== undefined ? pluginCardNotices(props.card) : props.term !== undefined ? cardNotices(props.term) : []));
 const collapsed = computed(() => (props.card !== undefined ? pluginCardNoticesCollapsed(props.card) : props.term !== undefined && cardNoticesCollapsed(props.term)));

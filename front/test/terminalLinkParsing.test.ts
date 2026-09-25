@@ -2,7 +2,7 @@
 // src 밖이라 vue-tsc 빌드 대상이 아니다
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { detectLinks } from '../src/ui/editor/terminalLinkParsing.ts';
+import { detectHostPorts, detectLinks } from '../src/ui/editor/terminalLinkParsing.ts';
 
 const paths = (line: string, os: 'unix' | 'windows' = 'unix'): string[] => detectLinks(line, os).map((l) => l.path);
 
@@ -62,4 +62,14 @@ test('접미 링크와 겹치는 경로 후보는 하나만', () => {
 test('index 는 줄 안 오프셋', () => {
   const l = detectLinks('xx /a/b yy', 'unix').find((x) => x.path === '/a/b');
   assert.equal(l.index, 3);
+});
+
+test('스킴 없는 host:port — localhost·IPv4 만, 스킴 있는 주소·프롬프트·경로:줄은 제외 (ticket remote-port-forward)', () => {
+  const hp = (line: string) => detectHostPorts(line).map((h) => h.text);
+  assert.deepEqual(hp('  ➜  Local:   127.0.0.1:5173/'), ['127.0.0.1:5173/']);
+  assert.deepEqual(hp('listening on localhost:3000 and 0.0.0.0:8080/api?x=1'), ['localhost:3000', '0.0.0.0:8080/api?x=1']);
+  assert.deepEqual(hp('http://localhost:5173/ and https://127.0.0.1:8443/'), []);
+  assert.deepEqual(hp('user@localhost:~/proj$ error: src/main.rs:12:5'), []);
+  assert.deepEqual(hp('example.com:8080 10.0.0.1:99999 10.0.0.1:0'), []);
+  assert.deepEqual(hp('(localhost:5173)'), ['localhost:5173']);
 });
