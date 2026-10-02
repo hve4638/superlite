@@ -2,13 +2,15 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { previewReloadTick, viewerAutoReload } from '../../model/editors';
 import { useSessionScope } from './sessionScope';
+import { inlineRelativeAssets } from './previewInline';
 import { forgetPreviewScroll, previewScrollOf, setPreviewScroll } from './previewScroll';
 
 // HTML 프리뷰 — 같은 path 의 저장된 내용(doc.savedContent = 디스크 기준)을 sandbox iframe srcdoc 으로
 // 렌더한다. 편집 버퍼는 반영하지 않는다 — 저장하거나 외부(다른 도구·git)에서 바뀌어 재로드될 때 다시
 // 그린다. allow-same-origin 을 주지 않아 문서 스크립트가 앱 DOM·저장소에 닿지 못한다.
-// ponytail: 상대 경로 리소스(css·img)는 해석되지 않는다 — 서빙 서버가 없다. 필요해지면 데몬 readFile 로
-// 인라인 치환. dirty 버퍼가 있는 동안의 외부 변경은 에디터 규칙대로 재로드되지 않으므로 프리뷰도 안 바뀐다
+// 상대 경로 리소스(img·css·script)는 그리기 전에 previewInline 이 readFile 로 읽어 문서 안에 넣는다
+// (ticket html-preview-relative-assets) — srcdoc 에는 기준 URL 이 없어 브라우저가 풀지 못하기 때문이다.
+// dirty 버퍼가 있는 동안의 외부 변경은 에디터 규칙대로 재로드되지 않으므로 프리뷰도 안 바뀐다
 // (저장 시 충돌 처리가 맡는다).
 // 자동 갱신(viewerAutoReload.html)이 off 면 저장·외부 변경을 따라가지 않고 마지막 렌더를 유지한다 —
 // 탭바 "Reload Preview"(previewReloadTick)가 즉시 다시 그리고, on 으로 켜면 동기화.
@@ -21,8 +23,9 @@ function onWindowBlur() {
   if (frame.value !== null && document.activeElement === frame.value) emit('focus');
 }
 
-// WHY: 첫 렌더는 동기로 채우고 iframe 은 html 이 있을 때만 붙인다(v-if) — srcdoc 빈 iframe 을 먼저
-//      만들고 곧바로 바꾸면 초기 about:blank 로드와 경합해 srcdoc 항해가 무시되어 빈 화면이 남는다
+// WHY: iframe 은 html 이 채워졌을 때만 붙인다(v-if) — srcdoc 빈 iframe 을 먼저 만들고 곧바로 바꾸면
+//      초기 about:blank 로드와 경합해 srcdoc 항해가 무시되어 빈 화면이 남는다. 리소스 인라인이 비동기라
+//      첫 렌더도 그것을 기다린다 — 원문으로 먼저 그리면 곧 srcdoc 교체(=재로드)가 뒤따라 깜빡인다
 const html = ref('');
 // 수동 갱신은 내용이 같아도 iframe 을 다시 만든다 (srcdoc 불변이면 Vue 가 갱신하지 않는다)
 const frameKey = ref(0);
@@ -54,6 +57,27 @@ function onMessage(e: MessageEvent) {
   if (Array.isArray(pos)) setPreviewScroll(session, props.path, pos);
 }
 
+/** 인라인이 비동기라 늦게 끝난 옛 렌더가 최신을 덮지 않게 세대로 가른다 (빠른 연속 저장·수동 갱신) */
+let gen = 0;
+/** remake=true 면 프레임을 다시 만든다 — 수동 갱신은 내용이 같아도 다시 그려야 한다 */
+async function render(content: string, remake: boolean): Promise<void> {
+  const mine = ++gen;
+  let out = content;
+  if (content !== '') {
+    try {
+      out = await inlineRelativeAssets(content, props.path, scope.ctx.backend);
+    } catch {
+      out = content; // 인라인이 엎어져도 문서는 그린다 — 그 리소스만 종전처럼 깨진다
+    }
+  }
+  if (mine !== gen) return;
+  html.value = out;
+  if (remake) {
+    shown.value = false;
+    frameKey.value++;
+  }
+}
+
 watch(
   () => [
     editors.docs.get(props.path)?.savedContent ?? '',
@@ -63,16 +87,14 @@ watch(
   ([content, auto, tick], old) => {
     const manual = old !== undefined && tick !== old[2];
     if (manual) {
-      html.value = content;
-      shown.value = false;
-      frameKey.value++;
+      void render(content, true);
       return;
     }
     if (html.value === '') {
-      html.value = content; // 첫 렌더 — off 여도 그린다
+      void render(content, false); // 첫 렌더 — off 여도 그린다
       return;
     }
-    if (auto) html.value = content;
+    if (auto) void render(content, false);
   },
   { immediate: true },
 );

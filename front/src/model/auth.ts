@@ -3,6 +3,8 @@
  * 전부가 superlite_auth 쿠키를 요구한다 — 브라우저 WebSocket 은 헤더를 못 붙이므로 쿠키가 유일한 통로다.
  * 부팅(host.ts)이 세션 연결을 열기 전에 ensureWebAuth 로 /auth 를 물어, 401 이면 비밀번호 입력 화면을 띄우고
  * /auth/login 이 쿠키를 심은 뒤에야 진행한다. 쿠키는 HttpOnly·1년 — 폰이 저장해 이후 자동 접속한다.
+ * 연결 중 쿠키가 무효가 되면(비밀번호 변경·만료) relay 가 close 4401 로 알리고, 그 경로도 같은 게이트로 들어온다
+ * (ticket ws-auth-reject-reconnect-storm).
  * 종전 ?tkn= URL 쿼리는 주소창·히스토리·북마크에 비밀이 남아 폐기했다 (앱은 프로세스 내부 주입이라 그대로).
  * 로그인 화면은 Vue 마운트 전(모듈 평가 중)이라 DOM 을 직접 만든다 — 데스크톱·모바일 셸이 같이 쓴다.
  */
@@ -23,10 +25,19 @@ export async function login(password: string): Promise<boolean> {
   return res.ok;
 }
 
-/** 부팅 게이트 — 인증될 때까지 돌아오지 않는다 (웹 실백엔드 모드만 부른다) */
-export async function ensureWebAuth(): Promise<void> {
-  if (await authorized()) return;
-  await promptPassword();
+/** 진행 중인 인증 — 세션 탭이 여럿이면 close 4401 이 세션 수만큼 동시에 오는데, 로그인 화면은
+ *  하나여야 하고 통과도 한 번이면 된다. 끝나면 비워 다음 거부에 다시 뜬다 */
+let gate: Promise<void> | null = null;
+
+/** 인증 게이트 — 인증될 때까지 돌아오지 않는다 (웹 실백엔드 모드만 부른다). 부팅(host.ts)이 연결을 열기
+ *  전에 한 번, 그리고 연결 중 인증이 거부되면(close 4401 — 쿠키 만료·비밀번호 변경) 그때마다 */
+export function ensureWebAuth(): Promise<void> {
+  gate ??= (async () => {
+    if (!(await authorized())) await promptPassword();
+  })().finally(() => {
+    gate = null;
+  });
+  return gate;
 }
 
 /** 최소 로그인 화면 — 비밀번호 하나. 성공하면 화면을 걷고 resolve, 실패는 같은 화면에서 재시도 */

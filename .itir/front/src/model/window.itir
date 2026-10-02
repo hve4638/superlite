@@ -22,6 +22,9 @@ export fn toggleMaximizeWindow() {
 export fn setIme(enabled) {
   role: OS 입력기(IME) 전환 — native set_ime 커맨드 호출. vim 모드가 non-insert 로 들어갈 때 false(영문 강제, 그때 상태를 native 가 창 단위로 기억), insert 진입·vim 모드 해제에 true(복원). 편집기 안에서는 OS IME 를 이길 수 없어 VSCodeVim 의 im-select 처럼 밖에서 바꾼다 (app/src/main set_ime, ticket editor-vim-ime-imswitch). Windows 앱만 — 웹·다른 OS 는 무동작
 }
+export fn setImeRefocus(enabled) -> bool {
+  role: (ticket term-ime-window-topright) native set_ime_refocus 호출: 창 활성화 때 WebView2 MoveFocus 를 다시 주는 수정의 스위치 (프로세스 전역·기본 켬, SUPERLITE_IME_REFOCUS=0 으로 꺼 시작). enabled 가 null 이면 조회만, 현재 상태를 돌려준다. 팔레트 'Developer: Toggle IME MoveFocus Fix' 가 부른다. 웹·다른 OS 는 null
+}
 export fn imeProbe(nearOnly) -> string {
   role: IME 진단 (ticket term-ime-toggle-stuck, 임시) — native ime_probe 호출 (전경 창·키보드 포커스 HWND·IME 창별 정체·열림 상태·포커스 프로세스·캐럿·조합 창 후보 한 줄). 터미널이 한/영 keydown 때와 조합 시작 때(ticket term-ime-window-topright), 팔레트 마커 명령이 imeDiag 에 남긴다. nearOnly 면 조합 창 후보(near)만 — 조합 시작 뒤 50·200ms 지연 재조사용. 웹·다른 OS 는 null. 원인 확정 뒤 지운다
 }

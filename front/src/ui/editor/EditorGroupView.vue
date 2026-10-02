@@ -2,7 +2,7 @@
 import { computed, ref } from 'vue';
 import type { EditorGroup, SplitSide } from '../../model/editors';
 import { cardBarShown } from '../../model/editors';
-import { requestTabsMove } from '../../model/sessions';
+import { deferOpenUntilMirror, requestTabsMove } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { editorDrag, endEditorDrag, foreignDrag, isForeignDrag, readForeignDrop } from './tabDnd';
 import TabBar from './TabBar.vue';
@@ -54,6 +54,8 @@ function onForeignBodyDrop(e: DragEvent, zone: 'center' | SplitSide) {
       toGroupId: props.group.id,
       toSplit: zone === 'center' ? undefined : zone,
     });
+  } else if (deferOpenUntilMirror({ kind: d.kind, path: d.path })) {
+    // 이 창의 활성 세션이 자리표시(연결 없음)다 — 미러가 붙는 대로 열린다. 가장자리 분할 지정은 잃는다
   } else if (d.kind === 'folder') {
     if (zone === 'center') openFolderTab(d.path, { groupId: props.group.id });
     else openFolderTabSplit(d.path, props.group.id, zone);

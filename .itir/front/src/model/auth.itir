@@ -7,7 +7,7 @@ export fn login(password) -> ok {
   role: POST /auth/login (text/plain 본문) — 일치면 백엔드가 쿠키를 심고 true
 }
 export fn ensureWebAuth() {
-  role: 부팅 게이트 — authorized 가 아니면 promptPassword 가 끝날 때까지 돌아오지 않는다 (웹 실백엔드 모드만 부른다)
+  role: 인증 게이트 — authorized 가 아니면 promptPassword 가 끝날 때까지 돌아오지 않는다 (웹 실백엔드 모드만 부른다). 부팅 때 한 번, 그리고 연결 중 인증이 거부되면(WsBackend 의 close 4401 — 쿠키 만료·비밀번호 변경) 그때마다 (ticket ws-auth-reject-reconnect-storm). 진행 중인 게이트는 하나로 공유한다 — 세션 탭이 여럿이면 4401 이 세션 수만큼 동시에 오는데 로그인 화면은 하나여야 하고 통과도 한 번이면 된다
 }
 fn promptPassword() {
   role: 최소 로그인 화면 — 전체 화면 오버레이에 비밀번호 입력 하나. 성공하면 화면을 걷고 resolve, 실패(403)는 같은 화면에서 재시도, 네트워크 실패는 사유 표시

@@ -3,31 +3,26 @@
 // 원본 바이트가 그대로 복원되는지, 소형은 종전 JSON 텍스트 프레임인지 검증한다.
 //   cargo build -p superlite-backend -p superlite-daemon 후: node backend/relay/check-payload.mjs
 import assert from 'node:assert';
-import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { startBackend } from './check-backend.mjs';
 import { inflateRawSync } from 'node:zlib';
 
 const dir = mkdtempSync(join(tmpdir(), 'sl-payload-'));
 const wsRoot = join(dir, 'root');
 mkdirSync(wsRoot);
-const env = {
-  ...process.env,
-  SUPERLITE_SOCK: join(dir, 'daemon.sock'),
-  SUPERLITE_HTTP: '127.0.0.1:18788',
+// 포트는 OS 가 고른다 — 고정 포트는 다른 워크트리의 백엔드와 충돌한다 (check-backend.mjs 머리말)
+const { backend, ws: WS, http: HTTP } = await startBackend(dir, wsRoot, {
   SUPERLITE_GRACE_SECS: '2',
-};
-const bin = fileURLToPath(new URL('../../target/debug/superlite-backend', import.meta.url));
-const backend = spawn(bin, [wsRoot], { env, stdio: 'ignore' });
+});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 try {
   let ws;
   for (let i = 0; ; i++) {
     try {
-      ws = new WebSocket('ws://127.0.0.1:18788/ws');
+      ws = new WebSocket(`${WS}/ws`);
       await new Promise((res, rej) => {
         ws.onopen = res;
         ws.onerror = () => rej(new Error('connect'));

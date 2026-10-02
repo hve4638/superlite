@@ -2,30 +2,25 @@
 // 구조화된 사유(unopenable)로 오고, 텍스트·실제 실패(부재)는 종전대로인지 검증한다.
 //   cargo build -p superlite-backend -p superlite-daemon 후: node backend/relay/check-unopenable.mjs
 import assert from 'node:assert';
-import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { startBackend } from './check-backend.mjs';
 
 const dir = mkdtempSync(join(tmpdir(), 'sl-unopenable-'));
 const wsRoot = join(dir, 'root');
 mkdirSync(wsRoot);
-const env = {
-  ...process.env,
-  SUPERLITE_SOCK: join(dir, 'daemon.sock'),
-  SUPERLITE_HTTP: '127.0.0.1:18790',
+// 포트는 OS 가 고른다 — 고정 포트는 다른 워크트리의 백엔드와 충돌한다 (check-backend.mjs 머리말)
+const { backend, ws: WS, http: HTTP } = await startBackend(dir, wsRoot, {
   SUPERLITE_GRACE_SECS: '2',
-};
-const bin = fileURLToPath(new URL('../../target/debug/superlite-backend', import.meta.url));
-const backend = spawn(bin, [wsRoot], { env, stdio: 'ignore' });
+});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 try {
   let ws;
   for (let i = 0; ; i++) {
     try {
-      ws = new WebSocket('ws://127.0.0.1:18790/ws');
+      ws = new WebSocket(`${WS}/ws`);
       await new Promise((res, rej) => {
         ws.onopen = res;
         ws.onerror = () => rej(new Error('connect'));

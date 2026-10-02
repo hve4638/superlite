@@ -102,6 +102,16 @@ export function setIme(enabled: boolean): void {
  * (app/src/main ime_probe). 터미널이 한/영 keydown 때 imeDiag 에 남긴다. 웹·다른 OS 는 null. 원인 확정 뒤 지운다.
  * nearOnly 면 조합 창 후보(near)만 — 조합 시작 뒤 지연 재조사용 (ticket term-ime-window-topright)
  */
+/**
+ * (ticket term-ime-window-topright) 창 활성화 때 native 로 WebView2 에 MoveFocus 를 다시 주는 수정의 스위치
+ * (app/src/main set_ime_refocus, 프로세스 전역·기본 켬, SUPERLITE_IME_REFOCUS=0 으로 꺼 시작). null 이면 조회만. 현재 상태를
+ * 돌려준다. 웹·다른 OS 는 null
+ */
+export async function setImeRefocus(enabled: boolean | null): Promise<boolean | null> {
+  if (!tauri) return null;
+  return (await tauri.core.invoke('set_ime_refocus', { enabled })) as boolean;
+}
+
 export async function imeProbe(nearOnly = false): Promise<string | null> {
   if (!tauri) return null;
   return (await tauri.core.invoke('ime_probe', { nearOnly })) as string;

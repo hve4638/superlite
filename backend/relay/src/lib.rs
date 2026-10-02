@@ -110,6 +110,11 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
     // 상주 제어 연결 — 데몬 기동 보장 + 백엔드 생존 신호. 이게 있는 한 데몬은 안 죽는다.
     tokio::spawn(control_loop());
 
+    let cookie = password.as_deref().map(sha256_hex);
+    let grace = matches!(roots, SessionRoots::Fixed(_)).then(|| {
+        std::env::var("SUPERLITE_SESSION_GRACE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(12 * 3600)
+    });
+    let state = App { roots, password, cookie, grace, spares: Arc::default(), forwards: Arc::default() };
     let mut app = Router::new()
         .route("/ws", get(ws_handler))
         .route("/auth", get(auth_handler))
@@ -133,7 +138,9 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/version", get(version_handler))
         .route("/github/oauth", axum::routing::post(github_oauth_handler))
         .route("/git/credentials", get(git_credentials_get).post(git_credentials_post))
-        .route("/nvim", get(nvim::nvim_handler));
+        .route("/nvim", get(nvim::nvim_handler))
+        // 위 라우트 전부에 건다 (dist 정적 서빙은 밖) — 새 라우트도 이 줄 위에 두면 자동으로 든다
+        .route_layer(axum::middleware::from_fn_with_state(state.clone(), cookie_origin_guard));
     if let Some(dist) = &dist {
         // 정적 dist 만 authed 를 거치지 않는다 — 번들에 비밀이 없고, 프론트가 /auth 로 로그인 화면을 띄운다.
         // gzip (ticket url-tab-slow-first-load): 원격 PC 에서 캐시 없이 열면 비압축 번들 약 5MB 를 받느라 load 가 2초를 넘었다
@@ -150,11 +157,7 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
                 .layer(tower_http::compression::CompressionLayer::new()),
         );
     }
-    let cookie = password.as_deref().map(sha256_hex);
-    let grace = matches!(roots, SessionRoots::Fixed(_)).then(|| {
-        std::env::var("SUPERLITE_SESSION_GRACE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(12 * 3600)
-    });
-    let app = app.with_state(App { roots, password, cookie, grace, spares: Arc::default(), forwards: Arc::default() });
+    let app = app.with_state(state);
     axum::serve(listener, app).await.unwrap();
 }
 
@@ -290,8 +293,14 @@ async fn tmux_conf_put(
         return cors(StatusCode::FORBIDDEN.into_response());
     }
     let name = query.get("profile").cloned().unwrap_or_else(conf::active_name);
+    // WHY: default 프로필 거부는 409 — 서버가 고장난 것이 아니라 읽기 전용 자원을 고치려 한
+    //      요청이라, 500 은 원인을 오해하게 만든다 (ticket check-tmux-conf-broken). 403 을 쓰지
+    //      않는 것은 이 relay 에서 403 이 이미 인증 거부 하나를 뜻하기 때문이다. 나머지 Err 는
+    //      실제 쓰기 실패라 500 그대로. 프론트는 상태 코드와 본문을 그대로 오류 문구로 쓴다
+    //      (configfiles.writeConfig) — 이 변경에 프론트 수정은 없다
     cors(match conf::write_profile(&name, &body) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) if name == conf::DEFAULT => (StatusCode::CONFLICT, e).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     })
 }
@@ -760,40 +769,70 @@ fn cookie_value<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
 const AUTH_COOKIE: &str = "superlite_auth";
 
 /// /ws·/nvim·HTTP API 가 공유하는 접속 인증 — 통과 = 워크스페이스(터미널 포함) 접근 권한.
-/// 비밀번호가 설정돼 있으면 일치가 곧 인증이고 Origin 검증은 생략한다 — 임의 웹페이지는 비밀을
-/// 알 수 없어 CSRF 가 성립하지 않고, Tauri webview(tauri://·http://tauri.localhost)처럼 Origin 이
-/// Host 와 다를 수밖에 없는 정당한 클라이언트가 이 경로로 들어온다. 전달 경로 셋:
+/// 비밀번호가 설정돼 있으면 일치가 곧 인증이다 — Tauri webview(tauri://·http://tauri.localhost)처럼 Origin 이
+/// Host 와 다를 수밖에 없는 정당한 클라이언트가 이 경로로 들어오므로 여기서는 Origin 을 보지 않는다.
+/// 쿠키로 들어온 요청의 Origin 은 cookie_origin_guard 가 라우트 앞에서 따로 본다. 전달 경로 셋:
 /// - 쿠키 superlite_auth = sha256(비밀번호) — 웹 브라우저. WebSocket 은 헤더를 못 붙이므로 웹의
 ///   /ws·/nvim 은 이것뿐이다. /auth/login 이 심는다 (ticket web-remote-access)
 /// - Authorization: Bearer <비밀번호> — 비브라우저(검증 스크립트·후속 APK 의 fetch)
 /// - ?tkn= 쿼리 — Registry(Tauri 앱) 만. 앱은 webview 오리진이 relay 와 달라 쿠키를 못 쓰고, 주입
 ///   URL 은 주소창·히스토리에 남지 않는다. 단독 bin(Fixed) 은 거부 — 비밀이 URL·북마크에 남던 경로를 닫는다
 fn authed(app: &App, query: &std::collections::HashMap<String, String>, headers: &HeaderMap) -> bool {
-    if let Some(password) = &app.password {
-        if cookie_value(headers, AUTH_COOKIE).is_some_and(|c| token_eq(c, app.cookie.as_deref().unwrap_or(""))) {
-            return true;
-        }
-        if headers
-            .get("authorization")
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.strip_prefix("Bearer "))
-            .is_some_and(|t| token_eq(t, password))
-        {
-            return true;
-        }
-        return matches!(app.roots, SessionRoots::Registry(_)) && query.get("tkn").is_some_and(|t| token_eq(t, password));
+    if app.password.is_some() {
+        return cookie_ok(app, headers) || explicit_ok(app, query, headers);
     }
-    if let Some(origin) = headers.get("origin").and_then(|v| v.to_str().ok()) {
-        // WHY: WS 는 CORS 밖 — Origin 검증이 없으면 사용자가 방문한 임의의 웹페이지가
-        //      localhost 백엔드에 붙어 셸을 얻는다. 브라우저 요청은 Origin 호스트가 Host 와
-        //      같아야 하고(같은 오리진·vite 프록시 모두 충족), 비브라우저(체크 스크립트)는
-        //      Origin 이 없어 통과한다.
-        let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
-        let origin_host =
-            origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://"));
-        return origin_host == Some(host);
+    // WHY: WS 는 CORS 밖 — Origin 검증이 없으면 사용자가 방문한 임의의 웹페이지가
+    //      localhost 백엔드에 붙어 셸을 얻는다. 브라우저 요청은 Origin 호스트가 Host 와
+    //      같아야 하고(같은 오리진·vite 프록시 모두 충족), 비브라우저(체크 스크립트)는
+    //      Origin 이 없어 통과한다.
+    origin_is_host(headers).unwrap_or(true)
+}
+
+/// superlite_auth 쿠키가 맞는가 — 비밀번호 미설정이면 항상 false
+fn cookie_ok(app: &App, headers: &HeaderMap) -> bool {
+    app.cookie.as_deref().is_some_and(|want| cookie_value(headers, AUTH_COOKIE).is_some_and(|c| token_eq(c, want)))
+}
+
+/// 요청이 스스로 실어 온 자격(Bearer, Registry 의 ?tkn=)이 맞는가 — 브라우저가 알아서 붙이는 쿠키와 달리
+/// 비밀을 아는 쪽만 만들 수 있어 CSRF 대상이 아니다
+fn explicit_ok(app: &App, query: &std::collections::HashMap<String, String>, headers: &HeaderMap) -> bool {
+    let Some(password) = &app.password else { return false };
+    headers
+        .get("authorization")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .is_some_and(|t| token_eq(t, password))
+        || matches!(app.roots, SessionRoots::Registry(_)) && query.get("tkn").is_some_and(|t| token_eq(t, password))
+}
+
+/// Origin 호스트(포트 포함)가 Host 와 같은가 — Origin 헤더가 없으면 None
+fn origin_is_host(headers: &HeaderMap) -> Option<bool> {
+    let origin = headers.get("origin")?.to_str().ok()?;
+    let host = headers.get("host").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let origin_host = origin.strip_prefix("http://").or_else(|| origin.strip_prefix("https://"));
+    Some(origin_host == Some(host))
+}
+
+/// 쿠키만으로 인증되는 요청의 same-origin 관문 — 라우트 전체에 한 번 건다 (ticket relay-csrf-origin-check).
+/// WHY: 쿠키는 포트를 구분하지 않고 SameSite=Strict 도 scheme + 등록 도메인 기준이라, 같은 호스트의 다른
+///      포트에 뜬 페이지(사용자의 dev 서버 등)가 보내는 form POST 와 WebSocket 에도 쿠키가 실린다 (Chrome 147
+///      실측) — 비밀을 몰라도 /daemon/clean 을 부르고 /ws 로 셸을 얻는다. 브라우저는 POST·PUT·WebSocket 에
+///      항상 Origin 을 붙이므로 그것이 Host 와 같아야 통과시킨다. Sec-Fetch-Site 는 WebSocket handshake 에
+///      실리지 않아 기준이 못 된다. Origin 없는 요청은 GET·HEAD 만 통과 — 브라우저의 same-origin GET 과
+///      비브라우저 WS 가 여기 들고, 읽기는 교차 오리진에서 응답을 볼 수 없다 (cors 의 '*' 는 쿠키 실린 요청에
+///      무효). Bearer·?tkn= 은 explicit_ok 로 면제 — Tauri 앱(오리진 tauri.localhost)과 검증 스크립트의 경로다.
+///      거부는 비밀번호 없는 모드의 Origin 탈락과 같은 403 이고 /ws 도 소켓을 열지 않는다 (4401 은 "로그인하면
+///      된다" 는 신호라 주지 않는다)
+async fn cookie_origin_guard(State(app): State<App>, req: axum::extract::Request, next: axum::middleware::Next) -> Response {
+    let query = Query::<std::collections::HashMap<String, String>>::try_from_uri(req.uri()).map(|q| q.0).unwrap_or_default();
+    let headers = req.headers();
+    if cookie_ok(&app, headers) && !explicit_ok(&app, &query, headers) {
+        let safe = matches!(*req.method(), axum::http::Method::GET | axum::http::Method::HEAD);
+        if !origin_is_host(headers).unwrap_or(safe) {
+            return (StatusCode::FORBIDDEN, "cross-origin 요청 거부").into_response();
+        }
     }
-    true
+    next.run(req).await
 }
 
 /// /ssh/* 는 Tauri webview(http://tauri.localhost 오리진)가 fetch 로 부른다 — WebSocket 인
@@ -1018,7 +1057,20 @@ async fn ws_handler(
     ws: WebSocketUpgrade,
 ) -> Response {
     if !authed(&app, &query, &headers) {
-        return StatusCode::FORBIDDEN.into_response();
+        // WHY: 비밀번호가 걸린 백엔드의 인증 실패는 handshake 403 이 아니라 upgrade 뒤 close
+        //      4401 로 알린다 — 브라우저 WS 는 handshake 의 HTTP status 를 앱에 주지 않아 403 이
+        //      백엔드 다운과 구분되지 않고, 프론트가 1초 간격 무한 재연결에 빠진 채 사유도 띄우지
+        //      못한다 (4403 과 같은 결, ticket ws-auth-reject-reconnect-storm).
+        //      비밀번호 미설정일 때의 실패는 Origin 검증 탈락뿐이라 403 을 유지한다 — 정당한
+        //      프론트는 겪지 않는 상황이고, 임의 페이지의 CSRF 시도에 소켓을 열어 줄 이유가 없다.
+        if app.password.is_none() {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        return ws.on_upgrade(|sock| async move {
+            use futures_util::StreamExt;
+            let (mut tx, mut rx) = sock.split();
+            close_with(&mut tx, &mut rx, 4401, "unauthorized").await;
+        });
     }
     // 세션 id — 데몬이 재접속 시 같은 세션(터미널)을 이어 붙이는 키.
     // 없으면(체크 스크립트) 익명 세션 — 연결과 함께 죽는 종전 동작.
@@ -1105,7 +1157,7 @@ async fn read_frame(r: &mut BufReader<DaemonRead>) -> std::io::Result<Option<Dae
     }
 }
 
-/// '재시도 무의미' 를 close code 로 프론트에 — 4403(미등록 세션)·4502(접속 실패 + 사유).
+/// '이 연결로는 안 된다' 를 close code 로 프론트에 — 4401(인증 필요)·4403(미등록 세션)·4502(접속 실패 + 사유).
 /// 코드 없는 close 는 프론트가 재연결(원격은 매번 ssh 재시도)한다. 사유는 WS close
 /// 한도(123B) 안에서 문자 경계로 자른다.
 /// WHY: Close 를 보낸 뒤 클라이언트의 Close 응답(닫기 핸드셰이크)을 기다린다 — 바로 소켓을

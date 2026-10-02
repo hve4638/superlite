@@ -2,11 +2,10 @@
 // 버퍼에서 flush 되며, 세션 grace 를 넘기면 회수된다.
 //   cargo build -p superlite-backend -p superlite-daemon 후: node backend/relay/check-reconnect.mjs
 import assert from 'node:assert';
-import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { startBackend } from './check-backend.mjs';
 
 const deadline = setTimeout(() => {
   console.error('check timeout (45s)');
@@ -17,23 +16,19 @@ const dir = mkdtempSync(join(tmpdir(), 'sl-reconn-'));
 const wsRoot = join(dir, 'root');
 mkdirSync(wsRoot);
 
-const env = {
-  ...process.env,
-  SUPERLITE_SOCK: join(dir, 'daemon.sock'),
-  SUPERLITE_HTTP: '127.0.0.1:18793',
+// 포트는 OS 가 고른다 — 고정 포트는 다른 워크트리의 백엔드와 충돌한다 (check-backend.mjs 머리말)
+const { backend, ws: WS, http: HTTP, env } = await startBackend(dir, wsRoot, {
   SUPERLITE_GRACE_SECS: '5',
   SUPERLITE_TMUX: '0', // raw PTY 의미(배압·detach 버퍼)를 재는 검사 — 내장 tmux 는 check-tmux.mjs 가 따로 본다
   SUPERLITE_SESSION_GRACE_SECS: '2', // reaper 주기 5s — 회수 확인은 최대 ~7s 대기
-};
-const bin = fileURLToPath(new URL('../../target/debug/superlite-backend', import.meta.url));
-const backend = spawn(bin, [wsRoot], { env, stdio: 'ignore' });
+});
 backend.on('error', () => {});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** session 세션으로 접속 — termData 를 data 배열에 누적하는 헬퍼 한 벌 */
 async function connect(session) {
   for (let i = 0; ; i++) {
-    const ws = new WebSocket(`ws://127.0.0.1:18793/ws?session=${session}`);
+    const ws = new WebSocket(`${WS}/ws?session=${session}`);
     const ok = await new Promise((res) => {
       ws.onopen = () => res(true);
       ws.onerror = () => res(false);

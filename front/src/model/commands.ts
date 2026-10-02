@@ -2,13 +2,23 @@ import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
 import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag } from './editors';
-import { createScratchTerminal, createTerminal, imeDiag, pushImeDiag, togglePanel, toggleTerminal } from './terminal';
+import {
+  createScratchTerminal,
+  createTerminal,
+  imeDiag,
+  imeMarks,
+  imeRefocusEnabled,
+  pushImeDiag,
+  setImeRefocusEnabled,
+  togglePanel,
+  toggleTerminal,
+} from './terminal';
 import { installAgentHooks } from './agent';
 import { openSettingsJson, openSshConfig, openTmuxConf } from './configfiles';
 import { showAllDownloads } from './downloads';
 import { refreshScm } from './scm';
 import { activeSessionEmpty, cycleSession, sessionsEnabled } from './sessions';
-import { imeProbe, inApp, reloadWindow, zoomWindow } from './window';
+import { imeProbe, inApp, reloadWindow, setImeRefocus, zoomWindow } from './window';
 import { showAbout } from './version';
 import { toggleVimMode, vimAvailable } from './nvim';
 import { forwardSupported } from './forward';
@@ -112,7 +122,12 @@ export function installKeybindings(target: Window): void {
   });
 }
 
+// (ticket term-ime-window-topright) native MoveFocus 수정의 창 쪽 기억 (복사본 첫 줄 표기용, native 기본값 켬과 같게
+//      시작하고 부팅 때 조회로 맞춘다 — 환경 변수로 꺼 시작했을 수 있다)
+let nativeMoveFocus = true;
+
 export function setupCommands(): void {
+  void setImeRefocus(null).then((on) => (nativeMoveFocus = on === true));
   // URL 탭 (ticket browser-tab-iframe) — 빈 탭을 열고 주소칸에 포커스. 입력 대화상자 대신 탭 자체의 주소칸이 입력처
   // 원격 세션의 앱은 데몬 위치 접속 토글을 켠 빈 탭 (ticket remote-port-forward — 기본 켬)
   register({ id: 'view.openUrl', title: 'View: Open URL...', run: () => openUrl('', { proxy: forwardSupported(ctx().root) }) });
@@ -298,7 +313,7 @@ export function setupCommands(): void {
     // 첫 줄 복사 시각(UTC, 기록 줄과 같은 기준) — 클립보드 쓰기가 실패해 옛 내용이 붙여져도 알아볼 수 있게
     run: () =>
       void navigator.clipboard?.writeText(
-        `copied ${new Date().toISOString().slice(11, 23)}\n${imeDiag.join('\n') || '(no entries)'}`,
+        `copied ${new Date().toISOString().slice(11, 23)} refocus=${imeRefocusEnabled()} movefocus=${nativeMoveFocus} marks=[${imeMarks.join(', ')}]\n${imeDiag.join('\n') || '(no entries)'}`,
       ),
   });
   // 임시 (ticket term-ime-window-topright) — 증상을 본 직후 사용자가 imeDiag 에 표식을 남긴다. 버퍼가 최근 200줄뿐이라
@@ -307,8 +322,35 @@ export function setupCommands(): void {
     id: 'developer.markImeDiagnostics',
     title: 'Developer: Mark IME Diagnostics',
     run: () => {
-      pushImeDiag(`==== MARK ${new Date().toISOString().slice(11, 23)} ====`);
+      const t = new Date().toISOString().slice(11, 23);
+      imeMarks.push(t);
+      pushImeDiag(`==== MARK ${t} ====`);
       void imeProbe().then((p) => p !== null && pushImeDiag(`  native@mark ${p}`));
+    },
+  });
+  // 임시 (ticket term-ime-window-topright) — 창 포커스 복귀 때의 textarea blur→focus(term-ime-toggle-stuck 워크어라운드)가
+  //      창 간 포커스 이동 때 조합 창을 띄우는 원인인지 실기에서 A/B 하려는 토글. 원인 확정 뒤 지운다
+  register({
+    id: 'developer.toggleImeRefocus',
+    title: 'Developer: Toggle IME Refocus Workaround',
+    run: () => {
+      const on = setImeRefocusEnabled(!imeRefocusEnabled());
+      pushImeDiag(`==== refocus workaround ${on ? 'ON' : 'OFF'} ${new Date().toISOString().slice(11, 23)} ====`);
+    },
+  });
+  // (ticket term-ime-window-topright) 창 활성화 때 native MoveFocus 를 다시 주는 수정(app set_ime_refocus)의 토글 —
+  //      기본 켬, 재발 조사용으로 남긴다. 프로세스 전역이라 어느 창에서 바꿔도 모든 창에 적용된다
+  register({
+    id: 'developer.toggleImeMoveFocus',
+    title: 'Developer: Toggle IME MoveFocus Fix',
+    run: () => {
+      // native 가 진실 — 조회한 현재값을 뒤집는다 (다른 창·환경 변수가 바꿨을 수 있다)
+      void setImeRefocus(null)
+        .then((cur) => (cur === null ? null : setImeRefocus(!cur)))
+        .then((on) => {
+          nativeMoveFocus = on === true;
+          pushImeDiag(`==== native MoveFocus fix ${on === null ? 'n/a' : on ? 'ON' : 'OFF'} ${new Date().toISOString().slice(11, 23)} ====`);
+        });
     },
   });
   // 임시 (ticket url-tab-slow-first-load) — editors.urlDiag 를 클립보드로

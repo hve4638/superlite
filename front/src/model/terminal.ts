@@ -753,15 +753,53 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     notify('warning', `Terminal "${title}" is not consuming input — further input is queued`);
   });
 
+  /** 인스턴스가 앉아 있던 자리 — 탭이면 그 그룹·index, 카드면 host 탭. 지우기 직전에 읽어야 한다 */
+  function seatOf(id: number): TerminalTabAt | undefined {
+    const h = hostTabFor(id);
+    if (h === null) return undefined;
+    if (h.tabId !== `terminal:${id}`) return { groupId: h.groupId, host: h.tabId };
+    const index = editorsM.editors.groups.find((g) => g.id === h.groupId)?.tabs.findIndex((t) => t.id === h.tabId);
+    return { groupId: h.groupId, ...(index !== undefined && index >= 0 ? { index } : {}) };
+  }
+
   // 재연결은 됐지만 데몬 세션이 회수된 경우(장기 끊김) — 명단(deadTerms)의 터미널만 죽었다.
   // 끊김 중 만든 터미널은 새 세션에 살아 있으므로 남긴다.
-  // 응답 없는 유령으로 남기는 대신 정리하고 알린다 (다음 패널 열기가 새 터미널을 만든다)
-  backend.onSessionLost?.((deadTerms) => {
+  // 데몬 세션이 회수돼도 tmux 서버는 그보다 오래 살아 세션이 그대로 남는 것이 보통이다
+  // (ticket term-unstable-link-no-recover 실측: resumed=false 인 attach 에서도 listTerminals 가
+  // 같은 세션을 전부 돌려줬다). 그래서 탭을 버리기 전에 목록으로 생사를 가리고, 살아 있으면
+  // 같은 자리에 다시 붙인다. 하나씩 빼고 바로 그 자리에 넣어 다른 탭의 index 가 밀리지 않게 한다
+  backend.onSessionLost?.((deadTerms) => void reviveLost(deadTerms));
+
+  async function reviveLost(deadTerms: number[]): Promise<void> {
     const gone = terminals.list.filter((t) => deadTerms.includes(t.session.id));
     if (gone.length === 0) return;
-    for (const t of gone) disposeTerminal(t.id);
-    notify('warning', 'Terminal sessions were lost while disconnected');
-  });
+    // 조회가 끝내 실패하면 생사를 모른다 — 종전대로 정리한다 (응답 없는 유령 탭보다 낫다)
+    let live: TerminalInfo[];
+    try {
+      live = await listTerminalsFor();
+    } catch {
+      for (const t of gone) disposeTerminal(t.id);
+      notify('warning', 'Terminal sessions were lost while disconnected');
+      return;
+    }
+    const byTmux = new Map(live.map((t) => [t.id, t]));
+    let revived = 0;
+    let lost = 0;
+    for (const t of gone) {
+      const info = t.tmux ? byTmux.get(t.tmux.id) : undefined;
+      const at = seatOf(t.id);
+      // release — 데몬 쪽 터미널은 이미 회수됐다. disposeTerminal 을 보낼 상대가 없다
+      releaseTerminal(t.id);
+      if (info === undefined) {
+        lost += 1;
+        continue;
+      }
+      attachTerminal(info, { at });
+      revived += 1;
+    }
+    if (revived > 0) notify('info', `Backend session was recycled — reattached ${revived} terminal(s)`);
+    if (lost > 0) notify('warning', `${lost} terminal session(s) were lost while disconnected`);
+  }
 
   return {
     terminals, state, agent, storeOn, onTmuxReady, tmuxIdOf, attachCard, createTerminal, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
@@ -862,9 +900,22 @@ export const runCardNotice = (id: number, noticeId: number, action?: CardNoticeA
 // ---- IME 진단 (ticket term-ime-toggle-stuck, 임시) — Windows 실기에서 터미널 한/영 키가 먹지 않는 원인을 가르기 위해
 //      terminalHost 가 한/영 keydown 때 활성 요소·textarea 위치·버퍼 상태와 native 포커스·IME 열림 상태를 한 줄씩 남긴다.
 //      팔레트 'Developer: Copy IME Diagnostics' 가 클립보드로 복사한다. 원인이 확정되면 지운다
+//      조합 한 번이 4줄(comp·native·+50·+200)이라 상한은 1000줄(약 250 조합). MARK 줄은 밀려나도 imeMarks 에 남아
+//      복사본 첫머리에 실린다 (ticket term-ime-window-topright)
 export const imeDiag: string[] = [];
+export const imeMarks: string[] = [];
+// 임시 (ticket term-ime-window-topright): terminalHost 의 창 포커스 복귀 blur→focus(term-ime-toggle-stuck 워크어라운드)를
+//      실기에서 A/B 하는 스위치 — 팔레트 'Developer: Toggle IME Refocus Workaround' 가 바꾼다 (창 단위, 기본 켬)
+let refocusEnabled = true;
+export function imeRefocusEnabled(): boolean {
+  return refocusEnabled;
+}
+export function setImeRefocusEnabled(on: boolean): boolean {
+  refocusEnabled = on;
+  return on;
+}
 export function pushImeDiag(line: string): void {
   imeDiag.push(line);
-  if (imeDiag.length > 200) imeDiag.shift();
+  if (imeDiag.length > 1000) imeDiag.shift();
   console.log('[ime]', line);
 }

@@ -6,7 +6,7 @@ import { SerializeAddon } from '@xterm/addon-serialize';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
-import { pushImeDiag, setTerminalSerializer, setTerminalZoom, stepTerminalZoom, terminalView } from '../../model/terminal';
+import { imeRefocusEnabled, pushImeDiag, setTerminalSerializer, setTerminalZoom, stepTerminalZoom, terminalView } from '../../model/terminal';
 import type { TerminalInstance } from '../../model/terminal';
 import { allSessionCtxs, allTerminals } from '../../model/sessions';
 import { savePasteImages } from '../../model/fileops';
@@ -43,9 +43,12 @@ const bindings = new Map<number, Binding>();
 //      #18691 도 같은 증상군)로 본다. 활성 요소가 xterm textarea 면 blur→focus 로 입력 상태 전이(NONE→TEXTAREA)를
 //      강제해 IME 를 다시 붙인다 (Electron #25078 의 blur/focus 워크어라운드와 같다). 확정 진단은 아래 한/영 keydown 의
 //      ime_probe — 재발하면 그 기록으로 가른다
+// 임시 (ticket term-ime-window-topright): 이 blur→focus 가 창 간 포커스 이동 때 구식 조합 창을 띄우는 원인인지 실기에서
+//      A/B 하려고 팔레트 'Developer: Toggle IME Refocus Workaround'(model/terminal imeRefocusEnabled) 로 끄고 켠다.
+//      원인 확정 뒤 지운다
 window.addEventListener('focus', () => {
   const ae = document.activeElement;
-  if (ae instanceof HTMLTextAreaElement && ae.classList.contains('xterm-helper-textarea')) {
+  if (imeRefocusEnabled() && ae instanceof HTMLTextAreaElement && ae.classList.contains('xterm-helper-textarea')) {
     ae.blur();
     ae.focus();
   }
@@ -433,6 +436,19 @@ function open(inst: TerminalInstance, b: Binding): void {
       for (const ms of [50, 200]) {
         setTimeout(() => void imeProbe(true).then((p) => p !== null && pushImeDiag(`  native+${ms}ms ${p}`)), ms);
       }
+    },
+    true,
+  );
+  // 임시 진단 (ticket term-ime-window-topright) — 조합 없이 들어오는 비ASCII 입력. 조합 상자가 화면 (0,0) 에 뜰 때 이
+  //      창에는 compositionstart 가 없는데 한글은 들어왔다 (2026-09-24 복사본) — Chromium 이 textarea 를 IME 대상으로
+  //      보지 않아 IME 가 제 상자에서 조합하고 완성 글자만 흘려 넣는 상태인지 가른다. 원인 확정 뒤 지운다
+  term.textarea?.addEventListener(
+    'input',
+    (e) => {
+      const ie = e as InputEvent;
+      if (ie.isComposing || !ie.data || !/[^\x00-\x7f]/.test(ie.data)) return;
+      diag(`rawinput type=${ie.inputType} data=${JSON.stringify(ie.data)}`);
+      void imeProbe().then((p) => p !== null && pushImeDiag(`  native ${p}`));
     },
     true,
   );

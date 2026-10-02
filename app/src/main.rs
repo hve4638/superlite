@@ -635,7 +635,7 @@ fn build_window(
         //      (HideCursorWhileTyping)으로 구현하는데, 숨긴 포인터가 마우스를 움직여도 안 돌아오는
         //      회귀가 있다 (ticket editor-cursor-vanish, WebView2Feedback #5687). 기능을 끈다 —
         //      앞의 셋은 wry 기본값이라 이 호출로 덮이므로 그대로 옮긴다. 다른 OS 는 무시
-        .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection,HideCursorWhileTyping")
+        .additional_browser_args(&browser_args())
         // 첫 페인트 전 흰 플래시 방지 — 테마 배경(--vscode-editor-background)과 일치
         .background_color(tauri::window::Color(0x1f, 0x1f, 0x1f, 0xff));
     if let Some((x, y)) = pos {
@@ -658,6 +658,18 @@ fn build_window(
     #[cfg(windows)]
     win_ime::detach_host_windows(&window);
     Ok(window)
+}
+
+/// WebView2 브라우저 인자. 임시 실험 (ticket term-ime-window-topright): 환경 변수 SUPERLITE_IMM32=1 이면 Chromium 의 TSF
+/// IME 경로를 끄고(TSFImeSupport) IMM32 로 되돌린다 — 창 간 포커스 이동 때 TSF 브리지(스레드 단위 싱글턴) 의 포커스
+/// 연결이 어긋나 IME 가 조합 상자를 화면 (0,0) 에 그리는 문제가 IMM32 경로에서도 나는지 가른다. 기능 이름이 현재
+/// Chromium 에 없으면 무시된다 (효과 없음). 원인 확정 뒤 지운다
+fn browser_args() -> String {
+    let mut disabled = "msWebOOUI,msPdfOOUI,msSmartScreenProtection,HideCursorWhileTyping".to_string();
+    if std::env::var("SUPERLITE_IMM32").is_ok_and(|v| v == "1") {
+        disabled.push_str(",TSFImeSupport");
+    }
+    format!("--disable-features={disabled}")
 }
 
 /// 브라우저 가속키 끄기 (Windows 전용, ticket url-tab-slow-first-load 곁가지). WebView2 는 Ctrl+P·Ctrl+Shift+P(인쇄)·
@@ -845,6 +857,28 @@ fn ime_probe(window: tauri::WebviewWindow, near_only: Option<bool>) -> String {
     }
 }
 
+/// (ticket term-ime-window-topright) 창 활성화 때 native 로 WebView2 에 MoveFocus 를 다시 주는 수정의 스위치.
+/// 팔레트 'Developer: Toggle IME MoveFocus Fix' 가 부른다. 프로세스 전역(창 공통). enabled 가 None 이면 조회만.
+/// 기본 켬 (2026-10-02 실기 확인). 445c4cc 빌드에서는 Focused 안의 동기 호출이 모나코 포커스 깜빡임·제목줄 드래그
+/// 멈춤·Ctrl+Shift+P 불능을 냈다 — 지금은 창 간 이동 때만 지연 호출이라 재발하지 않았다. 시작값은 환경 변수
+/// SUPERLITE_IME_REFOCUS=0 으로 끌 수 있다 (팔레트가 막혀도 빠져나올 노브). 현재 상태를 돌려준다. Windows 만 — 다른 OS 는 false
+#[tauri::command]
+fn set_ime_refocus(enabled: Option<bool>) -> bool {
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        if let Some(on) = enabled {
+            win_ime::REFOCUS.store(on, Relaxed);
+        }
+        win_ime::REFOCUS.load(Relaxed)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+        false
+    }
+}
+
 /// Windows 전용 IME 열림 상태 제어 — IMM32 의 WM_IME_CONTROL(IMC_GET/SETOPENSTATUS) 을 기본 IME 창에 보낸다.
 /// 한국어 IME 는 한/영 토글이 열림 상태다(열림 = 한글, 닫힘 = 영문). 대상은 이 창의 HWND 와 자손 창 전부의
 /// 기본 IME 창(중복 제거) — WebView2 의 입력 창(Chrome_WidgetWin_*)은 다른 프로세스 스레드라 우리 스레드의
@@ -868,6 +902,53 @@ mod win_ime {
 
     /// 창 label → 영문 강제 직전의 열림 상태. 항목이 있으면 강제 중
     static SAVED: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
+
+    /// refocus_webview 스위치 (ticket term-ime-window-topright). 기본 켬 — 2026-10-02 실기에서 창 간 터미널 이동의 조합 상자가
+    /// 켜면 사라지고 부작용이 없음을 확인했다 (증상 순간 증거: 조합 없이 완성 글자만 유입된 rawinput 기록). 시작 때
+    /// init_refocus 가 환경 변수 SUPERLITE_IME_REFOCUS(1/0) 로 덮고, 팔레트 'Developer: Toggle IME MoveFocus Fix' 로도 바꾼다
+    pub static REFOCUS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+    /// 마지막으로 활성화된 창 label — 같은 창의 연속 활성화(제목줄 드래그의 모달 이동 루프, 포커스 깜빡임)에는
+    /// MoveFocus 를 다시 주지 않는다. 창 간 이동(다른 label 에서 넘어옴)일 때만 한 번
+    static LAST_ACTIVE: Mutex<Option<String>> = Mutex::new(None);
+
+    pub fn init_refocus() {
+        if let Ok(v) = std::env::var("SUPERLITE_IME_REFOCUS") {
+            REFOCUS.store(v == "1", std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// 수정 (ticket term-ime-window-topright): 창이 활성화될 때 WebView2 컨트롤러에 MoveFocus(PROGRAMMATIC) 를
+    /// 준다. Chromium 은 같은 UI 스레드의 창 전부가 TSF 브리지 하나를 공유하고, TSF 런타임은 WM_ACTIVATE 를 보고
+    /// 포커스 문서를 바꾸므로 창 A 의 textarea 에서 창 B 의 textarea 로 옮길 때 브리지의 텍스트 포커스와 OS 활성화 순서가
+    /// 어긋나면 IME 가 레이아웃(GetTextExt)을 못 받아 조합 상자를 화면 (0,0) 에 그린다 (tsf_bridge.cc 주석, Mozilla
+    /// 1629347 과 같은 무늬). 활성화 뒤 native 포커스를 다시 주면 Chromium 의 OnFocus → 브리지 재연결을 한 번 더 탄다.
+    /// JS 의 blur→focus(term-ime-toggle-stuck) 는 이 효과가 없었다 (2026-09-24 A/B). 실기 확인 2026-10-02 — 스위치 REFOCUS
+    /// WHY: Focused(true) 는 제목줄 드래그(모달 이동 루프)·포커스 깜빡임으로 같은 창에 잇따라 올 수 있고, 그 자리에서
+    ///      동기 COM 호출을 하면 창이 멈추고 키 이벤트가 흔들린다 (445c4cc 빌드 사고). 창 간 이동일 때만, 그리고
+    ///      활성화 처리 밖(이벤트 루프의 다음 틱, 50ms 뒤)에서 한 번 부른다
+    pub fn refocus_webview(window: &tauri::Window) {
+        use webview2_com::Microsoft::Web::WebView2::Win32::COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC;
+        let label = window.label().to_string();
+        {
+            let mut last = LAST_ACTIVE.lock().unwrap();
+            if last.as_deref() == Some(label.as_str()) {
+                return;
+            }
+            *last = Some(label.clone());
+        }
+        if !REFOCUS.load(std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        use tauri::Manager;
+        let Some(wv) = window.get_webview_window(&label) else { return };
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            let _ = wv.with_webview(|webview| {
+                let _ = unsafe { webview.controller().MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
+            });
+        });
+    }
 
     pub fn apply(window: &tauri::WebviewWindow, enabled: bool) {
         let Ok(hwnd) = window.hwnd() else { return };
@@ -964,7 +1045,12 @@ mod win_ime {
         let Ok(hwnd) = window.hwnd() else { return "no hwnd".to_string() };
         let me = std::process::id();
         if near_only {
-            return format!("near=[{}]", near_windows(hwnd, me).join("; "));
+            return format!(
+                "near=[{}] at=[{}] cover=[{}]",
+                near_windows(hwnd, me).join("; "),
+                at_points(hwnd, me).join("; "),
+                cover_windows(hwnd, me).join("; ")
+            );
         }
         let mut gti: GUITHREADINFO = unsafe { std::mem::zeroed() };
         gti.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
@@ -976,7 +1062,7 @@ mod win_ime {
         let opens: Vec<String> = ime_windows(hwnd).iter().map(|&h| ime_desc(h, hwnd, me)).collect();
         let c = gti.rcCaret;
         format!(
-            "fg={} focus={}{} ime=[{}] {} caret={}@{},{} near=[{}]",
+            "fg={} focus={}{} ime=[{}] {} caret={}@{},{} near=[{}] at=[{}] cover=[{}]",
             fg == hwnd,
             class(focus),
             if inside { "(inside)" } else { "(OUTSIDE)" },
@@ -985,8 +1071,88 @@ mod win_ime {
             class(gti.hwndCaret),
             c.left,
             c.top,
-            near_windows(hwnd, me).join("; ")
+            near_windows(hwnd, me).join("; "),
+            at_points(hwnd, me).join("; "),
+            cover_windows(hwnd, me).join("; ")
         )
+    }
+
+    /// 진단 (ticket term-ime-window-topright, 임시): 화면 왼쪽 위와 이 창 클라이언트 원점 근처 몇 점에 실제로 그려진
+    /// 최상위 창 (WindowFromPoint → GA_ROOT). 조합 창이 어떤 크기·소유든 그 자리에 보이면 여기 잡힌다 — near 는
+    /// 크기·위치·소유로 거르지만 이것은 픽셀이 가리키는 창이다. 이 창 자신·데스크톱은 뺀다
+    fn at_points(hwnd: HWND, me: u32) -> Vec<String> {
+        use windows::Win32::Foundation::POINT;
+        use windows::Win32::Graphics::Gdi::ClientToScreen;
+        use windows::Win32::UI::WindowsAndMessaging::{GetAncestor, WindowFromPoint, GA_ROOT};
+        let mut client = POINT::default();
+        let _ = unsafe { ClientToScreen(hwnd, &mut client) };
+        let pts = [(8, 8), (24, 24), (60, 16), (client.x + 8, client.y + 8), (client.x + 24, client.y + 24)];
+        let mut out: Vec<String> = Vec::new();
+        for (x, y) in pts {
+            let h = unsafe { WindowFromPoint(POINT { x, y }) };
+            if h.0.is_null() {
+                continue;
+            }
+            let root = unsafe { GetAncestor(h, GA_ROOT) };
+            if root == hwnd {
+                continue;
+            }
+            let d = visible_desc(root, me).unwrap_or_else(|| format!("{} (hidden?)", class(root)));
+            let line = format!("{x},{y}:{}@{:x} {d}", class(root), root.0 as usize);
+            if !out.contains(&line) {
+                out.push(line);
+            }
+        }
+        out
+    }
+
+    /// 진단 (ticket term-ime-window-topright, 임시): 화면 (8,8) 을 덮는 보이는 최상위 창 전부 — z 순서대로, 크기·소유·
+    /// 히트테스트 투명(WS_EX_TRANSPARENT) 여부와 무관하게. 최신 Windows IME 의 조합 상자(TextInputHost 의 CoreWindow
+    /// 로 추정)는 모니터 전체 크기의 투명 레이어 창이라 near 의 크기 필터와 at 의 WindowFromPoint 를 모두 피한다
+    /// (2026-09-24 스크린샷에는 보이는데 진단에는 없었다). 확장 스타일과 DWM cloaked 값을 붙인다. 바탕화면(Progman·
+    /// WorkerW)·이 창 자신은 뺀다
+    fn cover_windows(hwnd: HWND, me: u32) -> Vec<String> {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            EnumWindows, GetWindowLongPtrW, GetWindowRect, IsWindowVisible, GWL_EXSTYLE,
+        };
+        let mut tops: Vec<HWND> = Vec::new();
+        unsafe extern "system" fn collect(h: HWND, lp: LPARAM) -> BOOL {
+            unsafe { (*(lp.0 as *mut Vec<HWND>)).push(h) };
+            BOOL(1)
+        }
+        let _ = unsafe { EnumWindows(Some(collect), LPARAM(&mut tops as *mut Vec<HWND> as isize)) };
+        tops.into_iter()
+            .filter_map(|h| {
+                if h == hwnd || !unsafe { IsWindowVisible(h) }.as_bool() {
+                    return None;
+                }
+                let cls = class(h);
+                if cls == "Progman" || cls == "WorkerW" {
+                    return None;
+                }
+                let mut r = RECT::default();
+                unsafe { GetWindowRect(h, &mut r) }.ok()?;
+                if !(r.left <= 8 && r.top <= 8 && r.right > 8 && r.bottom > 8) {
+                    return None;
+                }
+                let ex = unsafe { GetWindowLongPtrW(h, GWL_EXSTYLE) };
+                let mut cloaked = 0u32;
+                let _ = unsafe {
+                    DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as *mut _, std::mem::size_of::<u32>() as u32)
+                };
+                Some(format!(
+                    "{cls}@{:x} {} {},{} {}x{} ex={ex:x} cloaked={cloaked}",
+                    h.0 as usize,
+                    proc_desc(pid_of(h), me),
+                    r.left,
+                    r.top,
+                    r.right - r.left,
+                    r.bottom - r.top
+                ))
+            })
+            .collect()
     }
 
     /// 기본 IME 창 하나의 정체 (ticket term-ime-window-topright, 임시): 열림 상태, 클래스@HWND, 스레드·소유 프로세스,
@@ -2486,6 +2652,9 @@ fn main() {
         });
     }
 
+    #[cfg(windows)]
+    win_ime::init_refocus();
+
     tauri::Builder::default()
         // WHY: single-instance 는 맨 먼저 등록 — 두 번째 실행이 다른 초기화를 밟기 전에
         //      argv·cwd 를 첫 프로세스로 넘기고 즉시 종료해야 한다 (공식 권고).
@@ -2514,6 +2683,7 @@ fn main() {
             open_groups,
             set_zoom,
             set_ime,
+            set_ime_refocus,
             ime_probe,
             clear_webview_cache,
             get_workspace_state,
@@ -2540,6 +2710,8 @@ fn main() {
                 }
                 // 포커스 순서 — restoreWindows one 이 고르는 "마지막 창". 서브 창 포커스는 소속 메인의 것
                 tauri::WindowEvent::Focused(true) => {
+                    #[cfg(windows)]
+                    win_ime::refocus_webview(window);
                     let state = app.state::<AppState>();
                     let main = main_label(&state, window.label());
                     let changed = {

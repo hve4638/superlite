@@ -69,8 +69,15 @@ function webWsUrl(folder: string): string {
 
 // 빈 세션(root null)은 연결을 열지 않는다 — 앱·웹 공통 (레지스트리에 root 가 없어
 // relay 도 거부한다. 폴더를 열면 세션째로 교체되므로 재연결이 아니라 새 연결이다)
-const backendOf = (t: { id: string; root: string | null }): ThinBackend =>
-  t.root === null ? new EmptyBackend() : new WsBackend(webWsUrl(t.root), t.id);
+// 웹 세션 연결. 인증 거부(close 4401 — 쿠키 만료·비밀번호 변경)면 재연결을 멈추고 로그인 화면을 다시
+// 띄운 뒤 통과하면 재접속한다 (ticket ws-auth-reject-reconnect-storm). 앱 경로는 붙이지 않는다 —
+// 주입 토큰이라 비밀번호 화면이 답이 아니다
+const backendOf = (t: { id: string; root: string | null }): ThinBackend => {
+  if (t.root === null) return new EmptyBackend();
+  const ws = new WsBackend(webWsUrl(t.root), t.id);
+  ws.onAuthRequired(() => void ensureWebAuth().then(() => ws.reconnect()));
+  return ws;
+};
 
 if (injected) {
   // 서브 창은 미러 세션 id 로 붙는다 (데몬은 같은 id 의 두 연결을 허용하지 않는다). 미러가 아직 없는
@@ -99,7 +106,7 @@ if (injected) {
   for (const folder of roots) {
     const id = genSessionId();
     const name = folder.split('/').filter((s) => s !== '').pop() ?? '';
-    bootSession({ id, name, root: folder }, new WsBackend(webWsUrl(folder), id));
+    bootSession({ id, name, root: folder }, backendOf({ id, root: folder }));
     if (folder === saved?.active) activeId = id;
   }
   if (activeId !== null) activateSession(activeId, false);

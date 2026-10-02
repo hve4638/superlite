@@ -7,7 +7,9 @@
  * 막힌다 (backend/common socket_path) — 메서드 목록의 TS 사영은 ./types.ts 의 ThinBackend, rust
  * 쪽은 backend/daemon/src.
  *
- * 재연결: 끊기면 1초 간격으로 무한 재시도. WS URL 의 session id 로 데몬이 같은 세션
+ * 재연결: 끊기면 1초 뒤 재시도, 무한. 원격 접속 실패(close 4502)만 대기를 2배씩 늘려
+ * 30초까지 (attach 성공이 1초로 되돌린다) — 불안정한 링크에서 ssh 를 1초마다 난타하지
+ * 않으면서도 링크가 돌아오면 스스로 붙는다. WS URL 의 session id 로 데몬이 같은 세션
  * (터미널·끊김 중 출력 버퍼)을 이어 붙인다. 끊김 중 요청은 큐에 남아 재연결 후 전송되고,
  * 끊기는 순간 진행 중이던 요청만 실패한다 (실행 여부 불명 — 네트워크 실패의 본질).
  */
@@ -37,6 +39,10 @@ function bytesToBase64(bytes: Uint8Array): string {
   }
   return btoa(bin);
 }
+
+/** 재연결 대기 — 기본값과 상한. 원격 접속 실패(4502)마다 2배로 늘고 attach 성공이 기본값으로 되돌린다 */
+const RECONNECT_BASE_MS = 1000;
+const RECONNECT_MAX_MS = 30_000;
 
 /** base64 → bytes — 서비스 소켓 연결의 serviceData (와이어 v33) */
 function base64ToBytes(b64: string): Uint8Array {
@@ -97,8 +103,14 @@ export class WsBackend implements ThinBackend {
   private isReconnect = false;
   /** dispose 됨 — 의도적 종료(세션 탭 닫기). 되돌리지 않는다 */
   private disposed = false;
-  /** 영구 실패(close 4403·4502)로 재연결을 포기함 — reconnect() 만이 되돌린다 */
+  /** 영구 실패(close 4401·4403)로 재연결을 포기함 — reconnect() 만이 되돌린다 */
   private gaveUp = false;
+  /** 인증 거부(close 4401) 통보 — 구독자(host.ts)가 로그인 화면을 띄우고 reconnect() 한다 */
+  private authHandler: (() => void) | null = null;
+  /** 다음 재연결까지의 대기 (ms) — 원격 접속 실패마다 2배, attach 응답이 기본값으로 되돌린다 */
+  private retryDelay = RECONNECT_BASE_MS;
+  /** 예약된 재연결 타이머 — reconnect()(사용자 Retry)가 대기를 건너뛰고 즉시 붙을 때 취소한다 */
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** session: 재접속 시 데몬이 같은 세션(터미널)을 이어 붙이는 키 — 앱은 native 레지스트리가,
    *  웹은 sessions.genSessionId 가 발급한다 (페이지 수명 단위 — 새로고침은 새 세션) */
@@ -266,6 +278,9 @@ export class WsBackend implements ThinBackend {
       // 끊김 중 만든 터미널(현재 세대)은 큐 flush 로 새 세션에 살아 있으므로 제외
       if (msg.id === 0) {
         this.stageHandler?.(null); // attach 응답 = 접속 단계 완료
+        // 이 연결은 원격까지 닿았다 — 백오프를 되돌린다. onopen 이 아니라 여기서 — 4502 는
+        // upgrade 뒤에 오는 close 라 onopen 만으로는 "접속이 된다" 를 뜻하지 않는다
+        this.retryDelay = RECONNECT_BASE_MS;
         // terminal (와이어 v17) — 데몬의 터미널 방식. 구버전 데몬은 필드가 없다 (unsupported 취급 않음)
         const t = msg.result?.terminal;
         if (t && typeof t.mode === 'string') this.terminalModeHandler?.(t.mode, typeof t.error === 'string' ? t.error : null);
@@ -298,24 +313,48 @@ export class WsBackend implements ThinBackend {
       if (this.disposed) return; // 의도적 종료 — 실패 통보·재연결 모두 없음 (dispose 가 정리했다)
       // relay 의 close 4403 = 미등록 세션. 레지스트리에서 빠진 세션은 재연결해도 다시
       // 거부되므로 재시도를 영구히 멈춘다 (종전에는 1초 간격 무한 재연결에 빠졌다).
-      // 연결 표시는 끊김으로 남긴다 — 앱이라면 곧 reconcile 이 이 백엔드째로 dispose 한다
-      // 4502 = relay 의 접속 실패(ssh 접속·원격 데몬 기동·attach 실패), 사유 동봉 — 재연결해도
-      // 같은 결과(원격은 매번 ssh 를 다시 띄운다)라 자동 재시도하지 않고 사유를 UI 에 넘긴다
-      // (재접속은 사용자 몫)
-      // WHY: opened 도 여기서 내린다 — 4502 는 upgrade 뒤의 close 라 onopen 이 이미 true 로
-      //      만든 상태다. 안 내리면 이후 요청이 큐 대신 닫힌 소켓으로 나가 영원히 미해결이고
-      //      (CLOSED 소켓의 send 는 조용히 버려진다), reconnect() 의 CONNECTING 중 send 가
-      //      던지며, 그 시도가 1006 으로 실패하면 아래 wasOpen 이 낡은 true 를 읽어 미전송
-      //      큐까지 실패 처리한다 (ticket relay-conn-fixes). 영구 실패 뒤 들어온 요청은
-      //      큐에 남아 reconnect() 성공 시 나간다 — 파일 헤더의 끊김 중 요청 계약과 같다
-      if (ev.code === 4403 || ev.code === 4502) {
+      // 연결 표시는 끊김으로 남긴다 — 앱이라면 곧 reconcile 이 이 백엔드째로 dispose 한다.
+      // relay 의 close 4401 = 인증 거부(비밀번호 백엔드에 쿠키 없이 붙었다 — 쿠키 만료·비밀번호
+      // 변경). 같은 쿠키로 재연결해야 또 거부되므로 자동 재시도는 멈추지만, 4403 과 달리 되살릴
+      // 방법이 있다 — 구독자가 로그인 화면을 띄우고 통과하면 reconnect() 가 포기를 푼다.
+      // WHY: 4401·4403·4502 는 opened 를 여기서 내린다 — 셋 다 upgrade 뒤의 close 라 onopen 이
+      //      이미 true 로 만든 상태다. 안 내리면 이후 요청이 큐 대신 닫힌 소켓으로 나가 영원히
+      //      미해결이고 (CLOSED 소켓의 send 는 조용히 버려진다), reconnect() 의 CONNECTING 중
+      //      send 가 던지며, 그 시도가 1006 으로 실패하면 아래 wasOpen 이 낡은 true 를 읽어
+      //      미전송 큐까지 실패 처리한다 (ticket relay-conn-fixes)
+      if (ev.code === 4401) {
         this.gaveUp = true;
         this.opened = false;
-        const reason = ev.code === 4403 ? '세션이 등록되어 있지 않다' : ev.reason || '접속 실패';
-        for (const p of this.pending.values()) p.reject(new Error(reason));
+        for (const p of this.pending.values()) p.reject(new Error('인증이 필요하다'));
         this.pending.clear();
         this.queue.length = 0;
-        this.connHandler?.(false, ev.code === 4502 ? reason : undefined);
+        this.connHandler?.(false, '인증이 필요하다');
+        this.authHandler?.();
+        return;
+      }
+      if (ev.code === 4403) {
+        this.gaveUp = true;
+        this.opened = false;
+        for (const p of this.pending.values()) p.reject(new Error('세션이 등록되어 있지 않다'));
+        this.pending.clear();
+        this.queue.length = 0;
+        this.connHandler?.(false);
+        return;
+      }
+      // 4502 = relay 의 접속 실패. 원인이 영구적일 수도(공개키 거부·바이너리 부재) 일시적일 수도
+      // (링크 단절) 있는데, 종전에는 한 번에 영구 포기라 불안정한 링크에서 첫 1초 재시도가
+      // 끊김 구간에 걸리면 그대로 얼어붙었다 — 앱 재시작 말고는 복구가 없었다
+      // (ticket term-unstable-link-no-recover). 사유는 그대로 UI 에 넘기되 백오프로 다시 붙는다.
+      // 진행 중 요청은 실패 처리 — upgrade 는 됐으므로 send 가 소켓으로 나간 뒤 버려졌다.
+      // 큐(미전송)는 남긴다 — 일반 끊김과 같은 계약이다
+      if (ev.code === 4502) {
+        this.opened = false;
+        const reason = ev.reason || '접속 실패';
+        for (const p of this.pending.values()) p.reject(new Error(reason));
+        this.pending.clear();
+        this.connHandler?.(false, reason);
+        this.retryDelay = Math.min(this.retryDelay * 2, RECONNECT_MAX_MS);
+        this.scheduleRetry();
         return;
       }
       // WHY: 재시도 실패도 close 를 쏜다(브라우저 1006) — 열렸던 연결의 close 일 때만
@@ -331,8 +370,7 @@ export class WsBackend implements ThinBackend {
       }
       this.closeServiceConns('백엔드 연결이 끊겼다');
       this.connHandler?.(false);
-      // ponytail: 고정 1초 재시도, 무한 (영구 포기는 위의 4403·4502 만) — 백오프는 필요해지면
-      setTimeout(() => this.connect(), 1000);
+      this.scheduleRetry();
     };
   }
 
@@ -385,11 +423,27 @@ export class WsBackend implements ThinBackend {
     this.send({ method: 'requestReply', params: reply });
   }
 
-  /** 영구 실패(4403·4502) 뒤 사용자 주도 재접속 — 포기를 풀고 다시 연다. 포기 상태가
+  /** 영구 실패(4401·4403·4502) 뒤 사용자 주도 재접속 — 포기를 풀고 다시 연다. 포기 상태가
    *  아니거나 이미 dispose 된 뒤(세션 탭이 없다)면 무동작 */
+  /** 다음 재연결 예약 — 대기는 retryDelay (일반 끊김은 1초 그대로, 4502 만 늘어나 있다) */
+  private scheduleRetry(): void {
+    if (this.retryTimer !== null) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.connect();
+    }, this.retryDelay);
+  }
+
+  /** 사용자 주도 재접속 (Retry·로그인 통과) — 영구 포기(4401·4403)를 되돌리고, 백오프 대기 중이면 기다리지 않고 지금 붙는다 */
   reconnect(): void {
-    if (this.disposed || !this.gaveUp) return;
+    if (this.disposed) return;
+    if (!this.gaveUp && this.retryTimer === null) return; // 이미 붙어 있거나 붙는 중
     this.gaveUp = false;
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.retryDelay = RECONNECT_BASE_MS;
     this.retrying = true;
     this.connect();
   }
@@ -397,6 +451,10 @@ export class WsBackend implements ThinBackend {
   /** 세션 탭 닫기 등 의도적 종료 — 재연결을 멈추고 연결·대기 요청을 정리한다 */
   dispose(): void {
     this.disposed = true;
+    if (this.retryTimer !== null) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
     for (const p of this.pending.values()) p.reject(new Error('세션이 닫혔다'));
     this.pending.clear();
     this.queue.length = 0;
@@ -524,6 +582,12 @@ export class WsBackend implements ThinBackend {
 
   onConnectStage(cb: (stage: ConnectStage | null, bytes?: number) => void): void {
     this.stageHandler = cb;
+  }
+
+  /** 인증 거부(close 4401) 구독 — 웹 셸만 붙인다 (host.ts). 앱은 주입 토큰이라 이 경로가
+   *  로그인 화면으로 이어지지 않고, 구독자가 없으면 연결 끊김 표시에 사유만 남는다 */
+  onAuthRequired(cb: () => void): void {
+    this.authHandler = cb;
   }
 
   onConnection(cb: (connected: boolean, error?: string) => void): void {

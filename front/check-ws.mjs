@@ -1,5 +1,7 @@
 // WsBackend 재연결 스모크 (ticket relay-conn-fixes) — relay 없이 가짜 WS 서버로 close 코드별 동작을 잰다.
-// 영구 실패(4403·4502) 뒤에도 요청은 큐에 남고 reconnect() 로 다시 열리면 전송된다 (ws.itir 계약).
+// 원격 접속 실패(4502)는 백오프로 자동 재시도하고(ticket term-unstable-link-no-recover), 인증 거부
+// (4401)·미등록 세션(4403)은 영구 포기해 reconnect() 를 기다린다. 어느 쪽이든 요청은 큐에 남아
+// 다시 열리면 나간다.
 // 급단절(코드 없는 close) 은 진행 중 요청만 실패시키고 1초 뒤 자동 재연결 — 큐는 그때 나간다.
 //   node front/check-ws.mjs   (Node 22 — .ts 는 타입 제거만으로 import 된다)
 import assert from 'node:assert';
@@ -8,9 +10,9 @@ import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
 
 const deadline = setTimeout(() => {
-  console.error('check timeout (20s)');
+  console.error('check timeout (50s)');
   process.exit(1);
-}, 20000);
+}, 50000);
 
 // Node(undici) 의 WebSocket 은 핸드셰이크 실패에 error 만 내고 close 를 안 낸다 — 브라우저는 error 뒤
 // close(1006) 이 따라온다. ws.ts 는 onclose 만 보므로 브라우저 순서를 흉내 낸다
@@ -105,24 +107,24 @@ const settled = (p) => Promise.race([p.then(() => 'resolved', () => 'rejected'),
 
 const backends = [];
 try {
-  // ---- 1) 4502(접속 실패) 뒤 요청 → 큐에 남아 reconnect() 후 전송되어 응답을 받는다
+  // ---- 1) 4502(원격 접속 실패) — 사유를 알리되 스스로 다시 붙는다. reconnect() 를 부르지 않아도
+  //         백오프 대기(2초) 뒤의 재연결에서 큐가 나간다. 종전에는 여기서 영구히 얼어붙었다
   policy = (n) => (n === 1 ? { close: { code: 4502, reason: 'ssh 실패' } } : null);
   const b1 = new WsBackend(url, 's1');
   backends.push(b1);
   const conn1 = [];
   b1.onConnection((ok, err) => conn1.push([ok, err]));
   await sleep(300);
-  assert.deepStrictEqual(conn1, [[false, 'ssh 실패']], `4502 통보: ${JSON.stringify(conn1)}`);
+  assert.deepStrictEqual(conn1.at(-1), [false, 'ssh 실패'], `4502 통보: ${JSON.stringify(conn1)}`);
   const req1 = b1.workspace();
   await sleep(100);
-  assert.strictEqual(await settled(req1), 'pending', '영구 실패 뒤 요청은 실패 통보 없이 대기해야 한다');
+  assert.strictEqual(await settled(req1), 'pending', '접속 실패 뒤 요청은 실패 통보 없이 대기해야 한다');
   assert.strictEqual(state.received.length, 0, '닫힌 소켓으로 보내지 않는다');
-  b1.reconnect();
-  const res1 = await Promise.race([req1, sleep(1500).then(() => 'timeout')]);
-  assert.deepStrictEqual(res1, { echo: 'workspace' }, `4502 → reconnect 뒤 큐 전송: ${JSON.stringify(res1)} (received=${JSON.stringify(state.received)})`);
+  const res1 = await Promise.race([req1, sleep(4000).then(() => 'timeout')]);
+  assert.deepStrictEqual(res1, { echo: 'workspace' }, `4502 → 자동 재연결 뒤 큐 전송: ${JSON.stringify(res1)} (received=${JSON.stringify(state.received)})`);
   assert.deepStrictEqual(conn1.at(-1), [true, undefined], '재접속 성공 통보');
 
-  // ---- 2) 4403(미등록 세션) 도 같다
+  // ---- 2) 4403(미등록 세션)만 영구 포기 — 스스로 다시 붙지 않고 reconnect() 를 기다린다
   state.conns = 0;
   state.received.length = 0;
   policy = (n) => (n === 1 ? { close: { code: 4403, reason: 'unknown session' } } : null);
@@ -130,14 +132,35 @@ try {
   backends.push(b2);
   await sleep(300);
   const req2 = b2.stat('/x');
-  await sleep(100);
+  await sleep(2500); // 4502 였다면 이 사이에 자동 재연결이 붙었을 시간
   assert.strictEqual(await settled(req2), 'pending', '4403 뒤 요청 대기');
+  assert.strictEqual(state.conns, 1, `4403 뒤 자동 재연결이 없어야 한다 (conns=${state.conns})`);
   b2.reconnect();
   const res2 = await Promise.race([req2, sleep(1500).then(() => 'timeout')]);
   assert.deepStrictEqual(res2, { echo: 'stat' }, `4403 → reconnect 뒤 큐 전송: ${JSON.stringify(res2)}`);
 
-  // ---- 3) 영구 실패 → reconnect 가 다시 급단절(1006) 로 실패해도 미전송 큐는 살아남고,
-  //         다음 자동 재연결(1초) 때 나간다. 종전에는 낡은 opened=true 로 큐까지 실패 처리됐다
+  // ---- 2b) 4401(인증 거부)도 영구 포기 — 구독자(onAuthRequired)에게 알리고 reconnect() 를 기다린다
+  //          (ticket ws-auth-reject-reconnect-storm). 4502 의 백오프가 이 정지를 덮지 않아야 한다
+  state.conns = 0;
+  state.received.length = 0;
+  policy = (n) => (n === 1 ? { close: { code: 4401, reason: 'auth required' } } : null);
+  const b2a = new WsBackend(url, 's2a');
+  backends.push(b2a);
+  let authAsked = 0;
+  b2a.onAuthRequired(() => (authAsked += 1));
+  await sleep(2500); // 4502 였다면 이 사이에 자동 재연결이 붙었을 시간
+  assert.strictEqual(authAsked, 1, `4401 은 onAuthRequired 로 한 번 알려야 한다 (${authAsked})`);
+  assert.strictEqual(state.conns, 1, `4401 뒤 자동 재연결이 없어야 한다 (conns=${state.conns})`);
+  const req2a = b2a.stat('/y');
+  b2a.reconnect();
+  assert.deepStrictEqual(
+    await Promise.race([req2a, sleep(1500).then(() => 'timeout')]),
+    { echo: 'stat' },
+    '4401 → reconnect 뒤 큐 전송',
+  );
+
+  // ---- 3) 접속 실패 → 이어지는 재연결이 급단절(1006) 로 실패해도 미전송 큐는 살아남고,
+  //         다음 자동 재연결 때 나간다. 종전에는 낡은 opened=true 로 큐까지 실패 처리됐다
   state.conns = 0;
   state.received.length = 0;
   policy = (n) => (n === 1 ? { close: { code: 4502, reason: 'x' } } : n === 2 ? { reject: true } : null);
@@ -151,7 +174,7 @@ try {
   b3.reconnect();
   await sleep(300);
   assert.strictEqual(await settled(req3), 'pending', `급단절 뒤 미전송 큐가 실패 처리됐다 (received=${JSON.stringify(state.received)})`);
-  const res3 = await Promise.race([req3, sleep(2500).then(() => 'timeout')]);
+  const res3 = await Promise.race([req3, sleep(4000).then(() => 'timeout')]);
   assert.deepStrictEqual(res3, { echo: 'workspace' }, `자동 재연결 뒤 큐 전송: ${JSON.stringify(res3)} conns=${state.conns} received=${JSON.stringify(state.received)} conn3=${JSON.stringify(conn3)}`);
 
   // ---- 4) 열린 연결의 급단절 — 진행 중 요청만 실패, 이후 요청은 큐 → 자동 재연결 뒤 전송 (기존 계약 회귀)

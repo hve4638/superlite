@@ -497,15 +497,22 @@ function reconcile(list: SessionTab[], activate = true): void {
 /** 같은 키의 컨텍스트 교체 (서브 창 미러 생성) — 목록 자리는 그대로, 활성이면 새 컨텍스트로 */
 function replaceLocal(tab: SessionTab): void {
   const old = ctxs.get(tab.id);
+  // 그룹 열기 우선순위는 교체를 넘어 살아남아야 한다 — 빈 보조 창(자리표시 세션)에 high 를 주고 그 창으로
+  // 열리게 하는 흐름에서, 미러가 붙는 순간 순위가 초기화되면 첫 열기 뒤 곧바로 되돌아간다.
+  // 자리표시에는 빈 그룹 하나뿐이라 자리(index) 대조로 충분하다
+  const priorities = old?.editors.editors.groups.map((g) => g.openPriority) ?? [];
   const idx = sessions.list.findIndex((t) => t.id === tab.id);
   if (idx !== -1) sessions.list.splice(idx, 1);
   ctxs.delete(tab.id);
   if (old) sessionDisposer?.(old);
   old?.backend.dispose?.();
-  if (!tab.mirror) broadcastPriority(tab.id, null); // 미러가 사라져 자리표시로 — 열 수 없으니 순위 기록을 거둔다
   const ctx = addLocal(tab);
+  ctx.editors.editors.groups.forEach((g, i) => {
+    if (priorities[i] !== undefined) g.openPriority = priorities[i];
+  });
   // addLocal 은 끝에 push — 자리는 곧 native 순서로 덮인다 (reconcile 의 목록 재구성)
   if (sessions.activeId === tab.id) activeCtx.value = ctx;
+  flushPendingOpens(tab.id, ctx);
 }
 
 export function initSessions(): void {
@@ -880,6 +887,35 @@ function needsMirror(h: Handoff, tab: SessionTab | undefined): boolean {
   return subWindow && (h.kind === 'tabs' || h.kind === 'restore') && tab !== undefined && !tab.mirror;
 }
 
+/** 서브 창의 자리표시 세션(연결 없음)에 온 열기 — 미러가 생길 때까지 미룬다. 탭 핸드오프(needsMirror)와 같은
+ *  장치를 열기에도 쓴 것이다: 빈 보조 창에 탐색기 파일을 떨어뜨리거나(경로 드롭) 그 창을 high 로 세워 열기를
+ *  넘겨받는 흐름이 연결 없는 세션에서 "빈 세션 — 열린 폴더가 없다" 로 끝나지 않게 한다 */
+const pendingOpens: { session: string; req: OpenRequest }[] = [];
+
+/** 미뤘으면 true — 호출측은 여기서 멈춘다. 그룹 지정은 싣지 않는다 (자리표시엔 빈 그룹 하나뿐이고,
+ *  컨텍스트가 통째로 교체되어 옛 그룹 id 가 사라진다) */
+function deferForMirror(sid: string, req: OpenRequest): boolean {
+  const tab = sessions.list.find((t) => t.id === sid);
+  if (!subWindow || tab === undefined || tab.mirror) return false;
+  pendingOpens.push({ session: sid, req });
+  void invoke('ensure_mirror', { origin: sid });
+  return true;
+}
+
+/** 미러가 붙어 컨텍스트가 생겼다 — 그 세션으로 미뤄 둔 열기를 연다 */
+function flushPendingOpens(sid: string, ctx: SessionCtx): void {
+  for (const p of pendingOpens.filter((p) => p.session === sid)) {
+    pendingOpens.splice(pendingOpens.indexOf(p), 1);
+    void openHere(ctx, p.req);
+  }
+}
+
+/** 다른 창에서 끌어온 경로 드롭(탐색기 파일·폴더) — 이 창의 활성 세션이 자리표시면 미러를 기다렸다 연다.
+ *  미뤘으면 true (ui/editor 의 본문·탭바 드롭이 호출측) */
+export function deferOpenUntilMirror(req: OpenRequest): boolean {
+  return deferForMirror(sessions.activeId, req);
+}
+
 /** 도착한 핸드오프를 세션에 적용 — 세션 통째면 그 세션(같은 id, 이미 재-attach 중)에 덮어쓰고,
  *  탭 일부면 toSession(없으면 활성)에 붙인다. 대상 컨텍스트가 아직 없으면 다음 reconcile 뒤로 미룬다 */
 function applyHandoff(h: Handoff): void {
@@ -954,8 +990,9 @@ let receivingOpen = false;
 
 /** 세션 컨텍스트마다 — 최고 순위 변화를 알리고(복원·분할·핸드오프·그룹 닫기로 생긴 변화도 반응형으로 잡힌다), 열기 넘김 훅을 건다 */
 function bindOpenPriority(tab: SessionTab, ctx: SessionCtx): void {
-  // 서브 창의 자리표시 세션(미러 없음)은 연결이 없어 열 수 없다 — 알리지 않는다. 미러가 생기면 replaceLocal 이 다시 부른다
-  if (!multiWindow() || (subWindow && !tab.mirror)) return;
+  // 서브 창의 자리표시 세션(미러 없음)도 알린다 — 연결이 없을 뿐이고, 넘어온 열기는 deferForMirror 가
+  // 미러를 만들어 받는다. 종전엔 알리지 않아, 빈 보조 창에 high 를 줘도 표시만 되고 열기는 메인에 남았다
+  if (!multiWindow()) return;
   const id = tab.id;
   // immediate — 보통(1)도 알려야 low 창이 보통 창으로 넘길 수 있다 (알림이 없는 창은 비교 대상이 아니다)
   watch(() => bestRank(ctx), (rank) => {
@@ -1009,8 +1046,12 @@ function openHere(ctx: SessionCtx, req: OpenRequest): unknown {
 function onOpenFileRequest(p: OpenFileRequest): void {
   const tab = sessions.list.find((t) => t.id === p.session);
   const ctx = tab && ctxs.get(tab.id);
-  if (!tab || !ctx) return;
-  void openHere(ctx, p);
+  if (!tab) return;
+  // 자리표시 세션이면 미러를 만들어 달라고 하고 미룬다 — 창은 그대로 앞으로 세운다 (열기는 미러가 붙는 대로)
+  if (!deferForMirror(p.session, p)) {
+    if (!ctx) return;
+    void openHere(ctx, p);
+  }
   activateSession(tab.id);
   const win = tauri?.window.getCurrentWindow();
   if (!win) return;

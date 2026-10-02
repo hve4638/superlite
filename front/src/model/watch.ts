@@ -150,8 +150,15 @@ export function createWatch(
    *  init 완료 뒤에 구독하면 영원히 못 받는다). 단계 구독도 같은 자리 — 첫 단계 이벤트가
    *  attach 응답보다 먼저 온다 */
   function initConnection(): void {
+    // 직전에 알린 접속 실패 사유 — 같은 사유가 이어지는 동안 토스트를 되풀이하지 않는다.
+    // 원격 접속 실패는 백오프로 계속 재시도하므로(ws.ts, ticket term-unstable-link-no-recover)
+    // 긴 끊김이면 같은 문구가 수십 번 쌓인다. 탐색기 오류 줄·상태바는 그대로 현재 사유를 보인다.
+    // 되돌리는 것은 attach 완료(stage null)뿐이다 — onConnection(true)는 upgrade 시점이라
+    // 원격이 아직 안 붙은 상태에서도 온다
+    let notified: string | null = null;
     backend.onConnectStage?.((stage, bytes) => {
       connection.stage = stage; // null = attach 완료
+      if (stage === null) notified = null;
       connection.stageSince = Date.now();
       connection.failedStage = null;
       // 재접속(Retry)의 첫 단계 — 실패 표시를 진행 표시로 바꾼다. 다시 실패하면 onConnection 이 새 사유를 놓는다
@@ -164,12 +171,14 @@ export function createWatch(
       // 실패는 마지막으로 받은 단계에서 난 것 — 단계 이벤트가 없었으면(로컬·4403) null
       connection.failedStage = error ? connection.stage : null;
       connection.stage = null;
+      const fresh = error !== undefined && error !== notified;
+      if (error !== undefined) notified = error;
       // 영구 실패는 알림으로도 — 원격 빈 세션(시작 페이지)은 탐색기 오류 줄이 없어 상태바
       // 툴팁 말고는 사유를 볼 곳이 없었다. 단계별로 구분해 연결 자체 실패와 그 뒤 실패가 갈린다
-      if (error) notify('error', `${failureLabel(connection.failedStage)}: ${error}`);
+      if (fresh) notify('error', `${failureLabel(connection.failedStage)}: ${error}`);
       // 데몬 기동 단계 실패 = 원격 데몬이 응답하지 않는다 (락만 쥔 좀비가 전형) — 강제 정리를
       // 묻는다. 자동으로 정리하지 않는다
-      if (error && connection.failedStage === 'daemon') promptDaemonClean(backend);
+      if (fresh && connection.failedStage === 'daemon') promptDaemonClean(backend);
       // 끊김 중의 fsChanges 는 이미 놓쳤다 — overflow 와 같은 전체 리프레시로 재동기화
       if (ok) fullRefresh();
     });

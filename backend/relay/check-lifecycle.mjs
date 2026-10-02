@@ -2,23 +2,18 @@
 //   cargo build -p superlite-backend -p superlite-daemon 후: node backend/relay/check-lifecycle.mjs
 // 개발 중 인스턴스와 부딪히지 않게 소켓·포트를 전용으로 띄운다.
 import assert from 'node:assert';
-import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { startBackend } from './check-backend.mjs';
 import { fileURLToPath } from 'node:url';
 
 const dir = mkdtempSync(join(tmpdir(), 'sl-check-'));
 const sock = join(dir, 'daemon.sock');
-const env = {
-  ...process.env,
-  SUPERLITE_SOCK: sock, // 데몬은 백엔드의 자식 — env 를 물려받아 같은 소켓을 쓴다
-  SUPERLITE_HTTP: '127.0.0.1:18795',
-  SUPERLITE_GRACE_SECS: '2',
-};
-const bin = fileURLToPath(new URL('../../target/debug/superlite-backend', import.meta.url));
 const root = fileURLToPath(new URL('../..', import.meta.url));
-const backend = spawn(bin, [root], { env, stdio: 'ignore' });
+// 포트는 OS 가 고른다 — 고정 포트는 다른 워크트리의 백엔드와 충돌한다 (check-backend.mjs 머리말).
+// 데몬은 백엔드의 자식이라 env 를 물려받아 같은 소켓(sock)을 쓴다
+const { backend, ws: WS } = await startBackend(dir, root, { SUPERLITE_GRACE_SECS: '2' });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 try {
@@ -26,7 +21,7 @@ try {
   let ws;
   for (let i = 0; ; i++) {
     try {
-      ws = new WebSocket('ws://127.0.0.1:18795/ws');
+      ws = new WebSocket(`${WS}/ws`);
       await new Promise((res, rej) => {
         ws.onopen = res;
         ws.onerror = () => rej(new Error('connect'));

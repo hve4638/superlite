@@ -2,11 +2,10 @@
 // ack 를 보내면 재개돼 끝까지 흘러나온다.
 //   cargo build -p superlite-backend -p superlite-daemon 후: node backend/relay/check-flow.mjs
 import assert from 'node:assert';
-import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { startBackend } from './check-backend.mjs';
 
 const deadline = setTimeout(() => {
   console.error('check timeout (60s)');
@@ -17,16 +16,12 @@ const dir = mkdtempSync(join(tmpdir(), 'sl-flow-'));
 const wsRoot = join(dir, 'root');
 mkdirSync(wsRoot);
 
-const env = {
-  ...process.env,
-  SUPERLITE_SOCK: join(dir, 'daemon.sock'),
-  SUPERLITE_HTTP: '127.0.0.1:18792',
+// 포트는 OS 가 고른다 — 고정 포트는 다른 워크트리의 백엔드와 충돌한다 (check-backend.mjs 머리말)
+const { backend, ws: WS, http: HTTP } = await startBackend(dir, wsRoot, {
   SUPERLITE_GRACE_SECS: '5',
   SUPERLITE_TMUX: '0', // raw PTY 의미(배압·detach 버퍼)를 재는 검사 — 내장 tmux 는 check-tmux.mjs 가 따로 본다
   SHELL: '/bin/bash', // 개발자 셸(배너가 긴 zsh 등)에 좌우되지 않게 고정
-};
-const bin = fileURLToPath(new URL('../../target/debug/superlite-backend', import.meta.url));
-const backend = spawn(bin, [wsRoot], { env, stdio: 'ignore' });
+});
 backend.on('error', () => {});
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -41,7 +36,7 @@ const send = (method, params) => ws.send(JSON.stringify({ method, params }));
 try {
   // 기동 대기도 try 안 — 실패 시 finally 가 백엔드·임시 디렉터리를 정리해야 한다
   for (let i = 0; ; i++) {
-    ws = new WebSocket('ws://127.0.0.1:18792/ws');
+    ws = new WebSocket(`${WS}/ws`);
     const ok = await new Promise((res) => {
       ws.onopen = () => res(true);
       ws.onerror = () => res(false);

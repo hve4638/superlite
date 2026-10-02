@@ -4,7 +4,7 @@ import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
 import { cardBarShown, deckHasTerminal, isHtml, reloadPreview } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
-import { DND_EDITOR, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
+import { DND_EDITOR, deferOpenUntilMirror, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { windowLabel } from '../../model/window';
 import { DETACH_DX, DETACH_DY, insertIndexAt, pointerOutside } from '../dndUtil';
@@ -242,6 +242,8 @@ function onForeignDrop(e: DragEvent) {
       toGroupId: props.group.id,
       toIndex: dropIndex.value ?? undefined,
     });
+  } else if (deferOpenUntilMirror({ kind: d.kind, path: d.path })) {
+    // 이 창의 활성 세션이 자리표시(연결 없음)다 — 미러가 붙는 대로 열린다
   } else if (d.kind === 'folder') {
     openFolderTab(d.path, { groupId: props.group.id });
   } else {
