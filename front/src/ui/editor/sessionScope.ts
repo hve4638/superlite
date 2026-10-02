@@ -28,3 +28,8 @@ export function useSessionScope(): SessionScope {
   if (!s) throw new Error('세션 scope 가 없다 — EditorArea 바깥에서 에디터 영역 컴포넌트를 썼다');
   return s;
 }
+
+/** 에디터 영역 밖(사이드바 뷰릿)에서도 쓰이는 컴포넌트용 — 없으면 null */
+export function maybeSessionScope(): SessionScope | null {
+  return inject(KEY, null);
+}

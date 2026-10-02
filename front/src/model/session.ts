@@ -13,6 +13,7 @@ import { createFiles, type FilesSnapshot } from './files';
 import { createScm, type ScmSnapshot } from './scm';
 import { createSearch } from './search';
 import { createTerminals, type TerminalSnapshot } from './terminal';
+import { createDecks } from './decks';
 import { createWatch } from './watch';
 import { createWorkbench, type WorkbenchSnapshot } from './workbench';
 
@@ -40,6 +41,8 @@ export interface SessionCtx {
   search: ReturnType<typeof createSearch>;
   workbench: ReturnType<typeof createWorkbench>;
   terminals: ReturnType<typeof createTerminals>;
+  /** 덱 모델 (ticket deck-card-model) — 상태 보관소의 보존 card·deck 거울과 덱 탭 자리 맞추기 */
+  decks: ReturnType<typeof createDecks>;
   fileops: ReturnType<typeof createFileops>;
   watch: ReturnType<typeof createWatch>;
   /** 초기 로드 (워크스페이스 정보·트리·SCM) + 감시 구독 — 멱등 (한 번만 실행) */
@@ -71,6 +74,7 @@ export function createSessionCtx(
   const search = createSearch(backend);
   const workbench = createWorkbench(backend);
   const terminals = createTerminals(backend, editors);
+  const decks = createDecks(backend, editors, terminals, isActive);
   const fileops = createFileops(backend, editors, files, scm);
   // lazy 는 트리·SCM 을 읽기 전엔 fs 이벤트로 트리·git 을 갱신하지 않는다 — 안 그러면 첫 변경 이벤트가
   // 미룬 로드를 그대로 되살린다 (루트 refreshDir·refreshScm). 편집기 재로드·검색 재실행은 그대로
@@ -106,7 +110,7 @@ export function createSessionCtx(
   let initP: Promise<void> | null = null;
   let connectionInit = false;
   const sessionCtx: SessionCtx = {
-    backend, root: ident.root, session: ident.session, files, editors, scm, search, workbench, terminals, fileops, watch, loadWorkspace,
+    backend, root: ident.root, session: ident.session, files, editors, scm, search, workbench, terminals, decks, fileops, watch, loadWorkspace,
     init: () => {
       if (initP === null) {
         // 연결 상태 구독은 한 번 — 재시도 init 이 핸들러를 다시 걸 필요는 없다

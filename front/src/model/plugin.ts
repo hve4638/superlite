@@ -10,7 +10,7 @@
 import { reactive } from '@vue/reactivity';
 import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api';
 import { createVerbsApi } from './verbs';
-import { createAppsApi } from './pluginApps';
+import { createAppsApi, createServicesApi } from './pluginApps';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
 import { ctx } from './ctx';
@@ -137,6 +137,10 @@ function parseManifest(text: string): PluginManifest {
     if (!Array.isArray(r.apps)) throw new Error('plugin.json: "apps" must be an array');
     m.apps = r.apps as PluginManifest['apps'];
   }
+  if (r.services !== undefined) {
+    if (!Array.isArray(r.services)) throw new Error('plugin.json: "services" must be an array');
+    m.services = r.services as PluginManifest['services'];
+  }
   if (r.contributes !== undefined) {
     if (r.contributes === null || typeof r.contributes !== 'object') throw new Error('plugin.json: "contributes" must be an object');
     m.contributes = r.contributes as Record<string, unknown>;
@@ -197,7 +201,7 @@ export async function activateOne(rec: PluginRecord): Promise<void> {
   try {
     const mod = (await import(/* @vite-ignore */ fileUrl(rec, rec.manifest.main))) as PluginModule;
     if (typeof mod.activate !== 'function') throw new Error(`${rec.manifest.main} has no "activate" export`);
-    const exports = await mod.activate(createApi(rec.id));
+    const exports = await mod.activate(createApi(rec));
     loaded.set(rec.id, { mod, exports });
     rec.status = 'active';
     emitEvent({ kind: 'plugin.activated', id: rec.id });
@@ -384,7 +388,8 @@ const proc: PluginApi['proc'] = {
   },
 };
 
-function createApi(id: string): PluginApi {
+function createApi(rec: PluginRecord): PluginApi {
+  const id = rec.id;
   return {
     plugins: { get: <T>(other: string) => loaded.get(other)?.exports as T | undefined },
     storage: createStorage(id),
@@ -397,6 +402,8 @@ function createApi(id: string): PluginApi {
     settings: createSettingsApi(id),
     verbs: createVerbsApi(id),
     apps: createAppsApi(id),
+    // 레코드째 — activate 안에서 부르는 것이 보통인데 로더는 activate 가 끝난 뒤에야 plugins.list 를 채운다
+    services: createServicesApi(rec),
     proc,
     commands: createCommandsApi(id),
   };

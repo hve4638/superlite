@@ -5,6 +5,7 @@ import type { PluginTab } from '../../model/editors';
 import { missingViewNote, viewDef } from '../../model/pluginViews';
 import { errText, notify } from '../../model/notifications';
 import CardNotices from './CardNotices.vue';
+import { maybeSessionScope } from './sessionScope';
 
 // 플러그인 뷰 슬롯 (ticket plugin-views, 결정 C) — 탭·카드·사이드바 뷰릿이 같은 컴포넌트를 쓴다. 코어가 Shadow DOM 루트 안에 빈
 // 요소를 만들어 뷰 정의의 mount(el, ctx) 에 준다: 플러그인 CSS 가 앱 스타일과 갈리고(CSS 변수 --vscode-* 는 상속), 앱 CSS 도
@@ -18,6 +19,8 @@ const viewId = computed(() => props.tab?.viewId ?? props.viewId ?? '');
 const def = computed(() => viewDef(pluginId.value, viewId.value));
 const note = computed(() => missingViewNote(pluginId.value, viewId.value));
 
+// 탭·카드 자리의 세션 — card id·shared 의 덱 모델 (사이드바는 없다)
+const scope = maybeSessionScope();
 const host = ref<HTMLElement | null>(null);
 let shadow: ShadowRoot | null = null;
 let mounted: { def: PluginViewDef; el: HTMLElement } | null = null;
@@ -26,9 +29,12 @@ const BASE_STYLE = ':host{display:block;height:100%;overflow:auto;box-sizing:bor
 
 function ctxFor(): PluginViewCtx {
   const tab = props.tab;
+  const decks = tab ? scope?.ctx.decks : undefined;
   return {
     slot: props.where,
     tabId: tab?.id ?? null,
+    card: tab ? (decks?.sidOf(tab) ?? tab.id) : null,
+    shared: tab && decks ? decks.sharedFor(tab) : null,
     state: tab?.state,
     setState(state) {
       if (tab) tab.state = state;

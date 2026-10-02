@@ -1,0 +1,90 @@
+// crate::err·sock·broadcast·broadcast_root·Sessions·HARNESS_MARKERS(main.rs) 참조 — crate:: 는 크레이트 루트 좌표 '.'
+import { err, sock, broadcast, broadcast_root, Sessions, HARNESS_MARKERS } from '.'
+import { mode, Mode, new_session_with, app_session_name, list_apps, kill, ENV_APP, ENV_APP_URL, ENV_ROOT, ENV_SVC_UNIT, ENV_SVC_OWNER, ENV_SVC_LIFETIME, ENV_SVC_CHANNEL, ENV_SVC_ADDRESS, ENV_SVC_HOST, ENV_SVC_KIND } from './tmux'
+
+role: 백그라운드 서비스 (와이어 v33, ticket background-service — 사용자 결정 2026-09-25). 플러그인 앱(와이어 v30, plugin-apps)을 흡수했다 — 앱은 "workspace 단위·stdio·persistent" 서비스이고 kind 가 app 일 뿐이다. 서비스는 데몬이 tmux 세션 안에서 띄우는 상주 프로세스로, 원장은 터미널과 같은 세션 환경변수(표식 tmux::ENV_APP=`<plugin>/<service>` + ENV_SVC_* 선언)라 데몬·superlite 를 내렸다 올려도 산다. 선언의 두 축: unit(machine — 머신에 하나·root 무관, workspace — root 마다, card — owner 카드마다; 같은 범위 안에서 id 는 하나)과 lifetime(persistent — stop·자진 종료로만 끝남, transient — 연결이 모두 끊기고 TRANSIENT_GRACE 뒤 끝남, owned — card 단위 전용, 소속 카드 제거 때 serviceRelease). start 는 attach-or-start(키마다 async 잠금 START_LOCKS — 동시에 불러도 하나만 뜬다), 연결 끊기는 detach 일 뿐이고 프로세스는 stop 이 죽인다. 통로 channel: stdio(JSON 한 줄 — 메시지는 unit 의 청중에 serviceMessage 방송, 종전 앱과 같다)·uds·tcp(서비스가 스스로 listen 하는 소켓에 데몬이 접속해 바이트를 해석 없이 연결 하나에 중계 — serviceData·serviceWrite base64; 원격 워크스페이스도 원격 데몬이 자기 쪽에서 접속하므로 포트 포워드가 없다, 사용자 결정). 준비 신호는 따로 없다 — stdio 는 헬퍼 링크, 소켓은 접속 성공이 준비이고 connect 가 그때까지 기다린다 (기본 READY_DEFAULT 10초, 요청 timeout; 그 사이 원장에서 사라지면 즉시 에러). tmux 방식은 pane 에서 헬퍼 모드 `--service-host`(host_main)가 서비스를 자식으로 띄우고(stdio 면 파이프, 소켓이면 상속 — pane 이 곧 로그) 제어 소켓(ENV_SVC_HOST)을 연다. 데몬이 그 소켓에 붙는다 — 종전 앱 헬퍼는 반대로 자기 빌드의 데몬 소켓을 찾아가 데몬 빌드가 바뀌면 다시 못 붙었다. 경로가 원장에 있으니 어느 빌드의 데몬이든 붙는다 (헬퍼는 마지막 링크만 쓴다 — 데몬 교체 인계, main 기동 때 adopt_all). Windows·tmux 없는 unix 는 헬퍼 없이 데몬이 자식으로 직접 띄운다 (데몬과 함께 죽는다)
+
+// 헬퍼에 서비스 명령을 넘기는 환경변수 SUPERLITE_SERVICE_CMD — 자식에는 넘기지 않는다
+val ENV_CMD
+// 링크가 없는 동안 헬퍼가 들고 있는 stdout JSON 줄 상한 (1000, 오래된 것부터 버림)
+val BACKLOG_MAX
+// connect 준비 대기 기본 상한 10초 (사용자 결정 2026-09-25)
+val READY_DEFAULT
+// transient 서비스가 연결 0 으로 버티는 유예 10초 — 재접속·창 이동을 넘긴다
+val TRANSIENT_GRACE
+// 종료 요청(SIGTERM) 뒤 강제 종료(SIGKILL)까지 3초 (unix)
+val KILL_GRACE
+// 붙어 있는 링크 — key → Host{tx(Ctl::In·Kill), gen}
+val HOSTS
+// 서비스 연결 — conn id → Conn{key, owner(프론트 연결 tx), write?, reader?, lifetime}
+val CONNS
+// 폴백(plain·Windows) 서비스 — key → Rec
+val CHILDREN
+// 종료 보고를 받았지만 tmux 세션이 아직 남은 서비스의 세션 id — 원장 조회(all_recs)에서 뺀다 (헬퍼가 exit 뒤 잠깐 더 살아 그 틈의 attach-or-start 가 죽어 가는 서비스에 붙지 않게). start 가 같은 id 의 새 세션을 만들면 지운다 (서버 재기동 뒤 id 재사용)
+val EXITED
+// attach-or-start 잠금 — key → async 뮤텍스
+val START_LOCKS
+
+fn key(unit, scope, id) -> str {
+  role: 원장 키 — unit·범위(machine 은 빈 값, workspace 는 root, card 는 owner)·id 를 NUL 로 잇는다
+}
+fn target(p, root) -> id_unit_owner_key {
+  role: 요청의 서비스 좌표 {plugin, service, unit?, owner?} 검사 — 이름 조각은 영숫자·-·_·. 만, card 단위는 owner(불투명 카드 id) 필수, 그 밖의 단위는 owner 를 무시
+}
+fn resolve_channel(kind, address?, cwd) -> Channel {
+  role: start 때 한 번 소켓 주소 해석 — uds 는 `~/` HOME·상대 경로는 cwd 기준(Windows 거부), tcp 는 포트만이면 127.0.0.1:port. 원장·서비스 환경(ENV_SVC_ADDRESS)에는 해석된 값
+}
+fn all_recs() -> Rec[] {
+  role: 원장 전부 — tmux 면 list_apps(root 무관)에서 EXITED 를 뺀 것, 폴백은 CHILDREN
+}
+fn rec_of(item) -> Rec? {
+  role: tmux::list_apps 항목 → Rec. 선언이 없는 세션은 v30 앱 (workspace·persistent·stdio·kind app, 제어 소켓 없음 — 붙을 수 없어 connected false)
+}
+export fn request(method, p, root, sessions, tx) -> result {
+  role: 프론트 요청 디스패치 (와이어 v33) — serviceStart → start, serviceStop → stop, serviceRelease{owner} → 그 카드의 owned 서비스 전부 stop·{stopped}, serviceList{all?} → 원장(링크 없는 것은 ensure_link) 중 이 세션에 보이는 것(machine 은 어디서나), serviceSend → stdio stdin, serviceConnect → connect, serviceWrite{conn,data} → 소켓 쓰기, serviceDisconnect{conn} → drop_conn(detach)
+}
+fn start(p, root, sessions) -> item_and_started {
+  role: attach-or-start — 키 잠금 아래 원장 대조, 있으면 {…, started:false}. 없으면 cwd(없으면 이 세션 root)·channel 검사 뒤 세션 환경(ENV_ROOT·ENV_APP·ENV_CMD·ENV_SVC_*·SUPERLITE_SOCK·ENV_APP_URL?)을 -e 로 실어 `<자기 exe> --service-host` 를 첫 pane 명령으로 하는 세션(이름 app_session_name — 앱이면 `app …`, 서비스면 `svc …`)을 만들고 헬퍼가 제어 소켓을 열 때까지 백그라운드로 링크를 시도한다. tmux 가 아니면 spawn_fallback. transient 는 기동 직후 유예 판정, started 방송
+}
+fn stop(rec, sessions) {
+  role: 링크를 먼저 지우고(뒤따르는 exit 가 stopped 를 두 번 방송하지 않게) Kill 을 보낸 뒤 tmux kill-session (헬퍼가 죽어 있어도 pane 이 남지 않게), 연결 전부 serviceClosed, stopped 방송. 락 가드를 if let 임시값으로 두지 않는다 — await 를 건너면 Send 가 깨진다
+}
+fn arm_transient(key, delay, sessions) {
+  role: delay 뒤 연결 0 이고 아직 돌면(transient) stop
+}
+fn connect(p, root, sessions, tx) -> conn {
+  role: serviceConnect{…, timeout?} — 준비될 때까지 100ms 간격 시도(stdio 는 링크, uds·tcp 는 접속), 1초마다 원장 재확인(사라지면 즉시 에러), 상한 초과는 에러. 반환 {conn, channel}
+}
+fn pump(conn, stream, rec, tx) {
+  role: 소켓 연결 중계 — 읽은 바이트는 주인에게 serviceData{conn,data(base64)}, 쓰기 채널은 소켓으로. 서비스 쪽이 닫으면 serviceClosed{conn,error?}
+}
+fn drop_conn(conn, sessions, notify) {
+  role: 연결 하나 닫기 (detach — 서비스는 산다). transient 의 마지막 연결이면 유예 판정
+}
+export fn drop_conns_of(tx, sessions) {
+  role: 프론트 연결 소실(main ConnCleanup drop) — 그 연결이 주인인 서비스 연결 전부 detach
+}
+fn close_conns_of(key) {
+  role: 서비스 종료 — 그 서비스의 연결을 전부 지우고 주인들에게 serviceClosed
+}
+fn ensure_link(rec, sessions) -> bool {
+  role: 링크 보장 — 이미 붙었으면 true, 제어 소켓이 없으면(폴백·v30 앱) false, 아니면 link_host (unix)
+}
+fn link_host(rec, host, sessions) -> bool {
+  role: 헬퍼 제어 소켓에 접속 (unix). 붙으면 HOSTS 에 세대(gen)와 함께 넣고 connected 방송, 헬퍼 줄 {"out"} 은 serviceMessage·{"exit"} 는 stopped{code}. exit 없이 끊기면(헬퍼가 다른 데몬에 넘어감·죽음) 내 세대일 때만 disconnected
+}
+export fn adopt_all(sessions) {
+  role: 데몬 기동 때 한 번 — 원장의 서비스에 붙고, transient 는 유예 판정 (앞 데몬이 내려간 사이 연결이 사라졌다)
+}
+fn shell(command) -> Command {
+  role: 로그인 셸(`$SHELL -lc`, Windows `cmd /C`) 명령 — ENV_CMD·ENV_SVC_HOST·TMUX·TMUX_PANE·하네스 표식을 빼고, unix 는 자기 프로세스 그룹의 리더로 (종료를 그룹 전체에 보내 셸 아래의 손자까지 끝내려고 — 셸만 죽이면 `tsx` → `node` 가 남아 소켓을 쥔다, 스파이크 core 실측)
+}
+fn terminate(child) {
+  role: 서비스 종료 — unix 는 그룹 전체에 SIGTERM, KILL_GRACE 뒤 SIGKILL (이미 끝났으면 무동작). Windows 는 자식만 kill
+}
+fn spawn_fallback(rec, command, cwd, env, sessions) -> pid_and_name {
+  role: 폴백 — 헬퍼 없이 데몬 자식 (stdio 면 파이프, 아니면 출력은 daemon.log). HOSTS·CHILDREN 에 바로 넣고 태스크가 출력·제어·종료를 맡는다
+}
+export fn host_main() -> exit_code {
+  role: 헬퍼 모드 `--service-host` (unix, tmux pane 안) — ENV_APP·ENV_CMD·ENV_SVC_CHANNEL·ENV_SVC_HOST 로 서비스를 로그인 셸(`$SHELL -lc`, TMUX·하네스 표식 제거)의 자식으로 띄우고 제어 소켓을 연다. 링크는 가장 나중 접속 하나 (데몬 교체 인계). {"in"} 은 stdin, {"kill"}·SIGHUP·SIGTERM 은 자식 종료. stdout JSON 줄은 {"out"}(링크가 없으면 backlog), 그 밖은 pane. 자식이 끝나면 {"exit"} 뒤 그 코드로 나가며 소켓 파일을 지운다
+}

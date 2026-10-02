@@ -46,11 +46,13 @@ use tokio::net::UnixListener;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 mod agent;
-mod app;
 mod clean;
 mod front;
 mod proc;
 mod req;
+mod service;
+mod statestore;
+mod store;
 mod term;
 mod tmux;
 mod watch;
@@ -266,10 +268,17 @@ async fn main() {
         pipe_main().await;
         return;
     }
-    // --app-host: 플러그인 앱 헬퍼 모드 (와이어 v30, ticket plugin-apps) — tmux pane(폴백은 데몬 자식) 안에서 앱 프로세스를
-    // 띄우고 stdio JSON 을 이 데몬 소켓으로 중계한다. 데몬 본체가 아니다
-    if std::env::args().any(|a| a == "--app-host") {
-        std::process::exit(app::host_main().await);
+    // --service-host: 서비스 헬퍼 모드 (와이어 v33, ticket background-service) — tmux pane 안에서 서비스 프로세스를 띄우고
+    // 제어 소켓을 연다 (데몬이 그 소켓에 붙는다). 데몬 본체가 아니다. tmux 방식(unix)에서만 쓰인다
+    #[cfg(unix)]
+    if std::env::args().any(|a| a == "--service-host") {
+        std::process::exit(service::host_main().await);
+    }
+    // --statestore: 상태 보관소 모드 (와이어 v34, ticket card-ledger-daemon) — 본 데몬과 별개로 사는 프로세스. 본 데몬이
+    // 고정 주소에 붙지 못하면 이 모드로 자기 바이너리를 띄운다 (store 모듈). 데몬 본체가 아니다
+    if std::env::args().any(|a| a == "--statestore") {
+        statestore::main_mode().await;
+        return;
     }
     // --clean: 문제 데몬 정리 모드 — 사용자가 앱에서 명시적으로 승인했을 때만 relay 가 부른다
     if std::env::args().any(|a| a == "--clean") {
@@ -328,6 +337,9 @@ async fn main() {
     eprintln!("superlite-daemon: {}", sock.display());
 
     let sessions: Sessions = Sessions::default();
+    // 살아 있는 서비스의 헬퍼에 붙는다 (와이어 v33) — 앞 데몬(다른 빌드 포함)이 띄운 것도 원장에서 제어 소켓을 읽어 인계받는다
+    service::adopt_all(sessions.clone());
+    store::init(sessions.clone());
     let conns = Arc::new(AtomicUsize::new(0));
     let grace: u64 = std::env::var("SUPERLITE_GRACE_SECS")
         .ok()
@@ -621,7 +633,7 @@ fn resolve_requester(
 
 /// attach 된 모든 세션에 이벤트 한 줄 방송 (와이어 v24 termAgent) — detach 세션은 건너뛴다 (상태는 캐시가
 /// 들고 있어 재접속 뒤 listTerminals 로 받는다). sessions 락 아래에서 sink 락을 잡지 않는다
-fn broadcast(sessions: &Sessions, msg: String) {
+pub(crate) fn broadcast(sessions: &Sessions, msg: String) {
     let all: Vec<Arc<Session>> = sessions.lock().unwrap().values().cloned().collect();
     for s in all {
         if matches!(&*s.sink.lock().unwrap(), SinkState::Attached(_)) {
@@ -630,8 +642,8 @@ fn broadcast(sessions: &Sessions, msg: String) {
     }
 }
 
-/// 같은 root 에 attach 된 세션 전부에 이벤트 한 줄 (와이어 v30 appState·appMessage) — 앱의 소속이 워크스페이스 root 라
-/// 다른 워크스페이스의 창에는 가지 않는다. 그 밖은 broadcast 와 같다
+/// 같은 root 에 attach 된 세션 전부에 이벤트 한 줄 (와이어 v33 serviceState·serviceMessage) — workspace·card 단위 서비스는
+/// 소속이 워크스페이스 root 라 다른 워크스페이스의 창에는 가지 않는다. 그 밖은 broadcast 와 같다
 pub(crate) fn broadcast_root(sessions: &Sessions, root: &Path, msg: String) {
     let all: Vec<Arc<Session>> = sessions.lock().unwrap().values().filter(|s| s.root == root).cloned().collect();
     for s in all {
@@ -746,16 +758,13 @@ struct ConnCleanup {
     /// 세션 맵에 등록됐는가 — 익명이면 연결 종료가 곧 세션 종료
     named: bool,
     tx: UnboundedSender<String>,
-    /// 이 연결이 앱 헬퍼(appHost, 와이어 v30)면 그 원장 키 — 소실 시 disconnected 방송
-    app: Option<String>,
     sessions: Sessions,
 }
 
 impl Drop for ConnCleanup {
     fn drop(&mut self) {
-        if let Some(k) = self.app.take() {
-            app::host_gone(&k, &self.tx, &self.sessions);
-        }
+        // 이 연결이 주인인 서비스 연결(와이어 v33 serviceConnect)은 detach — 서비스는 산다
+        service::drop_conns_of(&self.tx, &self.sessions);
         // 익명 세션은 터미널을 즉시 정리, 등록 세션은 detach 로 전환해
         // 재접속을 기다린다 (회수는 reaper 몫)
         let Some(s) = self.session.take() else { return };
@@ -768,8 +777,10 @@ impl Drop for ConnCleanup {
                 drop(sink);
                 // 응답할 프론트가 사라졌다 — 기다리는 요청자에게 알린다 (sink 락 밖)
                 front::fail_all(&s.pending, "프론트 연결이 끊겼다");
+                store::front_gone(&s); // 이 프런트가 연 deck 을 버린다 (와이어 v34)
             }
         } else {
+            store::front_gone(&s);
             for (_, t) in s.terms.lock().unwrap_or_else(|e| e.into_inner()).drain() {
                 term::kill_term(t);
             }
@@ -845,7 +856,7 @@ async fn handle_conn(
         }
     });
 
-    let mut cleanup = ConnCleanup { session: None, named: false, tx: tx.clone(), app: None, sessions: sessions.clone() };
+    let mut cleanup = ConnCleanup { session: None, named: false, tx: tx.clone(), sessions: sessions.clone() };
     let watcher_slot = watch::WatcherSlot::default();
     let mut lines = BufReader::new(read_half).lines();
     loop {
@@ -932,39 +943,34 @@ async fn handle_conn(
                     let _ = tx.send(msg.to_string());
                 });
             }
-            // 플러그인 앱 헬퍼 연결 (와이어 v30, ticket plugin-apps) — attach 없이. appHost 로 자기를 알린 연결이 그 앱의
-            // 통로다: appOut(앱 stdout JSON 한 줄)은 같은 root 세션들에 appMessage 로, appExit 는 stopped 방송. 응답은 appHost 만
-            "appHost" => {
-                let id = req["id"].clone();
-                let msg = match app::host_attach(&req["params"], &tx, &sessions) {
-                    Ok(k) => {
-                        cleanup.app = Some(k);
-                        json!({"id": id, "result": {"ok": true}})
-                    }
-                    Err(e) => json!({"id": id, "error": e}),
-                };
-                if !id.is_null() {
-                    let _ = tx.send(msg.to_string());
-                }
-            }
-            "appOut" => {
-                if let Some(k) = &cleanup.app {
-                    app::host_out(k, &req["params"], &sessions);
-                }
-            }
-            "appExit" => {
-                if let Some(k) = cleanup.app.take() {
-                    app::host_exit(&k, &req["params"], &sessions);
-                }
-            }
-            // 플러그인 앱 관리 (와이어 v30) — appStart{plugin,app,command,cwd,url?}·appStop{plugin,app}·appList{all?}·
-            // appSend{plugin,app,message}. attach 된 연결의 root 가 앱의 소속. tmux 서브프로세스라 태스크
-            "appStart" | "appStop" | "appList" | "appSend" => {
+            // 백그라운드 서비스 (와이어 v33, ticket background-service — v30 appStart 계열을 흡수) — serviceStart(attach-or-start)·
+            // serviceStop·serviceRelease{owner}·serviceList{all?}·serviceSend·serviceConnect(준비 대기 뒤 conn)·serviceWrite{conn,data}·
+            // serviceDisconnect{conn}. attach 된 연결의 root 가 workspace·card 단위의 소속, 이 연결이 소켓 연결의 주인. tmux·대기라 태스크
+            "serviceStart" | "serviceStop" | "serviceRelease" | "serviceList" | "serviceSend" | "serviceConnect" | "serviceWrite"
+            | "serviceDisconnect" => {
                 let Some(root) = session_root(&cleanup, &tx, &req["id"]) else { continue };
                 let (id, params) = (req["id"].clone(), req["params"].clone());
                 let (tx, sessions) = (tx.clone(), sessions.clone());
                 tokio::spawn(async move {
-                    let msg = match app::request(&method, &params, &root, &sessions).await {
+                    let msg = match service::request(&method, &params, &root, &sessions, &tx).await {
+                        Ok(v) => json!({"id": id, "result": v}),
+                        Err(e) => json!({"id": id, "error": e}),
+                    };
+                    let _ = tx.send(msg.to_string());
+                });
+            }
+            // 상태 보관소 중계 (와이어 v34, ticket card-ledger-daemon) — storeSnapshot·storeDeckNew·storeDeckRename·storeCardAdd·
+            // storeCardMove·storeCardUpdate·storeCardRemove·storeDeckRemove·storeOpenDecks·storeStateGet·storeStateSet. attach 된
+            // 연결의 root 가 보관소의 단위이고 세션이 프런트 id 다. 보관소 왕복(부재 시 기동·재시도)이라 태스크
+            m if m.starts_with("store") => {
+                let Some(s) = cleanup.session.clone() else {
+                    let _ = tx.send(json!({"id": req["id"], "error": "attach 전 요청"}).to_string());
+                    continue;
+                };
+                let (id, params) = (req["id"].clone(), req["params"].clone());
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let msg = match store::request(&method, &params, &s).await {
                         Ok(v) => json!({"id": id, "result": v}),
                         Err(e) => json!({"id": id, "error": e}),
                     };

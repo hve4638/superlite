@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { EditorGroup, SplitSide } from '../../model/editors';
+import { cardBarShown } from '../../model/editors';
 import { requestTabsMove } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { editorDrag, endEditorDrag, foreignDrag, isForeignDrag, readForeignDrop } from './tabDnd';
@@ -128,7 +129,7 @@ const SHORTCUTS = [
       <div class="body-row">
         <TabBody v-show="!cardActive" :holder="group" :group-id="group.id" :active="groupActive && !cardActive" @focus="focusGroup" />
         <TabBody v-if="withCards && cardActive" :key="withCards.id" :holder="withCards.cards" :group-id="group.id" :active="groupActive" @focus="focusGroup" />
-        <CardList v-if="withCards" :tab="withCards" :group-id="group.id" />
+        <CardList v-if="withCards && cardBarShown(withCards)" :tab="withCards" :group-id="group.id" />
       </div>
       <div v-if="!group.tabs.length" class="watermark">
         <div class="watermark-grid">

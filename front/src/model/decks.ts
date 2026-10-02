@@ -1,0 +1,562 @@
+// 덱 모델 (ticket deck-card-model, 사용자 결정 2026-09-30). deck 은 보여 주는 방식이라 프런트의 것이고, 보존 card(터미널 — tmux 를 쓰는
+// 데몬일 때, 플러그인 card 중 preserve 를 켠 것)와 그 deck 안 순서는 상태 보관소(statestore, 와이어 v34)가 원본이다. 덱 탭(DeckTab)은
+// 보관소 덱 열쇠(key)를 들고 "그 deck 을 여는 자리" 가 된다 — 같은 열쇠의 자리가 같은 창 분할·보조 창·다른 브라우저 탭에 여럿일 수
+// 있고, 자리마다 보이는 card(포커스)는 독립이다. 이 모듈은 보관소의 snapshot·알림을 거울로 들고 이 세션의 자리들을 맞춘다: 보관소에
+// 없는 보존 card 는 빼고, 없는 것은 붙이고(터미널은 tmux attach, 플러그인은 desc 로 탭을 만든다), 보존 card 순서를 보관소대로 둔다.
+// 비보존 card(편집기·웹·preserve 없는 플러그인 card)는 그 자리의 것이라 보관소에 보내지 않고, 순서 맞추기에서는 바로 앞 보존 card 에
+// 붙어 따라간다 (완벽하지 않아도 된다 — 사용자 결정).
+//
+// 제거 (ticket "card 제거 판정과 알림"): 보존 card 는 보관소가 판정하고 데몬이 tmux 세션 종료·owned 서비스 release 를 한 뒤
+// cardRemoved 를 방송한다 — 여기서는 받은 알림으로 자리에서 빼고 onCardRemoved 훅·pluginBus card.removed 를 낸다. 비보존 card 는 이
+// 프런트가 판정한다 (card x = close, deck Ctrl+x = deck-close, deck x 로 그 자리가 닫힐 때 = cleanup) — 훅을 받은 services 가
+// releaseCardServices 를 부른다. 창·ws 탭 닫기와 창 이동은 정리가 아니라 내지 않는다.
+// card.hidden·shown: 보관소 open(모든 프런트가 연 deck 열쇠의 합)에서 deck 이 빠지고 들어올 때 그 deck 의 보존 card 마다.
+import { reactive, watch } from '@vue/reactivity';
+import type { StoreCard, StoreDeck, StoreEvent, ThinBackend } from '../backend/types';
+import type { Card, DeckTab, PluginTab, createEditors } from './editors';
+import { confirmKill, type TerminalInstance, type createTerminals } from './terminal';
+import { emitEvent } from './pluginBus';
+import { ctx } from './ctx';
+import { errText, notify } from './notifications';
+
+export type CardRemoveReason = 'close' | 'deck-close' | 'cleanup' | 'exited';
+
+/** card 제거 알림 — card 는 창과 무관한 id(서비스 owner: 보존 card 는 보관소 id·터미널은 tmux 세션 id, 비보존은 탭 id), deck 은 보관소
+ *  열쇠(비보존 card 만 든 덱은 덱 탭 id). preserved 면 데몬이 이미 owned 서비스를 release 했다 */
+export interface CardRemoved {
+  card: string;
+  deck: string;
+  cardKind: string;
+  pluginId?: string;
+  reason: CardRemoveReason;
+  preserved: boolean;
+}
+
+type RemovedHook = (ev: CardRemoved, backend: ThinBackend) => void;
+const removedHooks = new Set<RemovedHook>();
+
+/** 코어 훅 — 모든 세션(배경 포함)의 card 제거. 버스(card.removed)는 활성 세션 것만이라 놓치는 제거가 없게 이것을 쓴다 (두 워커 합의,
+ *  사용자 2026-09-30). 반환은 해제 함수 */
+export function onCardRemoved(fn: RemovedHook): () => void {
+  removedHooks.add(fn);
+  return () => removedHooks.delete(fn);
+}
+
+/** 보존 card 의 state 공유 (plugin-api PluginViewCtx.shared) — 같은 card 를 연 모든 자리가 같은 값을 본다 */
+export interface SharedState {
+  get(key: string): Promise<unknown>;
+  all(): Promise<Record<string, unknown>>;
+  set(key: string, value: unknown): Promise<void>;
+  on(cb: (key: string, value: unknown) => void): () => void;
+}
+
+type Place = { groupId: number; tab: DeckTab };
+
+export function createDecks(
+  backend: ThinBackend,
+  editorsM: ReturnType<typeof createEditors>,
+  termsM: ReturnType<typeof createTerminals>,
+  isActive: () => boolean,
+) {
+  /** 보관소 거울 — live 는 snapshot 을 한 번이라도 받았는가 (보관소가 없는 백엔드·닿지 못한 동안 false: 종전 동작) */
+  const store = reactive({
+    live: false,
+    rev: 0,
+    decks: new Map<string, StoreDeck>(),
+    cards: new Map<string, StoreCard>(),
+    open: [] as string[],
+  });
+  /** 이 프런트가 deckNew 로 받았으나 아직 첫 card 가 들어가지 않은 열쇠 — 보관소는 빈 deck 을 알리지 않아 맞추기가 열쇠를 지우지 않게 */
+  const pendingKeys = new Set<string>();
+
+  // ---- 보관소 거울
+
+  let loading: Promise<void> | null = null;
+  /** snapshot 을 받는 동안 온 알림 — 받은 뒤 rev 로 걸러 적용한다 */
+  let queued: StoreEvent[] = [];
+  function load(): Promise<void> {
+    if (!backend.storeSnapshot) return Promise.resolve();
+    loading ??= (async () => {
+      try {
+        const s = await backend.storeSnapshot!();
+        store.rev = s.rev;
+        store.decks = new Map(s.decks.map((d) => [d.key, d]));
+        store.cards = new Map(s.cards.map((c) => [c.id, c]));
+        setOpen(s.open, !store.live);
+        store.live = true;
+        sentOpen = null;
+        pushOpen();
+      } catch (e) {
+        console.warn(`storeSnapshot 실패: ${errText(e)}`);
+      } finally {
+        loading = null;
+      }
+      const q = queued;
+      queued = [];
+      for (const ev of q) apply(ev);
+      syncAll();
+    })();
+    return loading;
+  }
+
+  backend.onStoreEvent?.((ev) => {
+    if (ev.type === 'resync') return void load();
+    if (ev.type === 'state') return emitState(ev.card, ev.key, ev.value);
+    if (loading !== null) {
+      queued.push(ev);
+      return;
+    }
+    apply(ev);
+  });
+
+  function apply(ev: StoreEvent): void {
+    if (!store.live || ev.type === 'resync' || ev.type === 'state') return;
+    if (ev.type === 'open') return setOpen(ev.open);
+    if (ev.rev <= store.rev) return; // snapshot 에 이미 담겼다
+    if (ev.rev !== store.rev + 1) return void load(); // 건너뛰었다 — 다시 받는다
+    store.rev = ev.rev;
+    if (ev.type === 'deck') {
+      if ('removed' in ev.deck) {
+        store.decks.delete(ev.deck.key);
+      } else {
+        store.decks.set(ev.deck.key, ev.deck);
+        pendingKeys.delete(ev.deck.key);
+      }
+      syncKey(ev.deck.key);
+    } else if (ev.type === 'card') {
+      store.cards.set(ev.card.id, ev.card);
+      registering.delete(ev.card.id);
+      syncKey(ev.card.deck);
+    } else if (ev.type === 'cardRemoved') {
+      const card = store.cards.get(ev.card);
+      store.cards.delete(ev.card);
+      sharedLocal.delete(ev.card);
+      for (const p of places()) for (const c of [...p.tab.cards.tabs]) if (sidOf(c) === ev.card) dropCard(p, c);
+      if (ev.reason !== 'unpreserve') {
+        emitRemoved({ card: ev.card, deck: ev.deck, cardKind: ev.cardKind, ...(ev.pluginId !== undefined ? { pluginId: ev.pluginId } : card?.desc.pluginId !== undefined ? { pluginId: String(card.desc.pluginId) } : {}), reason: ev.reason as CardRemoveReason, preserved: true });
+      }
+    }
+  }
+
+  /** open 집합 교체 — 빠지고 들어온 deck 의 보존 card 마다 card.hidden·shown (처음 받을 때는 내지 않는다) */
+  function setOpen(open: string[], first = false): void {
+    const prev = new Set(store.open);
+    store.open = open;
+    if (first || !isActive()) return;
+    const next = new Set(open);
+    for (const d of store.decks.values()) {
+      if (prev.has(d.key) === next.has(d.key)) continue;
+      for (const id of d.cards) {
+        const c = store.cards.get(id);
+        if (!c) continue;
+        emitEvent({ kind: next.has(d.key) ? 'card.shown' : 'card.hidden', card: id, deck: d.key, cardKind: c.kind, ...pluginIdOf(c) });
+      }
+    }
+  }
+
+  // ---- 이 프런트가 연 deck (보관소 open) — 자리의 열쇠가 바뀔 때마다 통째로 보낸다. 닫힌 창의 것은 데몬이 비운다
+
+  let sentOpen: string | null = null;
+  let openTimer: ReturnType<typeof setTimeout> | null = null;
+  function myKeys(): string[] {
+    return [...new Set(places().map((p) => p.tab.key!))].sort();
+  }
+  function pushOpen(): void {
+    if (!store.live || !backend.storeOpenDecks) return;
+    const keys = myKeys();
+    const sig = keys.join('\0');
+    if (sig === sentOpen) return;
+    sentOpen = sig;
+    void backend.storeOpenDecks(keys).catch((e: unknown) => {
+      sentOpen = null;
+      console.warn(`storeOpenDecks 실패: ${errText(e)}`);
+    });
+  }
+  watch(() => myKeys().join('\0'), () => {
+    if (openTimer !== null) clearTimeout(openTimer);
+    openTimer = setTimeout(() => {
+      openTimer = null;
+      pushOpen();
+    }, 100);
+  });
+
+  // ---- 자리와 card
+
+  /** 보관소 열쇠가 있는 덱 탭 전부 (이 세션) */
+  function places(key?: string): Place[] {
+    const out: Place[] = [];
+    for (const g of editorsM.editors.groups) {
+      for (const t of g.tabs) if (t.kind === 'deck' && t.key !== undefined && (key === undefined || t.key === key)) out.push({ groupId: g.id, tab: t });
+    }
+    return out;
+  }
+
+  /** card 의 보관소 id — 터미널은 tmux 세션 id(붙는 중이면 그 세션), 플러그인은 등록된 id. 비보존이면 undefined */
+  function sidOf(c: Card): string | undefined {
+    if (c.kind === 'terminal') return termsM.storeOn() ? termsM.tmuxIdOf(c.term) : undefined;
+    if (c.kind === 'plugin') return c.card;
+    return undefined;
+  }
+  /** 보존 card 인가 — 보관소에 등록되었거나 등록될 것 (터미널은 tmux 일 때, 플러그인은 preserve) */
+  function preserved(c: Card): boolean {
+    if (c.kind === 'terminal') return termsM.storeOn() && termsM.tmuxIdOf(c.term) !== undefined;
+    return c.kind === 'plugin' && c.preserve === true;
+  }
+  function pluginIdOf(c: StoreCard): { pluginId?: string } {
+    return typeof c.desc.pluginId === 'string' ? { pluginId: c.desc.pluginId } : {};
+  }
+
+  /** 자리에서 card 하나를 뺀다 — 부작용 없음 (터미널은 detach, 그 밖은 탭만). 마지막 card 면 덱 탭도 사라진다 */
+  function dropCard(p: Place, c: Card): void {
+    if (c.kind === 'terminal') termsM.disposeTerminal(c.term);
+    else editorsM.closeCard(p.groupId, p.tab.id, c.id, true);
+  }
+
+  function syncAll(): void {
+    if (!store.live) return;
+    for (const p of places()) syncPlace(p);
+    adoptAll();
+  }
+  function syncKey(key: string): void {
+    for (const p of places(key)) syncPlace(p);
+  }
+
+  /** 자리 하나를 보관소에 맞춘다 — 없는 보존 card 빼기, 없는 것 붙이기, 순서, 덱 이름. 보관소에서 deck 이 사라졌으면 열쇠를 떼고
+   *  비보존 card 만 남긴다 (남은 것이 없으면 덱 탭이 사라진다) */
+  function syncPlace(p: Place): void {
+    const key = p.tab.key!;
+    const deck = store.decks.get(key);
+    if (!deck && pendingKeys.has(key)) return;
+    const want = deck?.cards ?? [];
+    for (const c of [...p.tab.cards.tabs]) {
+      const sid = sidOf(c);
+      // 이 deck 에 없는 보존 card 를 뺀다 — 등록 중인 것(방금 만든 터미널·플러그인 card)은 남긴다
+      if (sid !== undefined && !want.includes(sid) && !registering.has(sid) && (!store.cards.has(sid) || store.cards.get(sid)!.deck !== key)) dropCard(p, c);
+    }
+    if (!alive(p)) return;
+    if (!deck) {
+      delete p.tab.key;
+      return;
+    }
+    for (const id of want) if (!p.tab.cards.tabs.some((c) => sidOf(c) === id)) addFromStore(p, id);
+    reorder(p.tab, want);
+    if (p.tab.deckName !== deck.name) {
+      p.tab.deckName = deck.name;
+      editorsM.refreshDeckTitle(p.tab);
+    }
+    if (p.tab.cards.tabs.length === 0) editorsM.closeTab(p.groupId, p.tab.id, true);
+  }
+  /** 이 세션이 보관소에 등록 중인 card id — 응답·알림 전에 맞추기가 돌아도 빼지 않게 */
+  const registering = new Set<string>();
+
+  function alive(p: Place): boolean {
+    return editorsM.editors.groups.some((g) => g.tabs.includes(p.tab));
+  }
+
+  /** 보관소의 card 를 자리에 붙인다 — 보는 카드·그룹은 바꾸지 않는다 (quiet) */
+  function addFromStore(p: Place, id: string): void {
+    const c = store.cards.get(id);
+    if (!c) return;
+    if (c.kind === 'terminal') {
+      if (termsM.storeOn()) termsM.attachCard(id, { groupId: p.groupId, host: p.tab.id, quiet: true });
+      return;
+    }
+    if (c.kind === 'plugin' && typeof c.desc.pluginId === 'string' && typeof c.desc.viewId === 'string') {
+      const key = typeof c.desc.key === 'string' ? c.desc.key : undefined;
+      const tab: PluginTab = {
+        kind: 'plugin', id: `plugin:${c.desc.pluginId}/${c.desc.viewId}${key !== undefined ? `:${key}` : ''}`, path: '',
+        name: typeof c.desc.title === 'string' ? c.desc.title : c.desc.viewId, dirty: false, preview: false,
+        pluginId: c.desc.pluginId, viewId: c.desc.viewId, preserve: true, card: id,
+        ...(c.desc.state !== undefined ? { state: c.desc.state } : {}), ...(typeof c.desc.icon === 'string' ? { icon: c.desc.icon } : {}),
+      };
+      editorsM.addCard(p.tab.id, tab, { groupId: p.groupId, quiet: true });
+    }
+    // 그 밖의 종류(file·url — 보존 켜기 후속)는 아직 만들 줄 모른다
+  }
+
+  /** 보존 card 를 보관소 순서로 — 비보존 card 는 바로 앞 보존 card 에 붙어 따라간다 (앞에 보존 card 가 없으면 맨 앞) */
+  function reorder(tab: DeckTab, want: string[]): void {
+    const lead: Card[] = [];
+    const after = new Map<string, Card[]>();
+    const pres = new Map<string, Card>();
+    let anchor: string | null = null;
+    for (const c of tab.cards.tabs) {
+      const sid = sidOf(c);
+      if (sid !== undefined && want.includes(sid) && !pres.has(sid)) {
+        pres.set(sid, c);
+        anchor = sid;
+      } else if (anchor === null) {
+        lead.push(c);
+      } else {
+        after.set(anchor, [...(after.get(anchor) ?? []), c]);
+      }
+    }
+    const next = [...lead];
+    for (const id of want) {
+      const c = pres.get(id);
+      if (c) next.push(c, ...(after.get(id) ?? []));
+    }
+    if (next.length === tab.cards.tabs.length && next.every((c, i) => c === tab.cards.tabs[i])) return;
+    tab.cards.tabs = next;
+    editorsM.refreshDeckTitle(tab);
+  }
+
+  // ---- 이 프런트가 만든 보존 card 의 등록
+
+  /** 덱 탭의 열쇠 — 없으면 보관소에서 받는다 (같은 탭의 동시 요청은 하나로) */
+  const keyWaits = new Map<DeckTab, Promise<string>>();
+  function keyOf(tab: DeckTab): Promise<string> {
+    if (tab.key !== undefined) return Promise.resolve(tab.key);
+    let w = keyWaits.get(tab);
+    if (w === undefined) {
+      w = backend.storeDeckNew!().then((key) => {
+        pendingKeys.add(key);
+        tab.key = key;
+        return key;
+      }).finally(() => keyWaits.delete(tab));
+      keyWaits.set(tab, w);
+    }
+    return w;
+  }
+
+  /** card 를 보관소에 등록한다 — 자리에서의 보존 card 순서대로 index. 둘째 보존 card 가 생기면 deck 이 겉으로 드러나 `deck N` 이름 */
+  async function register(p: Place, c: Card, id: string, kind: string, desc: Record<string, unknown>): Promise<void> {
+    const key = await keyOf(p.tab);
+    const pres = p.tab.cards.tabs.filter((x) => x === c || (preserved(x) && store.cards.get(sidOf(x) ?? '')?.deck === key));
+    // 등록 중 표시는 그 card 의 알림이 올 때 내린다 — 응답이 알림보다 먼저 와도 그 사이의 맞추기가 빼지 않게
+    registering.add(id);
+    try {
+      await backend.storeCardAdd!(key, { id, kind, desc }, Math.max(0, pres.indexOf(c)));
+    } catch (e) {
+      registering.delete(id);
+      throw e;
+    }
+    const count = p.tab.cards.tabs.filter(preserved).length;
+    if (count >= 2 && (store.decks.get(key)?.name ?? null) === null) {
+      const n = [...store.decks.values()].reduce((max, d) => {
+        const m = /^deck (\d+)$/.exec(d.name ?? '');
+        return m ? Math.max(max, Number(m[1])) : max;
+      }, 0) + 1;
+      await backend.storeDeckRename!(key, `deck ${n}`);
+    }
+  }
+
+  /** tmux 세션이 확정된 터미널 — 이 창이 만든 것이면 그 자리의 deck 에 등록, 아니면(복원·창 이동·attach) 열쇠 없는 덱 탭이 그 card 의
+   *  deck 열쇠를 입양한다 */
+  termsM.onTmuxReady((inst: TerminalInstance) => {
+    const fresh = inst.fresh === true;
+    delete inst.fresh;
+    if (!store.live || !termsM.storeOn() || !inst.tmux) return;
+    const p = placeOfTerm(inst.id);
+    if (!p) return;
+    if (fresh) {
+      void register(p, p.tab.cards.tabs.find((c) => c.kind === 'terminal' && c.term === inst.id)!, inst.tmux.id, 'terminal', {})
+        .catch((e: unknown) => notify('error', `Register terminal card: ${errText(e)}`));
+    } else {
+      adopt(p);
+    }
+  });
+  function placeOfTerm(instId: number): Place | null {
+    for (const g of editorsM.editors.groups) {
+      for (const t of g.tabs) if (t.kind === 'deck' && t.cards.tabs.some((c) => c.kind === 'terminal' && c.term === instId)) return { groupId: g.id, tab: t };
+    }
+    return null;
+  }
+  /** 열쇠 없는 덱 탭 — 보관소에 있는 보존 card 의 deck 을 열쇠로 삼고 맞춘다 */
+  function adopt(p: Place | { groupId: number; tab: DeckTab }): void {
+    if (p.tab.key !== undefined) return;
+    for (const c of p.tab.cards.tabs) {
+      const sc = store.cards.get(sidOf(c) ?? '');
+      if (!sc) continue;
+      p.tab.key = sc.deck;
+      syncPlace(p);
+      return;
+    }
+  }
+  function adoptAll(): void {
+    for (const g of editorsM.editors.groups) for (const t of g.tabs) if (t.kind === 'deck' && t.key === undefined) adopt({ groupId: g.id, tab: t });
+  }
+
+  /** 플러그인 보존 card 등록 (views.open preserve) — id 를 여기서 만들어 먼저 탭에 적는다: 보관소 알림이 응답보다 먼저 와도 맞추기가
+   *  같은 card 로 알아본다 */
+  function preservePluginCard(card: PluginTab, viewKey?: string): void {
+    if (!store.live || !backend.storeCardAdd) return;
+    const p = places().find((x) => x.tab.cards.tabs.includes(card)) ?? deckPlaceOf(card);
+    if (!p) return;
+    const id = card.card ?? `c${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    card.card = id;
+    const key = viewKey;
+    void register(p, card, id, 'plugin', {
+      pluginId: card.pluginId, viewId: card.viewId, title: card.name,
+      ...(key !== undefined ? { key } : {}), ...(card.state !== undefined ? { state: card.state } : {}), ...(card.icon !== undefined ? { icon: card.icon } : {}),
+    }).catch((e: unknown) => notify('error', `Register card: ${errText(e)}`));
+  }
+  function deckPlaceOf(card: Card): Place | null {
+    for (const g of editorsM.editors.groups) {
+      for (const t of g.tabs) if (t.kind === 'deck' && t.cards.tabs.includes(card)) return { groupId: g.id, tab: t };
+    }
+    return null;
+  }
+
+  // ---- 사용자 동작
+
+  function emitRemoved(ev: CardRemoved): void {
+    for (const fn of removedHooks) {
+      try {
+        fn(ev, backend);
+      } catch (e) {
+        console.warn(`onCardRemoved 훅 실패: ${errText(e)}`);
+      }
+    }
+    if (!isActive()) return;
+    const { preserved: _p, ...payload } = ev;
+    emitEvent({ kind: 'card.removed', ...payload });
+  }
+  /** 비보존 card 의 제거 알림 — card id 는 탭 id (서비스 owner), deck 은 보관소 열쇠 또는 덱 탭 id */
+  function emitLocal(c: Card, deck: string, reason: CardRemoveReason): void {
+    sharedLocal.delete(c.id);
+    emitRemoved({ card: c.id, deck, cardKind: c.kind, ...(c.kind === 'plugin' ? { pluginId: c.pluginId } : {}), reason, preserved: false });
+  }
+  function gone(groupId: number, tabId: string): boolean {
+    return !editorsM.editors.groups.find((g) => g.id === groupId)?.tabs.some((t) => t.id === tabId);
+  }
+  function stillIn(groupId: number, hostTabId: string, cardId: string): boolean {
+    return editorsM.hostOf(hostTabId, groupId)?.tab.cards?.tabs.some((c) => c.id === cardId) ?? false;
+  }
+
+  /** card x (카드 목록) — 보존 card 는 확인창 뒤 보관소에서 제거 (데몬이 tmux 세션·owned 서비스를 끝내고 모든 자리에서 빠진다), 비보존은
+   *  확인 없이 이 자리에서 뺀다. 보관소가 없는 백엔드의 터미널은 종전 종료 경로 */
+  async function removeCard(groupId: number, hostTabId: string, cardId: string): Promise<void> {
+    const host = editorsM.hostOf(hostTabId, groupId)?.tab;
+    const c = host?.cards?.tabs.find((x) => x.id === cardId);
+    if (!host || !c) return;
+    const sid = sidOf(c);
+    if (store.live && sid !== undefined && preserved(c) && store.cards.has(sid)) {
+      if (!(await confirmKill(c.kind === 'terminal' ? undefined : `'${c.name}' 카드를 정말 제거하시겠습니까?`))) return;
+      try {
+        await backend.storeCardRemove!(sid, 'close');
+      } catch (e) {
+        notify('error', `Remove card: ${errText(e)}`);
+      }
+      return;
+    }
+    if (c.kind === 'terminal') return termsM.requestKill(c.term);
+    const deck = host.kind === 'deck' ? (host.key ?? host.id) : host.id;
+    editorsM.closeCard(groupId, hostTabId, cardId);
+    if (!stillIn(groupId, hostTabId, cardId)) emitLocal(c, deck, 'close');
+  }
+
+  /** deck x (hide) — 이 자리를 닫는다: 보존 card 는 보관소에 남고(터미널은 detach), 비보존 card 는 제거(cleanup). Ctrl+x (remove) — deck
+   *  과 card 전부 제거: 보존 card 가 있으면 확인창 뒤 보관소 deck 통째 제거, 비보존은 deck-close */
+  async function closeDeck(groupId: number, tabId: string, mode: 'hide' | 'remove'): Promise<void> {
+    const tab = editorsM.hostOf(tabId, groupId)?.tab;
+    if (!tab) return;
+    if (tab.kind !== 'deck') return editorsM.closeTab(groupId, tabId);
+    const local = tab.cards.tabs.filter((c) => !preserved(c));
+    const deck = tab.key ?? tab.id;
+    if (mode === 'remove') {
+      const key = tab.key;
+      if (store.live && key !== undefined && (store.decks.get(key)?.cards.length ?? 0) > 0) {
+        if (!(await confirmKill('덱과 그 카드를 모두 제거하시겠습니까?'))) return;
+        try {
+          await backend.storeDeckRemove!(key);
+        } catch (e) {
+          notify('error', `Remove deck: ${errText(e)}`);
+          return;
+        }
+      } else if (!store.live) {
+        // 보관소가 없는 백엔드 — 종전 덱 통째 종료 (tmux 덱 id)
+        const term = tab.cards.tabs.find((c) => c.kind === 'terminal');
+        const info = term?.kind === 'terminal' ? termsM.state.list.find((t) => t.id === termsM.tmuxIdOf(term.term)) : undefined;
+        if (info) {
+          if (!(await confirmKill('덱과 그 카드를 모두 제거하시겠습니까?'))) return;
+          await termsM.killDeck(info.deck);
+        }
+      }
+    }
+    if (!gone(groupId, tabId)) editorsM.closeTab(groupId, tabId);
+    if (!gone(groupId, tabId)) return; // 저장 확인에서 취소
+    for (const c of local) emitLocal(c, deck, mode === 'remove' ? 'deck-close' : 'cleanup');
+  }
+
+  /** 자리에서 보존 card 순서를 바꿨다 (카드 목록 끌기) — 보관소 순서를 이 자리의 순서로 고친다 */
+  async function pushOrder(groupId: number, tabId: string): Promise<void> {
+    const tab = editorsM.hostOf(tabId, groupId)?.tab;
+    if (!store.live || tab?.kind !== 'deck' || tab.key === undefined) return;
+    const key = tab.key;
+    const want = [...(store.decks.get(key)?.cards ?? [])];
+    const local = tab.cards.tabs.map(sidOf).filter((id): id is string => id !== undefined && want.includes(id));
+    try {
+      for (let i = 0; i < local.length; i++) {
+        if (want[i] === local[i]) continue;
+        await backend.storeCardMove!(local[i]!, key, i);
+        want.splice(want.indexOf(local[i]!), 1);
+        want.splice(i, 0, local[i]!);
+      }
+    } catch (e) {
+      notify('error', `Move card: ${errText(e)}`);
+    }
+  }
+
+  /** 보관소 deck 을 이 창에 연다 (Sessions 뷰) — 이미 열린 자리가 있으면 그 자리로(newPlace 면 오른쪽 새 그룹에 자리 하나 더). focus 는
+   *  보일 card 의 보관소 id */
+  function openDeck(key: string, opts: { focus?: string; newPlace?: boolean } = {}): void {
+    const deck = store.decks.get(key);
+    if (!deck) return;
+    let p = opts.newPlace ? undefined : places(key)[0];
+    if (!p) {
+      const groupId = opts.newPlace ? editorsM.addGroupBeside(editorsM.activeGroup().id, 'right') ?? undefined : undefined;
+      const tabId = editorsM.openDeckTab(key, deck.name, groupId !== undefined ? { groupId } : undefined);
+      const found = editorsM.hostOf(tabId);
+      if (found?.tab.kind !== 'deck') return;
+      p = { groupId: found.group.id, tab: found.tab };
+      syncPlace(p);
+      if (!alive(p)) return;
+    }
+    const target = p.tab.cards.tabs.find((c) => sidOf(c) === (opts.focus ?? deck.cards[0])) ?? p.tab.cards.tabs[0];
+    if (target) editorsM.setActiveCard(p.groupId, p.tab.id, target.id);
+  }
+
+  // ---- 보존 card state 공유 (PluginViewCtx.shared)
+
+  const stateSubs = new Map<string, Set<(key: string, value: unknown) => void>>();
+  /** 비보존 card 의 shared — 이 세션 메모리 (같은 창의 같은 card 끼리, card 제거·창 닫기에 사라진다) */
+  const sharedLocal = new Map<string, Map<string, unknown>>();
+  function emitState(card: string, key: string, value: unknown): void {
+    for (const cb of stateSubs.get(card) ?? []) cb(key, value);
+  }
+  /** card 의 shared — id 는 보존이면 보관소 id, 아니면 탭 id */
+  function sharedFor(c: Card): SharedState {
+    const id = (): string => sidOf(c) ?? c.id;
+    const remote = (): boolean => store.live && preserved(c) && store.cards.has(id());
+    const local = (): Map<string, unknown> => {
+      let m = sharedLocal.get(id());
+      if (!m) sharedLocal.set(id(), (m = new Map()));
+      return m;
+    };
+    return {
+      get: async (key) => (remote() ? backend.storeStateGet!(id(), key) : local().get(key) ?? null),
+      all: async () => (remote() ? backend.storeStateAll!(id()) : Object.fromEntries(local())),
+      set: async (key, value) => {
+        if (remote()) return backend.storeStateSet!(id(), key, value);
+        if (value === null) local().delete(key);
+        else local().set(key, value);
+        emitState(id(), key, value);
+      },
+      on: (cb) => {
+        const cid = id();
+        let set = stateSubs.get(cid);
+        if (!set) stateSubs.set(cid, (set = new Set()));
+        set.add(cb);
+        return () => set!.delete(cb);
+      },
+    };
+  }
+
+  return { store, load, places, sidOf, preserved, removeCard, closeDeck, pushOrder, openDeck, preservePluginCard, sharedFor };
+}
+
+// ---- 활성 세션 전달 shim
+
+/** 탭 닫기 — 덱 탭이면 deck x(hide)·Ctrl+x(remove) 규칙, 그 밖은 보통 닫기 (Ctrl+W·모바일) */
+export const closeTabOrDeck = (groupId: number, tabId: string, mode: 'hide' | 'remove' = 'hide'): Promise<void> => ctx().decks.closeDeck(groupId, tabId, mode);

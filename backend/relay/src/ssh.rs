@@ -826,7 +826,7 @@ pub async fn clean_remote(host: &str) -> Result<String, String> {
 /// 내용 해시 폴더 방식: `$HOME/.cache/<SLUG>/plugins/<플러그인 id>/<해시>/`. 해시는 상대 경로·모드·내용의 sha256 앞 16자라
 /// 파일이 하나라도 바뀌면 새 폴더가 생기고, 같은 내용은 두 번 올리지 않는다. 존재 검사(exec 하나 — 있으면 절대 경로를
 /// 찍는다)와 업로드(tar 스트림을 stdin 으로, 임시 폴더에 풀고 mv — 동시 접속 둘이 반쯤 풀린 폴더를 보지 않게)를 나눈다.
-/// 런타임(node·python)은 원격에 있어야 한다. 반환은 원격의 절대 경로 — 데몬 appStart 의 cwd. 앱 start 때마다 부른다
+/// 런타임(node·python)은 원격에 있어야 한다. 반환은 원격의 절대 경로 — 데몬 serviceStart(와이어 v33) 의 cwd. 앱 start 때마다 부른다
 /// (사용자 결정 2026-09-24 권장안: 로드 때 전부가 아니라 쓰는 앱만, 코드 변경은 다음 start 에 반영)
 pub async fn ensure_remote_backend(host: &str, plugin_id: &str, local: &std::path::Path) -> Result<String, String> {
     if !host_ok(host) {

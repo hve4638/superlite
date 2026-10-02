@@ -4,7 +4,7 @@ import { workbench, showViewlet, sideBarShown, type ViewletId } from '../model/w
 import { scm } from '../model/scm';
 import { remoteEnabled } from '../model/remote';
 import { terminals, terminalState } from '../model/terminal';
-import { appsState } from '../model/pluginApps';
+import { servicesState } from '../model/services';
 import { openSettings } from '../model/editors';
 import { pluginsEnabled } from '../model/plugin';
 import { moveSidebarItem, orderedSidebarItems } from '../model/pluginViews';
@@ -33,9 +33,9 @@ const items = computed<{ id: ViewletId; icon: string; label: string }[]>(() => [
 // 옮길 수 없다. 포인터 캡처 중에도 휠은 커서 아래 요소로 가므로 구역이 그대로 스크롤되고, 스크롤 때마다 놓일 자리를 다시 잰다
 const pluginItems = computed(() => orderedSidebarItems().map((s) => ({ id: s.viewletId as ViewletId, icon: `codicon-${s.icon}`, label: s.title })));
 
-// 배지는 두 절 합계 — 살아 있는 터미널 + 살아 있는 앱 (ticket sessions-view)
+// 배지는 두 절 합계 — 살아 있는 터미널 + 살아 있는 서비스(앱 포함, 와이어 v33) (ticket sessions-view)
 const liveTerminals = computed(() =>
-  (terminalState.mode === 'tmux' ? terminalState.list.length : terminals.list.length) + appsState.list.length,
+  (terminalState.mode === 'tmux' ? terminalState.list.length : terminals.list.length) + servicesState.list.length,
 );
 
 function isActive(id: ViewletId): boolean {

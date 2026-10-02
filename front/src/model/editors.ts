@@ -94,9 +94,15 @@ export interface DeckTab {
   name: string;
   dirty: false;
   preview: false;
-  /** 덱 이름 (tmux ENV_DECK, 와이어 v29) — model/terminal 의 syncTitles 가 목록에서 맞춘다 */
+  /** 덱 이름 (tmux ENV_DECK, 와이어 v29) — model/terminal 의 syncTitles 가 목록에서 맞춘다. key 가 있으면 보관소의 이름 (model/decks) */
   deckName: string | null;
   cards: CardSet;
+  /** WithCards.cardBar 와 같다 */
+  cardBar?: boolean;
+  /** 상태 보관소의 덱 열쇠 (와이어 v34, ticket deck-card-model) — 보존 card 가 하나라도 있으면 붙는다. 같은 열쇠의 덱 탭이 여러
+   *  자리(같은 창 분할·보조 창·다른 브라우저 탭)에 열릴 수 있고, 보존 card 와 그 순서만 보관소에 맞춘다 (model/decks). 비보존 card 는
+   *  그 자리의 것이다. 없으면 이 창만의 덱 (보존 card 가 없거나 보관소가 없는 백엔드) */
+  key?: string;
 }
 
 /** 폴더 탭 — 탐색기 폴더를 메인 영역으로 끌어오면 yazi 식 3열(부모/현재/미리보기) 탐색 화면이
@@ -146,6 +152,9 @@ export interface TabHolder {
 /** 모든 탭 종류의 공통 선택 항목 — 카드 (ticket terminal-tab-panes). 탭 하나에 붙은 카드 묶음, 없으면 보통 탭 */
 interface WithCards {
   cards?: CardSet;
+  /** card 바(오른쪽 카드 목록)를 사용자가 직접 켜고 끈 값 (ticket deck-card-model, 사용자 결정 2026-10-01) — 없으면 행이 둘 이상일 때만
+   *  보인다(cardBarShown). 한 번 토글하면 그 뒤로는 행 수와 무관하게 이 값을 따른다 */
+  cardBar?: boolean;
 }
 
 /** URL 탭 — sandbox iframe 으로 임의 URL 을 띄운다 (ticket browser-tab-iframe, dev 서버 미리보기 용도).
@@ -212,6 +221,10 @@ export interface PluginTab extends WithCards {
   pluginId: string;
   viewId: string;
   state?: unknown;
+  /** 보존 card (ticket deck-card-model) — views.open 의 preserve. 켜져 있으면 상태 보관소에 등록되어 같은 덱을 연 모든 자리에 보인다 */
+  preserve?: boolean;
+  /** 보관소가 발급한 card id (보존 card) — 창과 무관한 id 라 서비스 owner·ctx.card 가 된다. 등록 전이면 없다 */
+  card?: string;
   /** codicon 이름 (extensions 기본) */
   icon?: string;
   /** 라벨 옆 상태 배지 */
@@ -324,6 +337,12 @@ export interface TabHandoff {
   doc: Doc | null;
   /** 카드가 있는 탭 — 문서가 있는 카드들의 버퍼 (터미널 카드는 호출측 sessions 가 PTY 스냅샷으로 따로 싣는다) */
   docs?: [string, Doc][];
+}
+
+/** card 바가 보이는가 — 사용자가 토글한 값, 없으면 행이 둘 이상일 때 (덱은 카드만 행, 보통 탭은 탭 자신도 행). 카드가 없으면 늘 숨김 */
+export function cardBarShown(t: Tab): boolean {
+  if (!t.cards) return false;
+  return t.cardBar ?? (t.kind === 'deck' ? t.cards.tabs.length : t.cards.tabs.length + 1) >= 2;
 }
 
 /** 덱에 터미널 카드가 있는가 — 저장·복원이 터미널 항목으로 되돌리는 덱(참)과 그대로 싣는 덱(거짓 — 플러그인 카드만)을 가른다 */
@@ -597,7 +616,7 @@ export function createEditors(backend: ThinBackend) {
   /** 탭에 카드 추가 + 활성화 (index 생략 시 끝) — 같은 id 카드가 있으면 활성화만. 첫 카드면 cards 가 생긴다. 문서가 필요한
    *  카드(file·preview·삭제 아닌 diff)는 버퍼가 없으면 읽기 시작한다 (탭이 먼저 뜨는 openFile 과 같은 순서). 터미널 카드는
    *  openTerminalTab(at.host) 이 여기로 온다. 이번 ticket 엔 터미널 외 진입점이 없다 — 이후 셸 심·에이전트가 쓴다 */
-  function addCard(hostTabId: string, card: Card, opts: { groupId?: number; index?: number } = {}): boolean {
+  function addCard(hostTabId: string, card: Card, opts: { groupId?: number; index?: number; quiet?: boolean } = {}): boolean {
     const found = hostOf(hostTabId, opts.groupId);
     if (!found) return false;
     const { group, tab } = found;
@@ -608,9 +627,14 @@ export function createEditors(backend: ThinBackend) {
         void ensureDoc(card.path).catch((e) => notify('error', `Open ${baseName(card.path)}: ${errText(e)}`));
       }
     }
-    cards.activeTabId = card.id;
-    group.activeTabId = tab.id;
-    editors.activeGroupId = group.id;
+    // quiet — 덱 모델의 맞추기(다른 자리·창이 더한 보존 card)는 보는 카드·그룹을 바꾸지 않는다
+    if (!opts.quiet) {
+      cards.activeTabId = card.id;
+      group.activeTabId = tab.id;
+      editors.activeGroupId = group.id;
+    } else if (cards.activeTabId === null && tab.kind === 'deck') {
+      cards.activeTabId = card.id;
+    }
     if (tab.kind === 'deck') refreshDeckTitle(tab);
     return true;
   }
@@ -645,6 +669,12 @@ export function createEditors(backend: ThinBackend) {
     if (cards.activeTabId !== null && mine.tabs.some((t) => t.id === cards.activeTabId)) mine.activeTabId = cards.activeTabId;
     if (tab.kind === 'deck') refreshDeckTitle(tab);
     return true;
+  }
+
+  /** card 바 숨기기/보이기 (Alt+C·탭 우클릭) — 지금 보이는 상태를 뒤집어 그 탭에 기억한다. 카드가 없는 탭은 무동작 */
+  function toggleCardBar(groupId: number, tabId: string): void {
+    const t = hostOf(tabId, groupId)?.tab;
+    if (t?.cards) t.cardBar = !cardBarShown(t);
   }
 
   /** 카드 목록 클릭 — 탭의 활성 카드(null 이면 탭 자신) + 그 탭·그룹 활성화 + 포커스 요청 */
@@ -698,9 +728,9 @@ export function createEditors(backend: ThinBackend) {
   /** 터미널 열기 — model/terminal 의 register 가 부른다. at.host 면 그 탭의 카드로(못 찾으면 새 덱), 아니면 at 그룹·index
    *  (기본 활성 그룹 끝)에 새 덱 탭을 만들어 그 첫 카드로. 터미널은 언제나 카드다 (덱 탭, 사용자 결정 2026-09-23) */
   let nextDeckId = 1;
-  function openTerminalTab(term: number, name: string, at?: { groupId?: number; index?: number; host?: string }): void {
+  function openTerminalTab(term: number, name: string, at?: { groupId?: number; index?: number; host?: string; quiet?: boolean }): void {
     const tab: TerminalTab = { kind: 'terminal', id: `terminal:${term}`, path: '', name, dirty: false, preview: false, term };
-    if (at?.host !== undefined && addCard(at.host, tab, { groupId: at.groupId, index: at.index })) return;
+    if (at?.host !== undefined && addCard(at.host, tab, { groupId: at.groupId, index: at.index, quiet: at.quiet })) return;
     openInNewDeck(tab, at);
   }
 
@@ -711,6 +741,17 @@ export function createEditors(backend: ThinBackend) {
     group.tabs.splice(Math.min(at?.index ?? openIndex(group), group.tabs.length), 0, deck);
     activate(group, deck.id);
     editors.activeGroupId = group.id;
+  }
+
+  /** 보관소 덱 열쇠의 빈 덱 탭을 연다 (ticket deck-card-model — Sessions 뷰의 숨긴 deck 꺼내기·다른 자리에 열기). 카드는 호출측(덱 모델의
+   *  맞추기)이 곧바로 채운다 — 채우지 못하면 호출측이 닫는다. at 이 없으면 열기 자리. 새 탭 id 를 돌려준다 */
+  function openDeckTab(key: string, deckName: string | null, at?: { groupId?: number; index?: number }): string {
+    const deck: DeckTab = { kind: 'deck', id: `deck:${nextDeckId++}`, path: '', name: deckName ?? 'deck', dirty: false, preview: false, deckName, cards: { tabs: [], activeTabId: null }, key };
+    const group = (at?.groupId !== undefined ? editors.groups.find((g) => g.id === at.groupId) : undefined) ?? openTarget();
+    group.tabs.splice(Math.min(at?.index ?? openIndex(group), group.tabs.length), 0, deck);
+    activate(group, deck.id);
+    editors.activeGroupId = group.id;
+    return deck.id;
   }
 
   /** 문서 없는 탭을 열기 자리에 끼우고 활성화 (ticket plugin-views — 플러그인 뷰 탭). 같은 id 가 이 그룹에 있으면 활성화만 */
@@ -732,7 +773,7 @@ export function createEditors(backend: ThinBackend) {
     }
     if (deck !== undefined) {
       for (const g of editors.groups) {
-        const t = g.tabs.find((t) => t.kind === 'deck' && (t.id === deck || t.deckName === deck));
+        const t = g.tabs.find((t) => t.kind === 'deck' && (t.id === deck || t.key === deck || t.deckName === deck));
         if (t && addCard(t.id, card, { groupId: g.id })) return;
       }
     }
@@ -1929,7 +1970,7 @@ export function createEditors(backend: ThinBackend) {
     reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, indentOf,
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
     openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
-    addCard, attachCards, setActiveCard, moveCards, closeCard, activeLeaf, openCardInDeck, insertTab,
+    addCard, attachCards, setActiveCard, moveCards, closeCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
   };
 }
 
@@ -2024,6 +2065,7 @@ export const moveCards = (groupId: number, hostTabId: string, cardIds: string[],
 export const closeCard = (groupId: number, hostTabId: string, cardId: string, force = false): void =>
   ctx().editors.closeCard(groupId, hostTabId, cardId, force);
 export const activeLeaf = (): Tab | null => ctx().editors.activeLeaf();
+export const toggleCardBar = (groupId: number, tabId: string): void => ctx().editors.toggleCardBar(groupId, tabId);
 export const closeEmptyGroup = (groupId: number): void => ctx().editors.closeEmptyGroup(groupId);
 export const toggleGroupLock = (groupId: number): void => ctx().editors.toggleGroupLock(groupId);
 export const setGroupOpenPriority = (groupId: number, priority: OpenPriority | undefined): void => ctx().editors.setGroupOpenPriority(groupId, priority);

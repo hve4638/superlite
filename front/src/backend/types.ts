@@ -194,13 +194,49 @@ export interface AgentInfo {
   parent: string | null;
 }
 
-/** 살아 있는 플러그인 앱 하나 (appList 항목, 와이어 v30, ticket plugin-apps) — 데몬이 tmux 세션 안에서 띄운 앱 백엔드.
- *  id 는 tmux 세션 id (Windows·plain 폴백은 "pid:N"), name 은 세션 이름(기본 `app <plugin>/<app>`, renameTerminal 로 바꾼다),
- *  root 는 소속 워크스페이스(세션 환경 SUPERLITE_TMUX_WORKSPACE_PATH), url 은 매니페스트의 url(없으면 null), connected 는
- *  헬퍼(`superlite-daemon --app-host`)가 데몬에 붙어 있는가 — 기동 직후·데몬 재시작 직후는 잠시 false */
-export interface AppInfo {
+/** 백그라운드 서비스의 공유 범위 (와이어 v33, ticket background-service) — machine: 머신(데몬)에 하나, workspace: 워크스페이스 root
+ *  마다 하나, card: owner 카드마다 하나. 같은 범위 안에서 `<plugin>/<service>` 는 하나다 */
+export type ServiceUnit = 'machine' | 'workspace' | 'card';
+/** 서비스 수명 — persistent: stop·자진 종료로만 끝남, transient: 연결이 모두 끊기고 유예(10초) 뒤 끝남, owned: card 단위 전용 —
+ *  소속 카드가 제거될 때 serviceRelease 로 끝남 */
+export type ServiceLifetime = 'persistent' | 'transient' | 'owned';
+/** 통로 — stdio: JSON 한 줄씩(serviceSend·message 이벤트), uds·tcp: 서비스가 listen 하는 소켓에 데몬이 붙어 바이트를 그대로 중계
+ *  (serviceConnect·serviceWrite·data 이벤트). 원격 워크스페이스도 원격 데몬이 중계한다 */
+export type ServiceChannel = 'stdio' | 'uds' | 'tcp';
+
+/** 서비스 좌표 — unit 기본 workspace, owner 는 card 단위에만 (불투명한 카드 id) */
+export interface ServiceRef {
   plugin: string;
-  app: string;
+  service: string;
+  unit?: ServiceUnit;
+  owner?: string;
+}
+
+/** serviceStart 의 선언 — command 는 cwd(데몬 머신의 폴더, 없으면 세션 root)에서 로그인 셸로. address 는 uds 면 소켓 경로(`~/`·cwd 상대 허용),
+ *  tcp 면 포트 또는 host:port — 서비스 프로세스는 해석된 값을 SUPERLITE_SERVICE_ADDRESS 로 받는다. kind 는 app(매니페스트 apps[]
+ *  에서 온 것 — 종전 플러그인 앱) 또는 service(기본) — Sessions 뷰가 둘을 가른다 */
+export interface ServiceSpec extends ServiceRef {
+  command: string;
+  cwd?: string;
+  lifetime?: ServiceLifetime;
+  channel?: ServiceChannel;
+  address?: string;
+  kind?: 'app' | 'service';
+  url?: string;
+}
+
+/** 살아 있는 서비스 하나 (serviceList 항목) — id 는 tmux 세션 id (Windows·plain 폴백은 "pid:N"), name 은 세션 이름(`app …`·`svc …`,
+ *  renameTerminal 로 바꾼다), root 는 기동한 워크스페이스, connected 는 데몬이 서비스 헬퍼에 붙어 있는가 (기동 직후 잠시 false,
+ *  v30 앱 헬퍼는 늘 false). address 는 해석된 소켓 주소(stdio 는 null) */
+export interface ServiceInfo {
+  plugin: string;
+  service: string;
+  unit: ServiceUnit;
+  owner: string | null;
+  lifetime: ServiceLifetime;
+  channel: ServiceChannel;
+  address: string | null;
+  kind: 'app' | 'service';
   id: string;
   name: string;
   root: string;
@@ -218,12 +254,67 @@ export interface ProcResult {
   truncated: boolean;
 }
 
-/** 앱 이벤트 (와이어 v30 appState·appMessage) — 데몬이 같은 root 에 attach 된 세션 전부에 방송한다. state: started(기동)·
- *  connected(헬퍼 접속 — 이때부터 appSend 가 닿는다)·disconnected(헬퍼 연결만 끊김, 앱은 살아 있을 수 있다)·stopped(종료,
- *  code 는 앱이 스스로 끝났을 때의 종료 코드). message 는 앱 stdout 의 JSON 한 줄 */
-export type AppEvent =
-  | { kind: 'state'; plugin: string; app: string; state: 'started' | 'connected' | 'disconnected' | 'stopped'; code: number | null }
-  | { kind: 'message'; plugin: string; app: string; message: unknown };
+/** 서비스 이벤트 (와이어 v33) — state·message 는 unit 의 청중(machine 은 모든 세션, 그 밖은 같은 root 의 세션)에 방송된다.
+ *  state: started·connected(헬퍼 링크 — stdio 통로가 이때부터 닿는다)·disconnected(링크만 끊김, 서비스는 살 수 있다)·stopped(code 는
+ *  스스로 끝났을 때의 종료 코드). message 는 stdio 서비스 stdout 의 JSON 한 줄. data·closed 는 이 세션이 연 소켓 연결(conn)의 것 —
+ *  closed 는 서비스가 끝났거나 소켓이 닫혔거나 이 백엔드의 연결이 끊긴 때 (error 는 사유) */
+export type ServiceEvent =
+  | {
+      kind: 'state';
+      plugin: string;
+      service: string;
+      unit: ServiceUnit;
+      owner: string | null;
+      root: string;
+      serviceKind: 'app' | 'service';
+      state: 'started' | 'connected' | 'disconnected' | 'stopped';
+      code: number | null;
+    }
+  | { kind: 'message'; plugin: string; service: string; unit: ServiceUnit; owner: string | null; root: string; message: unknown }
+  | { kind: 'data'; conn: number; data: Uint8Array }
+  | { kind: 'closed'; conn: number; error: string | null };
+
+/** 상태 보관소의 deck (와이어 v34, ticket card-ledger-daemon) — 보존 card 가 하나 이상일 때만 있다. key 는 보관소가 발급한
+ *  열쇠(불투명한 문자열 — 지금은 `d<16진>`, 옛 터미널 deck 은 그 deck id 그대로), cards 는 보존 card id 의 순서 */
+export interface StoreDeck {
+  key: string;
+  name: string | null;
+  cards: string[];
+}
+
+/** 상태 보관소의 보존 card — id 는 터미널이면 tmux 세션 id, 그 밖은 데몬 발급(불투명한 문자열 — 지금은 `c<16진>`, 서비스 owner 로도 쓰인다). kind 는
+ *  보관소가 해석하지 않는 범용 값('terminal'·'plugin'·'file'·'url' …), desc 는 kind 별 값 — terminal: {created}(데몬이 채운다),
+ *  plugin: {pluginId, viewId, key?}, file: {path}, url: {url} */
+export interface StoreCard {
+  id: string;
+  kind: string;
+  desc: Record<string, unknown>;
+  deck: string;
+  group: string | null;
+}
+
+/** storeSnapshot 결과 — rev 는 이 root 의 변경 번호, open 은 어느 프런트든 연 deck 열쇠 */
+export interface StoreSnapshot {
+  rev: number;
+  decks: StoreDeck[];
+  cards: StoreCard[];
+  open: string[];
+}
+
+/** card 제거 사유 — close(card x)·deck-close(Ctrl+x)·exited(감싼 프로세스가 스스로 끝남 — 데몬이 낸다)·unpreserve(보존 끄기 —
+ *  cardRemoved 가 나가지 않고 터미널 세션도 끝내지 않는다) */
+export type StoreRemoveReason = 'close' | 'deck-close' | 'exited' | 'unpreserve';
+
+/** 상태 보관소 이벤트 (와이어 v34 `store`) — 같은 root 의 모든 프런트에 온다 (요청한 프런트 포함, 응답과의 순서는 계약이 아니다).
+ *  deck·card·cardRemoved 의 rev 는 알림 하나마다 1 씩 오른다 — 건너뛰면 storeSnapshot 을 다시 받는다. open 은 rev 를 올리지 않고
+ *  지금 값을 싣는다. resync 는 데몬이 보관소에 다시 붙은 때 (인계·재기동) — storeSnapshot 을 다시 받는다 */
+export type StoreEvent =
+  | { type: 'deck'; rev: number; deck: StoreDeck | { key: string; removed: true } }
+  | { type: 'card'; rev: number; card: StoreCard }
+  | { type: 'cardRemoved'; rev: number; card: string; deck: string; cardKind: string; pluginId?: string; reason: StoreRemoveReason }
+  | { type: 'open'; rev: number; open: string[] }
+  | { type: 'state'; card: string; key: string; value: unknown }
+  | { type: 'resync' };
 
 /** 세션 한 장의 카드 사실 + 등록 (와이어 v28, ticket card-hierarchy) — listTerminals 항목과 같은 값에 등록부 한 줄이 붙는다.
  *  서버 전체를 훑는 listTerminals·listAgents 와 달리 그 세션만 읽어 프로세스 둘로 끝난다 (`superlite whoami`·카드 생성의
@@ -377,21 +468,60 @@ export interface ThinBackend {
    *  대신하지 못하는 것은 절대 경로의 상위 폴더를 만들지 않기 때문이다. name 은 파일명 한 조각
    *  (구분자·'..' 는 데몬이 거부), content 는 base64 */
   pasteImage?(name: string, content: string): Promise<string>;
-  /** 플러그인 앱 기동 (와이어 v30, 옵셔널 — WsBackend 만, ticket plugin-apps) — command 를 cwd(데몬 머신의 플러그인 backend/
-   *  사본)에서 tmux 세션 안 헬퍼로 띄운다. 이미 돌고 있으면 에러. 반환 id 는 tmux 세션 id, name 은 세션 이름 */
-  appStart?(plugin: string, app: string, command: string, cwd: string, url?: string): Promise<{ id: string; name: string }>;
-  /** 앱 중지 — 헬퍼에 종료를 알린 뒤 tmux 세션을 죽인다. 돌고 있지 않으면 에러 */
-  appStop?(plugin: string, app: string): Promise<void>;
-  /** 살아 있는 앱 목록 — 기본은 이 워크스페이스, all 이면 서버 전부. 터미널 목록(listTerminals)에는 앱 세션이 빠진다 */
-  appList?(all?: boolean): Promise<AppInfo[]>;
-  /** 앱 stdin 에 JSON 한 줄 — 헬퍼가 붙어 있지 않으면(connected false) 에러 */
-  appSend?(plugin: string, app: string, message: unknown): Promise<void>;
+  /** 서비스 attach-or-start (와이어 v33, 옵셔널 — WsBackend 만, ticket background-service) — 같은 좌표가 이미 돌면 그것을
+   *  돌려주고(started false) 없으면 띄운다. 동시에 불러도 하나만 뜬다 */
+  serviceStart?(spec: ServiceSpec): Promise<ServiceInfo & { started: boolean }>;
+  /** 서비스 중지 — 프로세스를 죽이고 연결을 전부 닫는다. 돌고 있지 않으면 에러 */
+  serviceStop?(ref: ServiceRef): Promise<void>;
+  /** 카드 제거 때 — 그 카드(owner)의 owned 서비스를 전부 중지하고 개수를 돌려준다 */
+  serviceRelease?(owner: string): Promise<number>;
+  /** 살아 있는 서비스 — 기본은 이 세션에 보이는 것(machine 은 어디서나, 그 밖은 이 root), all 이면 서버 전부. 터미널 목록
+   *  (listTerminals)에는 서비스 세션이 빠진다 */
+  serviceList?(all?: boolean): Promise<ServiceInfo[]>;
+  /** stdio 서비스 stdin 에 JSON 한 줄 */
+  serviceSend?(ref: ServiceRef, message: unknown): Promise<void>;
+  /** 연결 (detach 가능한 붙기) — 준비될 때까지 기다린다: stdio 는 헬퍼 링크, 소켓은 접속 성공. timeoutMs 기본 10초, 그 전에
+   *  서비스가 사라지면 에러. 소켓 연결의 바이트는 data 이벤트로 온다 */
+  serviceConnect?(ref: ServiceRef, timeoutMs?: number): Promise<{ conn: number; channel: ServiceChannel }>;
+  /** 소켓 연결에 바이트 쓰기 */
+  serviceWrite?(conn: number, data: Uint8Array): Promise<void>;
+  /** 연결 닫기 (detach — 서비스는 산다. transient 면 마지막 연결 뒤 유예 판정) */
+  serviceDisconnect?(conn: number): Promise<void>;
   /** 한 번 실행하고 끝나는 셸 명령 (와이어 v31, 옵셔널 — WsBackend 만, ticket orchestration-plugin) — 데몬 머신(원격이면 원격)의
    *  로그인 셸(`$SHELL -lc`, Windows `cmd /C`)로 cwd(절대 또는 root 상대, 없으면 root)에서 실행해 출력을 통째로 돌려준다.
-   *  TMUX 는 빼고 넘긴다. 앱 백엔드(appStart)와 달리 상주하지 않는다. 명령이 안 끝나면 응답도 없다 (타임아웃 없음) */
+   *  TMUX 는 빼고 넘긴다. 서비스(serviceStart)와 달리 상주하지 않는다. 명령이 안 끝나면 응답도 없다 (타임아웃 없음) */
   procRun?(command: string, cwd?: string): Promise<ProcResult>;
-  /** 앱 이벤트 구독 (와이어 v30, 옵셔널 — WsBackend 만) — 이 세션 root 의 앱 상태·메시지 */
-  onAppEvent?(cb: (ev: AppEvent) => void): void;
+  /** 서비스 이벤트 구독 (와이어 v33, 옵셔널 — WsBackend 만) — 이 세션에 보이는 서비스의 상태·메시지와 이 세션이 연 연결의
+   *  data·closed. 구독자는 model/services.watchServiceEvents */
+  onServiceEvent?(cb: (ev: ServiceEvent) => void): void;
+  /** 상태 보관소 (와이어 v34, 옵셔널 — WsBackend 만, ticket card-ledger-daemon) — 보존 card·deck 의 원본. 단위는 이 세션의 root
+   *  (같은 폴더를 연 창·탭은 같은 것을 본다). 데몬이 5초 동안 보관소에 닿지 못하면 store* 는 에러로 끝난다.
+   *  storeSnapshot: 전체. 데몬이 먼저 tmux 와 맞춘다 (사라진 세션의 card 제거, 모르는 세션 등록) */
+  storeSnapshot?(): Promise<StoreSnapshot>;
+  /** deck 열쇠 발급 — 빈 deck 은 snapshot·이벤트에 나오지 않고 첫 card 가 들어올 때 나타난다 */
+  storeDeckNew?(name?: string): Promise<string>;
+  /** deck 이름 — null 이면 해제. 없는 deck 은 에러 */
+  storeDeckRename?(deck: string, name: string | null): Promise<void>;
+  /** card 등록 (보존 켜기) — id 를 주지 않으면 발급한다 (터미널은 tmux 세션 id 를 준다). 없는 deck 열쇠는 그 열쇠로 deck 이
+   *  생긴다. 이미 있는 id 면 desc·group 은 준 것만 바뀌고 자리는 deck 이 다르거나 index 를 줬을 때만 바뀐다. 반환은 card id */
+  storeCardAdd?(deck: string, card: { id?: string; kind: string; desc?: Record<string, unknown>; group?: string | null }, index?: number): Promise<string>;
+  /** card 자리 옮기기 — 다른 deck 으로도. 비게 된 deck 은 사라진다 */
+  storeCardMove?(card: string, deck: string, index: number): Promise<void>;
+  /** card 의 desc·group 고치기 — 주지 않은 것은 그대로, group null 은 해제 */
+  storeCardUpdate?(card: string, patch: { desc?: Record<string, unknown>; group?: string | null }): Promise<void>;
+  /** card 제거 — 멱등 (없던 card 면 null). 터미널 card 는 데몬이 tmux 세션도 끝낸다 (unpreserve 제외) */
+  storeCardRemove?(card: string, reason: StoreRemoveReason): Promise<StoreCard | null>;
+  /** deck 통째 제거 (Ctrl+x) — 제거된 card 들 */
+  storeDeckRemove?(deck: string): Promise<StoreCard[]>;
+  /** 이 프런트가 연 deck 열쇠 집합을 통째로 교체 — 연결이 끊기면 데몬이 비우므로 재접속 뒤 다시 보낸다 */
+  storeOpenDecks?(decks: string[]): Promise<void>;
+  /** card state 읽기 — key 하나(없으면 null) 또는 전부 */
+  storeStateGet?(card: string, key: string): Promise<unknown>;
+  storeStateAll?(card: string): Promise<Record<string, unknown>>;
+  /** card state 쓰기 — null 이면 삭제. 없는 card 는 에러 */
+  storeStateSet?(card: string, key: string, value: unknown): Promise<void>;
+  /** 상태 보관소 이벤트 구독 (와이어 v34 `store`, 옵셔널 — WsBackend 만) */
+  onStoreEvent?(cb: (ev: StoreEvent) => void): void;
   /** 데몬의 터미널 방식 구독 — attach 응답마다 (재접속 포함). error 는 plain 의 사유 */
   onTerminalMode?(cb: (mode: TerminalMode, error: string | null) => void): void;
   /** 에이전트 상태 변경 구독 (와이어 v24 termAgent, 옵셔널 — WsBackend 만). 데몬이 attach 된 모든 세션에 방송하므로

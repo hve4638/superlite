@@ -37,6 +37,16 @@ pub(crate) const ENV_DECK: &str = "SUPERLITE_TMUX_DECK";
 pub(crate) const ENV_APP: &str = "SUPERLITE_TMUX_APP";
 /// 앱의 url (와이어 v30) — 매니페스트 apps[].url 이 있는 `url` 앱만. 목록 항목의 url 로 되돌아간다 (plugin-url-app 몫)
 pub(crate) const ENV_APP_URL: &str = "SUPERLITE_APP_URL";
+/// 서비스 선언 (와이어 v33, ticket background-service — ENV_APP 표식 세션에 붙는다). 없으면 v30 앱 (workspace·persistent·stdio).
+/// unit: machine|workspace|card, owner: card 단위의 카드 id, lifetime: persistent|transient|owned, channel: stdio|uds|tcp,
+/// address: 해석된 소켓 주소(서비스 자신도 이 변수로 받는다), host: 헬퍼 제어 소켓, kind: app|service
+pub(crate) const ENV_SVC_UNIT: &str = "SUPERLITE_SERVICE_UNIT";
+pub(crate) const ENV_SVC_OWNER: &str = "SUPERLITE_SERVICE_OWNER";
+pub(crate) const ENV_SVC_LIFETIME: &str = "SUPERLITE_SERVICE_LIFETIME";
+pub(crate) const ENV_SVC_CHANNEL: &str = "SUPERLITE_SERVICE_CHANNEL";
+pub(crate) const ENV_SVC_ADDRESS: &str = "SUPERLITE_SERVICE_ADDRESS";
+pub(crate) const ENV_SVC_HOST: &str = "SUPERLITE_SERVICE_HOST";
+pub(crate) const ENV_SVC_KIND: &str = "SUPERLITE_SERVICE_KIND";
 const BASE_CONF: &str = superlite_common::TMUX_BASE_CONF;
 
 /// 이 데몬의 터미널 방식 — 데몬당 한 번 판정 (tmux -V)
@@ -256,11 +266,11 @@ pub(crate) fn new_session(bin: &Path, cwd: &Path, env: &[(&str, String)]) -> Res
     new_session_with(bin, cwd, env, None, &session_name)
 }
 
-/// 앱 세션 이름 (와이어 v30, ticket plugin-apps) — `app <플러그인 id>/<앱 id>`, 충돌이면 뒤에 번호. tmux 는 세션 이름에
-/// '.'·':' 를 허용하지 않아 '-' 로 바꾼다 (id 는 ENV_APP 표식이 원본이라 이름은 표시용)
-pub(crate) fn app_session_name(app: &str, n: u32) -> String {
+/// 서비스 세션 이름 (와이어 v30 앱·v33 서비스) — `<prefix> <플러그인 id>/<서비스 id>` (prefix 는 앱이면 app, 서비스면 svc),
+/// 충돌이면 뒤에 번호. tmux 는 세션 이름에 '.'·':' 를 허용하지 않아 '-' 로 바꾼다 (id 는 ENV_APP 표식이 원본이라 이름은 표시용)
+pub(crate) fn app_session_name(prefix: &str, app: &str, n: u32) -> String {
     let safe: String = app.chars().map(|c| if matches!(c, '.' | ':') { '-' } else { c }).collect();
-    if n == 1 { format!("app {safe}") } else { format!("app {safe} {n}") }
+    if n == 1 { format!("{prefix} {safe}") } else { format!("{prefix} {safe} {n}") }
 }
 
 /// new_session 본체 — name_of(n) 이 n 번째 시도의 이름, program 이 있으면 셸 대신 그 명령을 첫 pane 에서 돈다
@@ -294,7 +304,12 @@ pub(crate) fn new_session_with(
             c.args(prog);
         }
         match out_text(c.output().map_err(err)?) {
-            Ok(id) => return Ok((id, name)),
+            Ok(id) => {
+                // 새 세션의 id 는 캐시에서 잊는다 — 서버가 마지막 세션과 함께 내려갔다 다시 뜨면 id 가 $0 부터 다시 매겨져
+                // 같은 초 안에 만든 세션이 (id, 생성 시각) 키로 옛 세션의 환경을 물려받는다 (서비스 stop 직후 start 실측)
+                env_cache_forget(&id);
+                return Ok((id, name));
+            }
             Err(e) if e.contains("duplicate session") => last = e,
             Err(e) => return Err(e),
         }
@@ -427,7 +442,7 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
     let keys: Vec<(&str, &str)> = rows.iter().map(|f| (f[0], f[4])).collect();
     let envs = envs_cached_on(bin, sock, &keys).await?;
     for (f, env) in rows.into_iter().zip(envs) {
-        let (r, deck, group, deck_name, app, url) = match env {
+        let (r, deck, group, deck_name, app, url, service) = match env {
             Ok(s) => (
                 env_value(&s, ENV_ROOT),
                 deck_of(&s, f[0]),
@@ -435,13 +450,14 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
                 env_value(&s, ENV_DECK),
                 env_value(&s, ENV_APP),
                 env_value(&s, ENV_APP_URL),
+                service_of(&s),
             ),
             Err(e) => {
                 // "unknown variable" = 우리 것이 아닌 세션(정상 제외). 그 외(ls 뒤 사라짐 등)는 목록 누락의 단서라 기록
                 if !e.contains("unknown variable") {
                     eprintln!("superlite-daemon: tmux show-environment {} 실패: {e}", f[0]);
                 }
-                (None, f[0].to_string(), None, None, None, None)
+                (None, f[0].to_string(), None, None, None, None, Value::Null)
             }
         };
         let Some(r) = r else {
@@ -466,6 +482,7 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
             "group": group,
             "app": app,
             "url": url,
+            "service": service,
         }));
     }
     diag.push(format!(
@@ -478,6 +495,19 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
 /// show-environment 전체 출력에서 변수 하나의 값 — 없거나 해제 표기(`-NAME`)면 None
 fn env_value(env: &str, key: &str) -> Option<String> {
     env.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(str::to_string))
+}
+
+/// 서비스 선언 (와이어 v33) {unit, owner, lifetime, channel, address, host, kind} — ENV_APP 표식 세션만, 아니면 null.
+/// 값이 없는 칸은 null (v30 앱 세션은 전부 null — service 모듈이 기본값으로 읽는다)
+fn service_of(env: &str) -> Value {
+    if env_value(env, ENV_APP).is_none() {
+        return Value::Null;
+    }
+    json!({
+        "unit": env_value(env, ENV_SVC_UNIT), "owner": env_value(env, ENV_SVC_OWNER),
+        "lifetime": env_value(env, ENV_SVC_LIFETIME), "channel": env_value(env, ENV_SVC_CHANNEL),
+        "address": env_value(env, ENV_SVC_ADDRESS), "host": env_value(env, ENV_SVC_HOST), "kind": env_value(env, ENV_SVC_KIND),
+    })
 }
 
 /// 세션의 덱 id (와이어 v29) — ENV_DECK_ID, 없으면 옛 카드의 ENV_HOST(호환), 그것도 없으면 자기 id (혼자인 덱)
@@ -636,6 +666,14 @@ pub(crate) async fn set_group(bin: &Path, id: &str, group: Option<&str>) -> Resu
         None => c.args(["set-environment", "-u", "-t", id, ENV_GROUP]),
     };
     let o = c.output().await.map_err(err)?;
+    env_cache_forget(id);
+    out_text(o).map(|_| ())
+}
+
+/// 세션의 덱 id 를 적는다 (와이어 v34, ticket card-ledger-daemon) — 소속의 원본은 상태 보관소이고, 이 변수는 옛 빌드가 읽도록
+/// 적어 두는 사본이다 (store::mirror)
+pub(crate) async fn set_deck_id(bin: &Path, id: &str, deck: &str) -> Result<(), String> {
+    let o = async_command(bin)?.args(["set-environment", "-t", id, ENV_DECK_ID, deck]).output().await.map_err(err)?;
     env_cache_forget(id);
     out_text(o).map(|_| ())
 }

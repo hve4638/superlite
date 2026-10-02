@@ -19,6 +19,8 @@ export interface TerminalInstance {
   /** tmux 세션 확정 대기 (ticket superlite-card-control) — termTmux 가 오면 {id,name}, plain 대체·spawn 실패면 reject.
    *  `superlite card new` 가 새 카드의 세션 id 를 알아 등록·초기 명령을 넣는 데 쓴다 (onTmux 슬롯은 register 가 이미 차지) */
   ready: Promise<{ id: string; name: string }>;
+  /** 이 창이 새로 만든 터미널이다 (attach·인수가 아니다) — tmux 세션이 확정되면 덱 모델(model/decks)이 보관소에 등록하고 지운다 */
+  fresh?: boolean;
   /** 바닥 신호 (ticket agent-hooks-status, model/agent) — 보이지 않는 동안 출력이 왔다 / BEL 이 왔다. 보거나 입력하면 지운다 */
   activity?: boolean;
   bell?: boolean;
@@ -55,7 +57,7 @@ export function setTerminalSerializer(fn: (id: number) => string | null): void {
 let nextId = 1;
 
 /** 탭을 열 자리 — 그룹·index (창 간 드롭 위치), host 면 그 탭(id)의 카드. 없으면 활성 그룹 끝 */
-export type TerminalTabAt = { groupId?: number; index?: number; host?: string };
+export type TerminalTabAt = { groupId?: number; index?: number; host?: string; quiet?: boolean };
 
 /** 카드 알림의 동작 버튼 하나 — 누르면 항목이 사라지고 run (ticket card-notification-center). primary 는 강조(파랑),
  *  danger 는 되돌릴 수 없는 동작(빨강 — 닫기 요청의 삭제, 사용자 지시 2026-09-23) */
@@ -109,6 +111,15 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
 
   editorsM.setTerminalCloser((term) => disposeTerminal(term));
 
+  /** 상태 보관소(와이어 v34, ticket deck-card-model)를 쓰는가 — 터미널 소속·순서·그룹·덱 이름의 원본이 보관소다. tmux 를 쓰지 않는
+   *  데몬의 터미널은 보존되지 않아(데몬이 등록을 거절한다) 종전 경로 그대로 */
+  const storeOn = (): boolean => backend.storeSnapshot !== undefined && state.mode === 'tmux';
+  /** tmux 세션이 확정된 인스턴스 — 덱 모델(model/decks)이 덱 열쇠 입양·보관소 등록에 쓴다 (createDecks 가 건다) */
+  let tmuxHook: ((inst: TerminalInstance) => void) | null = null;
+  function onTmuxReady(fn: (inst: TerminalInstance) => void): void {
+    tmuxHook = fn;
+  }
+
   // 에이전트 상태·바닥 신호 (ticket agent-hooks-status) — tmux 세션 id 단위, 표시는 배지뿐
   const agent = createAgentStatus(backend, editorsM, terminals, () => closeRequested);
   /** 이 모듈이 활성 세션의 것인가 — 플러그인 버스에는 활성 세션의 사건만 낸다 */
@@ -134,11 +145,37 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
    *  카드(at.host)면 그 탭의 터미널이 속한 덱 id 를 넘긴다 (와이어 v29) — 새 세션 환경에 남아 같은 덱의 카드가 된다.
    *  탭이 터미널이 아니면(파일 탭의 카드) 덱이 없어 넘기지 않는다 — 그 세션은 혼자인 새 덱 */
   function createTerminal(at?: TerminalTabAt, opts: { cwd?: string } = {}): TerminalInstance {
-    const tmuxId = at?.host !== undefined ? tabTmuxOf(at.host) : undefined;
-    const deck = tmuxId !== undefined ? deckOf(tmuxId) : undefined;
+    // 보관소 덱 열쇠가 있는 덱 탭이면 그 열쇠 — 새 세션 환경에 남아 보관소 맞추기(reconcile)도 같은 덱으로 들인다
+    const key = at?.host !== undefined ? deckKeyOf(at.host) : undefined;
+    const tmuxId = key === undefined && at?.host !== undefined ? tabTmuxOf(at.host) : undefined;
+    const deck = key ?? (tmuxId !== undefined ? deckOf(tmuxId) : undefined);
     const inst = register(backend.createTerminal(80, 24, undefined, opts.cwd, deck), 'bash', undefined, at);
-    if (deck !== undefined) void inst.ready.then(() => ensureDeck(deck)).catch((e: unknown) => notify('error', `Deck name: ${errText(e)}`));
+    inst.fresh = true;
+    if (deck !== undefined && !storeOn()) void inst.ready.then(() => ensureDeck(deck)).catch((e: unknown) => notify('error', `Deck name: ${errText(e)}`));
     return inst;
+  }
+
+  /** 탭 id 의 덱 탭이 가진 보관소 덱 열쇠 — 없으면 undefined */
+  function deckKeyOf(tabId: string): string | undefined {
+    for (const g of editorsM.editors.groups) {
+      const t = g.tabs.find((x) => x.id === tabId);
+      if (t) return t.kind === 'deck' ? t.key : undefined;
+    }
+    return undefined;
+  }
+
+  /** 인스턴스의 tmux 세션 id — 확정 전이면 붙는 중인 세션 (attaching) */
+  function tmuxIdOf(id: number): string | undefined {
+    const inst = terminals.list.find((t) => t.id === id);
+    if (inst?.tmux) return inst.tmux.id;
+    for (const [tmuxId, i] of attaching) if (i.id === id) return tmuxId;
+    return undefined;
+  }
+
+  /** 덱 탭 자리에 tmux 세션을 카드로 붙인다 (덱 모델의 맞추기 — 같은 세션이 이 창의 다른 자리에 열려 있어도 새로 붙는다) */
+  function attachCard(tmuxId: string, at: TerminalTabAt): TerminalInstance {
+    const info = state.list.find((t) => t.id === tmuxId);
+    return attachOne(info ?? ({ id: tmuxId, name: tmuxId } as TerminalInfo), at);
   }
 
   /** 세션의 덱 id — 목록이 모르면(방금 만들어 폴링 전) 자기 id (혼자인 덱은 덱 id 가 곧 세션 id 다) */
@@ -174,8 +211,9 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
 
   /** 덱 이름 바꾸기 (사이드바 행의 Rename) — 세션 이름은 그대로, 탭 제목은 syncTitles 가 따라간다 */
   async function renameDeck(deck: string, name: string): Promise<void> {
-    if (!backend.renameDeck) throw new Error('이 세션의 백엔드는 덱 이름을 지원하지 않는다');
-    await backend.renameDeck(deck, name);
+    if (storeOn()) await backend.storeDeckRename!(deck, name);
+    else if (!backend.renameDeck) throw new Error('이 세션의 백엔드는 덱 이름을 지원하지 않는다');
+    else await backend.renameDeck(deck, name);
     await refreshTerminals();
   }
 
@@ -188,8 +226,9 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
         t.title = t.tmux.name;
         editorsM.renameTerminalTab(t.id, t.title);
       }
+      // 보관소 덱 열쇠가 있는 덱 탭의 이름은 덱 모델이 보관소에서 맞춘다
       const seat = hostTabFor(t.id);
-      if (seat) editorsM.setDeckName(seat.tabId, state.list.find((x) => x.id === t.tmux!.id)?.deckName ?? null);
+      if (seat && deckKeyOf(seat.tabId) === undefined) editorsM.setDeckName(seat.tabId, state.list.find((x) => x.id === t.tmux!.id)?.deckName ?? null);
     }
   }
   /** 탭 id 의 터미널 세션 id — 덱 탭이면 첫 터미널 카드의 세션 (새 카드가 그 덱에 들어간다), 아니면 undefined */
@@ -258,6 +297,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
    *  붙는다 (사용자 결정 2026-09-22). 이미 이 창에 열린 것은 건너뛰고, 다 붙인 뒤 보이는 것은 처음 연 카드로 되돌린다 —
    *  마지막에 붙은 카드가 화면을 가져가지 않게. 복원(workspaceState)도 저장된 카드를 앉힌 뒤 빠진 구성원을 이것으로 채운다 */
   function attachDeck(deck: string, instId: number): void {
+    if (storeOn()) return; // 보관소가 있으면 덱 모델의 맞추기가 구성원을 데려온다
     const seat = hostTabFor(instId);
     if (!seat) return;
     let added = false;
@@ -304,6 +344,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
         state.error = null;
         void refreshTerminals();
         ready.resolve(info);
+        tmuxHook?.(r);
       } else {
         state.error = error ?? 'tmux 실패';
         notify('warning', `tmux 를 쓸 수 없어 일반 터미널로 엽니다: ${state.error}`);
@@ -549,26 +590,17 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
       disposeTerminal(id);
       return;
     }
-    if (localStorage.getItem(KILL_NO_CONFIRM_KEY) === '1') {
-      void killListed(inst.tmux.id);
-      return;
-    }
-    void askKill(inst.tmux.id);
-  }
-  /** 강제 종료 확인 — 탭 닫기는 detach 라 세션이 남지만 이것은 tmux 세션을 죽인다.
-   *  보조 버튼 "종료, 다시 묻지 않기" 가 종전 체크박스를 대신한다 (OS 다이얼로그에 체크박스가 없다) */
-  async function askKill(tmuxId: string): Promise<void> {
-    const choice = await confirm({ message: '터미널을 정말 종료하시겠습니까?', confirmLabel: '종료', secondaryLabel: '종료, 다시 묻지 않기' });
-    if (choice === 'cancel') return;
-    if (choice === 'secondary') localStorage.setItem(KILL_NO_CONFIRM_KEY, '1');
-    await killListed(tmuxId);
+    const tmuxId = inst.tmux.id;
+    void confirmKill().then((ok) => { if (ok) void killListed(tmuxId); });
   }
 
   /** tmux 세션 하나 종료 — 이 창의 그 탭·카드도 닫는다 (클라이언트는 어차피 서버가 끊는다). 덱의 다른 카드는 산다 — 탭 자리를
    *  덱의 마지막 카드였으면 덱 탭도 사라진다 (closeTerminalTabs → closeCard) */
   async function killListed(tmuxId: string): Promise<void> {
     try {
-      await backend.killTerminal?.(tmuxId);
+      // 보관소의 card 면 card 제거 — 데몬이 tmux 세션을 끝내고 모든 프런트에 cardRemoved 를 방송한다. 보관소가 모르면 종전대로
+      const removed = storeOn() ? await backend.storeCardRemove!(tmuxId, 'close') : null;
+      if (removed === null) await backend.killTerminal?.(tmuxId);
     } catch (e) {
       notify('error', `Kill terminal: ${errText(e)}`);
     }
@@ -581,7 +613,9 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   async function killDeck(deck: string): Promise<void> {
     const gone = new Set(membersOf(deck).map((t) => t.id));
     try {
-      await backend.killDeck?.(deck);
+      // 보관소의 deck 이면 deck 통째 제거 (터미널 아닌 보존 card 포함, 데몬이 tmux 세션도 끝낸다). 보관소가 모르면 종전대로
+      const removed = storeOn() ? await backend.storeDeckRemove!(deck) : [];
+      if (removed.length === 0) await backend.killDeck?.(deck);
     } catch (e) {
       notify('error', `Kill deck: ${errText(e)}`);
     }
@@ -597,8 +631,12 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   /** 여러 카드의 그룹을 한 번에 (그룹 이름 변경·그룹 통째 해제) — 목록 갱신은 마지막 한 번. 갱신은 세션 수만큼
    *  프로세스를 띄우는 무거운 조회라 카드마다 부르면 그만큼 느려진다 */
   async function groupListedMany(tmuxIds: string[], group: string | null): Promise<void> {
-    if (!backend.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
-    for (const id of tmuxIds) await backend.groupTerminal(id, group);
+    if (storeOn()) {
+      for (const id of tmuxIds) await backend.storeCardUpdate!(id, { group });
+    } else {
+      if (!backend.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
+      for (const id of tmuxIds) await backend.groupTerminal(id, group);
+    }
     await refreshTerminals();
   }
 
@@ -649,7 +687,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   });
 
   return {
-    terminals, state, agent, createTerminal, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
+    terminals, state, agent, storeOn, onTmuxReady, tmuxIdOf, attachCard, createTerminal, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
     refreshTerminals, listTerminalsFor, requestKill, killListed, killDeck, renameListed, renameDeck, groupListed, groupListedMany, hostTabFor, requestClose,
     noticesOf, isNoticesCollapsed, setNoticesCollapsed, runNotice, pushNoticeFor,
   };
@@ -663,6 +701,17 @@ function clampTerminalZoom(percent: number): number {
   const snapped = Math.round(percent / EDITOR_ZOOM_STEP) * EDITOR_ZOOM_STEP;
   return Math.min(EDITOR_ZOOM_MAX, Math.max(EDITOR_ZOOM_MIN, snapped));
 }
+/** 강제 종료 확인 — 탭 닫기는 detach 라 세션이 남지만 이것은 tmux 세션을 죽인다. 보존 card 제거(card x·deck Ctrl+x)도 이 확인을
+ *  쓴다 (ticket deck-card-model, 사용자 확정 2026-09-26). "다시 묻지 않기" 를 골랐으면(localStorage) 묻지 않고 true.
+ *  보조 버튼 "종료, 다시 묻지 않기" 가 종전 체크박스를 대신한다 (OS 다이얼로그에 체크박스가 없다) */
+export async function confirmKill(message = '터미널을 정말 종료하시겠습니까?'): Promise<boolean> {
+  if (localStorage.getItem(KILL_NO_CONFIRM_KEY) === '1') return true;
+  const choice = await confirm({ message, confirmLabel: '종료', secondaryLabel: '종료, 다시 묻지 않기' });
+  if (choice === 'cancel') return false;
+  if (choice === 'secondary') localStorage.setItem(KILL_NO_CONFIRM_KEY, '1');
+  return true;
+}
+
 /** 카드·에이전트 이름 규칙 (사용자 결정 2026-09-24) — `@` 로 시작할 수 없다: `@N`·`@this`·`@parent` 가 동사의 id·지칭이라 이름과
  *  첫 글자로 갈린다 (host.ts pubId·refId). 위반이면 이유 문자열, 아니면 null */
 export function cardNameError(name: string): string | null {

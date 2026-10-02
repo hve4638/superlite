@@ -598,6 +598,7 @@ fn spawn_term(
         .lock()
         .unwrap()
         .insert(id, Term { input, master: pty.master, child, flow: flow.clone(), budget, route: route.clone(), detach, tty, tmux_id, attached_at: std::time::Instant::now() });
+    let root_owned = root.to_path_buf();
     // WHY: portable-pty 의 reader 는 블로킹 — 전용 스레드에서 읽어 writer 채널로 넘긴다
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -638,6 +639,8 @@ fn spawn_term(
             msg["code"] = json!(c);
         }
         sink_send(&sink, msg.to_string(), false);
+        // 셸이 스스로 끝나 tmux 세션이 사라졌으면 상태 보관소의 card 도 지운다 (와이어 v34 — 'exited')
+        crate::store::term_ended(&root_owned);
     });
     Ok(())
 }

@@ -12,6 +12,7 @@ import type {
   NotifyAction, OpenViewOpts, PluginCommands, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, Severity, SettingItem, SettingsSection, SidebarItem,
 } from '../../../plugin-api';
 import { createStorage, onPluginDeactivate, plugins } from './plugin';
+import { ctx } from './ctx';
 import { wakePlugins } from './pluginBus';
 import { baseName, editors, insertTab, openCardInDeck, setActiveCard, setActiveTab, setViewOpener, type PluginTab, type Tab, type TabHolder } from './editors';
 import { registerCommand, unregisterCommands } from './commands';
@@ -83,8 +84,15 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
     kind: 'plugin', id, path: '', name: opts?.title ?? def.title ?? viewId, dirty: false, preview: false,
     pluginId, viewId, ...(state !== undefined ? { state } : {}), ...(def.icon !== undefined ? { icon: def.icon } : {}),
   };
-  if (opts?.as === 'card') openCardInDeck(tab, opts.deck);
-  else insertTab(tab);
+  if (opts?.as === 'card') {
+    // 보존 card (ticket deck-card-model) — 덱에 앉힌 뒤 상태 보관소에 등록한다 (같은 deck 을 연 모든 자리에 나타난다)
+    if (opts.preserve) tab.preserve = true;
+    openCardInDeck(tab, opts.deck);
+    if (opts.preserve) {
+      const placed = findTab(id);
+      if (placed?.tab.kind === 'plugin') ctx().decks.preservePluginCard(placed.tab, opts.key);
+    }
+  } else insertTab(tab);
 }
 
 /** files glob 이 맞는 뷰로 path 를 연다 (탭, state {path}, key path) — editors.openFile 의 훅이자 api.views.openFor */

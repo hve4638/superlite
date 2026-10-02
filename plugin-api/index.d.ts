@@ -14,8 +14,10 @@ export interface PluginManifest {
   activate?: string[];
   /** 먼저 activate 되어야 하는 플러그인 id — plugins.get(id) 로 그 반환값을 받는다 */
   depends?: string[];
-  /** 데몬이 띄우는 앱 백엔드 정의 (plugin-apps) */
+  /** 데몬이 띄우는 앱 백엔드 정의 (plugin-apps) — "workspace·stdio·persistent" 서비스의 축약형 */
   apps?: PluginAppDef[];
+  /** 데몬이 띄우는 백그라운드 서비스 정의 (ticket background-service, 와이어 v33) */
+  services?: PluginServiceDef[];
   /** 정적 기여 (테마·문법·스니펫, VS Code 와 같은 키·값 모양) — 지금은 파싱만 한다 */
   contributes?: Record<string, unknown>;
 }
@@ -67,6 +69,88 @@ export interface PluginApps {
   stop(id: string): Promise<void>;
   list(): Promise<AppInfo[]>;
   connect(id: string): AppConnection;
+}
+
+// ---- 백그라운드 서비스 (ticket background-service, 와이어 v33, 사용자 결정 2026-09-25). 매니페스트 services[] 의 프로세스를 데몬이
+//      tmux 세션 안에서 띄운다 — superlite 를 재시작해도 산다 (Windows 는 데몬 자식으로 폴백). 앱(apps[])과 달리 공유 범위·수명·
+//      통로를 고른다. start 는 attach-or-start(이미 돌면 그것에 붙는다), 연결을 닫는 것은 detach 이고 프로세스는 stop 이 죽인다
+
+/** 공유 범위 — machine: 머신(데몬)에 하나, workspace: 워크스페이스마다 하나, card: 카드마다 하나 (opts.owner 가 카드 id) */
+export type ServiceUnit = 'machine' | 'workspace' | 'card';
+/** 수명 — persistent: stop·자진 종료로만 끝남, transient: 연결이 모두 끊기고 10초 뒤 끝남, owned: card 단위 전용 — 그 카드가
+ *  제거될 때 끝남 */
+export type ServiceLifetime = 'persistent' | 'transient' | 'owned';
+/** 통로 — stdio: JSON 한 줄씩(send·onMessage), uds·tcp: 서비스가 listen 하는 소켓에 데몬이 붙어 바이트를 그대로 중계
+ *  (write·onData). 원격 워크스페이스도 원격 데몬이 중계한다 */
+export type ServiceChannel = 'stdio' | 'uds' | 'tcp';
+
+export interface PluginServiceDef {
+  id: string;
+  /** 데몬이 띄울 셸 명령 — unix 는 `$SHELL -lc`, Windows 는 `cmd /C`. 서비스는 해석된 소켓 주소를 SUPERLITE_SERVICE_ADDRESS 로 받는다 */
+  command: string;
+  /** 기본 workspace */
+  unit?: ServiceUnit;
+  /** 기본 persistent */
+  lifetime?: ServiceLifetime;
+  /** 기본 stdio */
+  channel?: ServiceChannel;
+  /** uds 면 소켓 경로(`~/`·cwd 상대 허용), tcp 면 포트 또는 host:port */
+  address?: string;
+  /** 작업 폴더 (데몬 머신의 절대 경로). 없으면 workspace·card 는 워크스페이스 root, machine 은 플러그인의 backend/ (원격 세션이면
+   *  원격에 올린 사본) */
+  cwd?: string;
+}
+
+/** 살아 있는 서비스 하나 — id 는 tmux 세션 id (Windows 폴백은 "pid:N"), name 은 세션 이름, root 는 기동한 워크스페이스, owner 는
+ *  card 단위의 카드 id, address 는 해석된 소켓 주소(stdio 는 null), connected 는 데몬이 서비스 헬퍼에 붙어 있는가 */
+export interface ServiceInfo {
+  plugin: string;
+  service: string;
+  unit: ServiceUnit;
+  owner: string | null;
+  lifetime: ServiceLifetime;
+  channel: ServiceChannel;
+  address: string | null;
+  kind: 'app' | 'service';
+  id: string;
+  name: string;
+  root: string;
+  url: string | null;
+  connected: boolean;
+  /** unix ms */
+  created: number;
+}
+
+/** 서비스 연결 — 소켓 통로면 write·onData, stdio 통로면 send·onMessage. close 는 detach (서비스는 산다). onClose 는 서비스 종료·
+ *  소켓 닫힘·백엔드 연결 끊김 때 한 번 (error 는 사유, detach 면 null) */
+export interface ServiceConnection {
+  readonly channel: ServiceChannel;
+  write(data: Uint8Array | string): Promise<void>;
+  send(message: unknown): Promise<void>;
+  onData(cb: (data: Uint8Array) => void): () => void;
+  onMessage(cb: (message: unknown) => void): () => void;
+  onClose(cb: (error: string | null) => void): () => void;
+  close(): Promise<void>;
+}
+
+/** owner 는 unit 이 card 일 때의 카드 id (플러그인 탭이면 `plugin:<pluginId>/<viewId>[:key]`) */
+export interface ServiceOptions {
+  owner?: string;
+}
+
+/** api.services — id 는 이 플러그인 매니페스트 services[].id. 활성 세션의 데몬(원격이면 원격)에 띄운다 */
+export interface PluginServices {
+  /** attach-or-start — 이미 돌면 그것(started false), 없으면 띄운다 */
+  start(id: string, opts?: ServiceOptions): Promise<ServiceInfo & { started: boolean }>;
+  stop(id: string, opts?: ServiceOptions): Promise<void>;
+  /** 이 플러그인의 살아 있는 서비스 (앱 제외) */
+  list(): Promise<ServiceInfo[]>;
+  /** stdio 서비스 stdin 에 JSON 한 줄 */
+  send(id: string, message: unknown, opts?: ServiceOptions): Promise<void>;
+  /** 떠 있는 서비스에 붙는다 (띄우지 않는다) — 준비될 때까지 기다린다: stdio 는 헬퍼 연결, 소켓은 접속 성공 (timeoutMs 기본 10초) */
+  connect(id: string, opts?: ServiceOptions & { timeoutMs?: number }): Promise<ServiceConnection>;
+  /** start 뒤 connect — 대부분의 플러그인은 이것 하나로 쓴다 */
+  open(id: string, opts?: ServiceOptions & { timeoutMs?: number }): Promise<ServiceConnection>;
 }
 
 export type Severity = 'info' | 'warning' | 'error';
@@ -165,6 +249,23 @@ export interface PluginViewCtx {
   setIcon(codicon: string): void;
   /** 탭·카드 라벨 옆 상태 배지 (짧은 글자·숫자). null 이면 없앤다 */
   setBadge(badge: string | number | null): void;
+  /** 이 뷰가 든 card 의 창과 무관한 id (ticket deck-card-model) — 보존 card 는 보관소가 발급한 id, 비보존은 탭 id. api.services 의
+   *  owner 와 같은 값이라 그대로 넘기면 card 가 제거될 때 그 서비스가 끝난다. 보존 card 는 등록이 끝나기 전 mount 되면 탭 id 일 수 있다.
+   *  사이드바는 null */
+  card: string | null;
+  /** card 의 state 공유 (storage 꼴) — 같은 card 를 연 모든 창·탭이 같은 값을 본다. 보존 card 는 상태 보관소에 두어 창이 닫혀도 남고,
+   *  card 가 제거되면 지워진다. 비보존 card 는 그 창 안 메모리라 창이 닫히면 사라진다 — 복원해야 할 값은 setState 에 둔다. value null 은
+   *  삭제, JSON 값만. 사이드바는 null */
+  shared: SharedState | null;
+}
+
+/** PluginViewCtx.shared — card 단위 공유 state */
+export interface SharedState {
+  get(key: string): Promise<unknown>;
+  all(): Promise<Record<string, unknown>>;
+  set(key: string, value: unknown): Promise<void>;
+  /** 다른 자리(이 창 포함)의 set 을 듣는다 — 반환은 해제 함수 */
+  on(cb: (key: string, value: unknown) => void): () => void;
 }
 
 export interface PluginViewDef {
@@ -189,6 +290,10 @@ export interface OpenViewOpts {
   deck?: string;
   /** 새로 열리는 탭·카드의 제목 — 없으면 뷰의 title, 그것도 없으면 뷰 id */
   title?: string;
+  /** as:'card' — 보존 card (ticket deck-card-model, 기본 false). 상태 보관소에 등록되어 같은 deck 을 연 모든 자리에 보이고, deck 을 x 로
+   *  닫아도 남는다 (Sessions 뷰에서 다시 연다). 화면은 보관하지 않는다 — card.hidden·card.shown 을 듣고 다시 그린다. 제거는 사용자의
+   *  card x·deck Ctrl+x 뿐이다 */
+  preserve?: boolean;
 }
 
 export interface PluginViews {
@@ -294,7 +399,7 @@ export interface ProcResult {
 
 /** 한 번 실행하고 끝나는 셸 명령 (ticket orchestration-plugin, decision/plugin-architecture "후속 후보" 의 api.proc, 와이어 v31).
  *  활성 세션의 데몬 머신(원격이면 원격)에서 로그인 셸(`$SHELL -lc`, Windows `cmd /C`)로 돌리고 출력을 통째로 돌려준다 —
- *  TMUX 는 빼고 넘긴다. 상주 프로세스가 필요하면 apps(앱 백엔드). 종료 코드가 0 이 아니어도 거부하지 않는다 — code 를 본다.
+ *  TMUX 는 빼고 넘긴다. 상주 프로세스가 필요하면 services(백그라운드 서비스) 또는 apps(앱 백엔드). 종료 코드가 0 이 아니어도 거부하지 않는다 — code 를 본다.
  *  타임아웃·stdin·스트리밍은 없다 */
 export interface PluginProc {
   run(command: string, opts?: { cwd?: string }): Promise<ProcResult>;
@@ -332,7 +437,14 @@ export type PluginEvent =
   | { kind: 'terminal.exit'; term: number; tmuxId?: string; code: number | null }
   | { kind: 'plugin.activated'; id: string }
   | { kind: 'app.started'; id: string }
-  | { kind: 'app.stopped'; id: string };
+  | { kind: 'app.stopped'; id: string }
+  /** card 제거 (ticket deck-card-model) — card 는 창과 무관한 id(서비스 owner), deck 은 보관소 deck 열쇠(보존 card 가 없는 deck 은 덱 탭
+   *  id). reason: close(card x)·deck-close(deck Ctrl+x)·cleanup(deck 을 x 로 닫아 그 자리의 비보존 card 가 사라짐)·exited(card 가 감싼
+   *  프로세스 — 터미널의 tmux 세션 등 — 가 스스로 끝남) */
+  | { kind: 'card.removed'; card: string; deck: string; cardKind: string; pluginId?: string; reason: 'close' | 'deck-close' | 'cleanup' | 'exited' }
+  /** 보존 card 의 deck 이 어느 창·탭에도 열려 있지 않게 됨 / 다시 열림 — superlite 는 화면을 보관하지 않는다 */
+  | { kind: 'card.hidden'; card: string; deck: string; cardKind: string; pluginId?: string }
+  | { kind: 'card.shown'; card: string; deck: string; cardKind: string; pluginId?: string };
 
 export type PluginEventKind = PluginEvent['kind'];
 export type PluginEventOf<K extends PluginEventKind> = Extract<PluginEvent, { kind: K }>;
@@ -370,6 +482,8 @@ export interface PluginApi {
   /** 동사 레지스트리 — `superlite <이름>` 으로 부르는 동사 등록·실행 (ticket plugin-verbs) */
   verbs: PluginVerbs;
   apps: PluginApps;
+  /** 백그라운드 서비스 (ticket background-service, 와이어 v33) */
+  services: PluginServices;
   /** 한 번 실행하고 끝나는 셸 명령 (와이어 v31, ticket orchestration-plugin) */
   proc: PluginProc;
   commands: PluginCommands;

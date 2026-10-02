@@ -16,7 +16,8 @@ import TerminalBadge from './TerminalBadge.vue';
 const props = defineProps<{ tab: Tab & { cards: NonNullable<Tab['cards']> }; groupId: number }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
 const scope = useSessionScope();
-const { editors, closeCard, moveCards, setActiveCard } = scope.ctx.editors;
+const { editors, moveCards, setActiveCard } = scope.ctx.editors;
+const decks = scope.ctx.decks;
 const {
   terminals, state: terminalState, groupListed: groupListedTerminal, groupListedMany: groupListedTerminals, killDeck: killDeckListed,
   renameListed: renameListedTerminal, requestKill: requestKillTerminal,
@@ -33,9 +34,16 @@ function tmuxOf(c: Tab): string | null {
   if (c.kind !== 'terminal') return null;
   return terminals.list.find((i) => i.id === c.term)?.tmux?.id ?? null;
 }
+/** 그룹 단위 id — 보관소의 보존 card(터미널·플러그인)는 그 id, 보관소가 없으면 tmux 세션 id */
+function gidOf(c: Tab): string | null {
+  const sid = c.kind === 'terminal' || c.kind === 'plugin' ? decks.sidOf(c) : undefined;
+  return sid !== undefined && decks.store.cards.has(sid) ? sid : tmuxOf(c);
+}
 function groupOf(c: Tab): string | null {
-  const id = tmuxOf(c);
-  return id === null ? null : (terminalState.list.find((t) => t.id === id)?.group ?? null);
+  const id = gidOf(c);
+  if (id === null) return null;
+  const sc = decks.store.cards.get(id);
+  return sc ? sc.group : (terminalState.list.find((t) => t.id === id)?.group ?? null);
 }
 
 const rows = computed<Row[]>(() => {
@@ -186,13 +194,14 @@ async function onDrop(): Promise<void> {
   if (!d || !next) return;
   if (d.kind === 'group') {
     moveCards(props.groupId, props.tab.id, next.order.filter((x) => next.group.get(x) === d.name && x !== props.tab.id), targetFor(next, next.order.filter((x) => next.group.get(x) === d.name)));
+    void decks.pushOrder(props.groupId, props.tab.id);
     return;
   }
   const card = props.tab.cards.tabs.find((c) => c.id === d.id);
   if (!card) return;
   const from = groupOf(card);
   const to = next.group.get(d.id) ?? null;
-  const tmuxId = tmuxOf(card);
+  const tmuxId = gidOf(card);
   if (to !== from && tmuxId !== null) {
     const choice = await confirm({
       message: to === null ? `Ungroup "${labelOf(card)}" from "${from}"?` : `Group "${labelOf(card)}" into "${to}"?`,
@@ -202,6 +211,7 @@ async function onDrop(): Promise<void> {
     if (choice !== 'confirm') return;
   }
   moveCards(props.groupId, props.tab.id, [d.id], targetFor(next, [d.id]));
+  void decks.pushOrder(props.groupId, props.tab.id);
   if (to !== from && tmuxId !== null) {
     pendingGroup.value = { id: d.id, group: to };
     await groupListedTerminal(tmuxId, to).catch(onGroupError);
@@ -224,8 +234,9 @@ function onCardMenu(e: MouseEvent, card: Tab): void {
     { label: 'Kill Deck', enabled: deck !== null && deckSize() > 1, run: () => deck !== null && void killDeckListed(deck).catch(onGroupError) },
   ]);
 }
-/** 이 탭의 덱 id — 탭 자신이나 카드 중 tmux 세션이 있는 첫 것으로 (목록이 모르면 null) */
+/** 이 탭의 덱 id — 보관소 덱 열쇠, 없으면 탭 자신이나 카드 중 tmux 세션이 있는 첫 것으로 (목록이 모르면 null) */
 function deckOf(): string | null {
+  if (props.tab.kind === 'deck' && props.tab.key !== undefined) return props.tab.key;
   for (const c of [props.tab, ...props.tab.cards.tabs]) {
     const id = tmuxOf(c);
     const info = id === null ? undefined : terminalState.list.find((t) => t.id === id);
@@ -235,13 +246,24 @@ function deckOf(): string | null {
 }
 function deckSize(): number {
   const deck = deckOf();
+  const sd = deck === null ? undefined : decks.store.decks.get(deck);
+  if (sd) return sd.cards.length;
   return deck === null ? 0 : terminalState.list.filter((t) => t.deck === deck).length;
+}
+
+// 목록 빈 곳 우클릭 (사용자 결정 2026-10-01) — 이 탭에 새 터미널 card. 행·그룹 헤더 위는 각자의 메뉴
+function onListMenu(e: MouseEvent): void {
+  if ((e.target as HTMLElement).closest('[data-card],[data-head]')) return;
+  e.preventDefault();
+  openContextMenu(e.clientX, e.clientY, [
+    { label: 'New Terminal Card', run: () => void scope.ctx.terminals.createTerminal({ groupId: props.groupId, host: props.tab.id }) },
+  ]);
 }
 
 // 그룹 헤더의 메뉴 — 그룹 자체를 다룬다 (이름 변경·통째 해제). 구성원은 tmux 세션이라 한 번에 고쳐 목록 갱신은 한 번
 const renamingGroup = ref<string | null>(null);
 function membersOf(group: string): string[] {
-  return props.tab.cards.tabs.filter((c) => groupOf(c) === group).map(tmuxOf).filter((id): id is string => id !== null);
+  return props.tab.cards.tabs.filter((c) => groupOf(c) === group).map(gidOf).filter((id): id is string => id !== null);
 }
 function onGroupMenu(e: MouseEvent, group: string): void {
   e.preventDefault();
@@ -276,11 +298,9 @@ function labelOf(c: Tab): string {
 // "다시 묻지 않기" 를 골랐으면 바로). 탭 자신의 행도 같다 — 죽으면 남은 카드가 탭을 잇는다. 덱에서 뺀 카드가 사이드바에 살아남지
 // 않는다. 터미널 아닌 카드(파일 등)는 종전대로 닫기만 (탭 자신인 파일 탭은 × 가 없다 — 탭 × 로)
 function onClose(card: Tab) {
-  if (card.kind === 'terminal') {
-    requestKillTerminal(card.term);
-    return;
-  }
-  closeCard(props.groupId, props.tab.id, card.id);
+  // 보존 card 는 확인창 뒤 보관소에서 제거(모든 자리에서 빠진다), 비보존은 이 자리에서 바로 (ticket deck-card-model). 보통 탭(파일 탭의
+  // 카드)은 덱이 아니라 같은 길 — 터미널이면 종료, 그 밖은 닫기
+  void decks.removeCard(props.groupId, props.tab.id, card.id);
 }
 function closable(row: { item: Tab; self: boolean }): boolean {
   return row.item.kind === 'terminal' || !row.self;
@@ -288,7 +308,7 @@ function closable(row: { item: Tab; self: boolean }): boolean {
 </script>
 
 <template>
-  <div class="card-list" :class="{ dragging: drag !== null }" @dragover="onDragOver" @drop.prevent="void onDrop()">
+  <div class="card-list" :class="{ dragging: drag !== null }" @dragover="onDragOver" @drop.prevent="void onDrop()" @contextmenu="onListMenu">
     <template v-for="row in rows" :key="row.kind === 'group' ? `g:${row.name}` : row.self ? '' : row.item.id">
       <div
         v-if="row.kind === 'group'"

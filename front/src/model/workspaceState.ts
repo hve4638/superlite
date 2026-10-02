@@ -50,6 +50,8 @@ export interface WorkspaceState {
     cards?: CardSet;
     /** 덱의 첫 터미널 카드 항목에 — 저장 시점에 이 카드가 덱의 활성 카드였다 (뒤 카드는 active 로 표시) */
     cardActive?: boolean;
+    /** 덱의 첫 터미널 카드 항목에 — 사용자가 토글한 card 바 표시 (editors.WithCards.cardBar) */
+    cardBar?: boolean;
   }[];
 }
 
@@ -94,6 +96,7 @@ function serialize(ctx: SessionCtx, sub: boolean): SubSnapshot {
             ...(g.activeTabId === t.id ? { active: true } : {}),
             ...(others.tabs.length ? { cards: others } : {}),
             ...(t.cards.activeTabId === first.id ? { cardActive: true } : {}),
+            ...(t.cardBar !== undefined ? { cardBar: t.cardBar } : {}),
           });
           for (const c of rest) {
             const tmux = tmuxOf(c.term);
@@ -282,6 +285,8 @@ export async function applyWorkspaceState(ctx: SessionCtx, s: WorkspaceState): P
           tabIdByTmux.set(t.tmux, seat);
           seatByDeck.set(info.deck, { tabId: seat, inst: inst.id });
           if (t.cards) ctx.editors.attachCards(seat, t.cards);
+          const seatTab = ctx.editors.hostOf(seat)?.tab;
+          if (seatTab && t.cardBar !== undefined) seatTab.cardBar = t.cardBar;
         }
         if (t.active && !isCard(t)) termActive.add(t.groupId);
       }

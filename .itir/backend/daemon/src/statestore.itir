@@ -1,0 +1,60 @@
+import { statestore_path, statestore_file, COMMIT } from '../../common/src'
+// crate::err·log_line·acquire_lock(main.rs) 참조
+import { err, log_line, acquire_lock } from '.'
+
+role: 상태 보관소 (statestore, ticket card-ledger-daemon — 사용자 결정 2026-09-30). 본 데몬과 별개의 프로세스(`--statestore` 모드)로, 본 데몬이 교체되어도 남아야 하는 상태를 파일에 보관한다 — 본 데몬은 빌드마다 주소가 갈려(build_id) 자주 교체되므로 그 메모리에 둔 것은 이어지지 않는다. 주소는 채널별 고정(common statestore_path)이라 옛·새 빌드의 본 데몬이 모두 이 하나에 요청한다 (쓰는 쪽이 하나). 넣는 기준: 이 호스트에서, 본 데몬 교체 뒤에도 남아야 하고, 다른 곳에 원본이 없는 상태만 — 터미널·서비스의 실행 상태(tmux 가 원본)는 넣지 않는다. 지금은 `cards` 구획(보존 card·deck)뿐. 보관소는 kind 를 해석하지 않고 tmux·서비스 모듈을 모른다 — 부작용은 본 데몬(store 모듈)이 한다. 저장은 JSON 파일 + schema, 쓰기는 임시 파일 + fsync + rename. 요청은 메모리에만 적용하고 바로 응답·알림하며, 파일은 쓰기 작업 하나가 모아 쓴다 (쓰는 동안 온 변경은 끝난 뒤 최신 상태로 한 번 더 — 디스크가 요청 경로에 없다, 사용자 결정 2026-10-01). 인계·유휴 종료는 쓰기를 마친 뒤 주소를 놓는다; 파일 전체를 Value 로 들고 고쳐 모르는 필드·구획을 보존한다 (필드 추가 위주의 하위 호환). 프로토콜은 줄 단위 JSON (계약: ws docs/ticket/card-ledger-daemon/PROTOCOL.md), 하위 호환을 지킨다. 인계: 새 버전이 옛 보관소에 hello 로 버전을 묻고 더 새것이면 handoff — 옛것은 쓰기를 멈추고 응답 뒤 주소·락을 놓는다. 같거나 더 옛것이면 물러난다. 수명: 연결 0 이 IDLE 지속되면 끝난다 (자료는 파일에, open 은 연결과 함께 사라지는 값)
+
+// 프로토콜 번호 1 — 하위 호환이 깨질 때만 올린다
+export val PROTO
+// 보관소 구현 버전 — 인계 판정. 동작·스키마를 바꾸면 올린다
+export val VERSION
+// 파일 스키마 버전 1
+val SCHEMA
+// 연결 0 으로 버티는 시간 10초
+val IDLE
+
+export fn connect(sock) -> Stream {
+  role: 보관소 주소에 접속 — unix socket / Windows named pipe. 보관소끼리의 교섭(negotiate)과 본 데몬의 store 모듈이 쓴다
+}
+fn migrate(file) -> file {
+  role: 옛 스키마를 지금 것으로 올린다 — 스키마 1 이 첫 버전이라 단계가 아직 없다. 파일 schema 가 더 크면 에러 (더 새 빌드의 보관소가 쓴 파일을 옛 버전이 망치지 않게 뜨지 않는다)
+}
+fn place(r, id, deck, index?) -> left_deck? {
+  role: card 를 deck 의 index 자리에 둔다 — 없는 deck 은 만든다 (옛 터미널 deck id 도 그대로 열쇠로 들어온다), 다른 deck 에 있었으면 거기서 뺀다
+}
+fn deck_ev(root, r, key) -> event {
+  role: deck 의 지금 모습 알림 — 비었으면 deck 을 지우고 {key, removed:true}. rev 가 붙는 알림은 하나마다 +1 (ev)
+}
+class Store {
+  role: 파일 내용 한 벌 {schema, cards: {nextId, roots: {<root>: {rev, decks: [{key, name, cards}], cards: {id: {kind, desc, deck, group}}, state: {id: {key: value}}}}}}. deck 열쇠(d<n>)와 card id(c<n>)는 nextId 하나에서 나와 파일 전체에서 유일하다 (card id 는 서비스 owner)
+  fn load(path) -> Store {
+    role: 읽고 migrate, root 마다 fix_root 로 칸의 형을 바로잡는다 (형이 틀린 칸의 unwrap panic 방지) — 없으면 빈 보관소, 해석 못 하는 파일은 .corrupt 로 옮기고 빈 보관소, 채워지지 않은 빈 deck 은 걷는다
+  }
+  fn apply(method, p) -> result_events_dirty {
+    role: 요청 하나 — snapshot·deckNew(알림 없음, 빈 deck 은 snapshot 에 없다, key 를 주면 그 열쇠로 — 있는 열쇠면 멱등)·deckRename·cardAdd(있는 id 면 고쳐 쓰기)·cardMove·cardUpdate·cardRemove(멱등, unpreserve 는 cardRemoved 없음)·deckRemove·stateGet·stateSet(알림에 rev 없음)
+  }
+}
+class Shared {
+  role: 프로세스 상태 — Store, 구독(연결 → root 들), open(각 프런트가 연 deck — (연결, 프런트 id) → (root, 열쇠들), 메모리만), stopping(인계 중 — 이후 요청은 "handoff" 에러)
+  fn request(conn, tx, method, p) -> result {
+    role: hello·handoff(더 새 버전에만)·subscribe·openDecks(합집합이 바뀌면 open 알림 — rev 는 올리지 않는다)·그 밖은 Store.apply 뒤 dirty 표시·쓰기 작업 깨우기·구독자 방송 (디스크를 기다리지 않는다). snapshot 에 open 을 붙인다
+  }
+  fn drop_conn(conn) {
+    role: 연결 소실 — 구독과 그 연결의 open 을 버리고 바뀐 root 에 open 알림
+  }
+}
+fn write_file(path, bytes) {
+  role: 임시 파일 쓰기 + fsync + rename + 폴더 fsync (Windows 는 폴더 fsync 없음) — 프로세스 사망·전원 장애 모두 옛것이거나 새것
+}
+fn flush(shared, gate) {
+  role: 쌓인 변경(dirty)을 파일에 쓴다 — gate 가 쓰기를 하나로 줄 세운다. 실패하면 dirty 를 되살린다 (쓰기 작업이 1초 뒤 다시)
+}
+fn negotiate(sock, version) -> bool {
+  role: 고정 주소의 옛 보관소와 교섭 — 프로토콜이 다르면 물러난다, 없거나 인계받았으면 true, 같거나 더 새 보관소가 있으면 false
+}
+export fn run(sock, file, version, idle) {
+  role: 보관소 본체 — negotiate, 락(인계를 내준 쪽이 놓을 때까지 3초 대기), Store.load, listen, 연결마다 serve_conn. 인계를 내주거나 유휴면 소켓을 지우고 돌아온다. 주소·파일·버전·유휴를 인자로 받는다 (테스트가 한 프로세스에서 두 버전을 띄운다)
+}
+export fn main_mode() {
+  role: `--statestore` 모드 — common statestore_path·statestore_file, VERSION, IDLE 로 run
+}

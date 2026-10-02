@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
 import type { Tab } from '../../model/editors';
-import { activeGroup, closeTab, editors, saveActive, setActiveTab } from '../../model/editors';
+import { activeGroup, editors, saveActive, setActiveTab } from '../../model/editors';
+import { closeTabOrDeck } from '../../model/decks';
 import TerminalPane from './TerminalPane.vue';
 import EditorPane from './EditorPane.vue';
 import DiffPane from './DiffPane.vue';
@@ -31,7 +32,7 @@ function select(t: Tab): void {
   if (t.id !== group.value.activeTabId) setActiveTab(group.value.id, t.id);
 }
 function close(t: Tab): void {
-  closeTab(group.value.id, t.id);
+  void closeTabOrDeck(group.value.id, t.id);
 }
 watch(
   () => group.value.activeTabId,

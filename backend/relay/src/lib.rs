@@ -455,7 +455,7 @@ async fn plugin_uninstall_post(
 }
 
 /// POST /plugins/deploy?host=<ssh host>&id=<플러그인 id>&dir=<플러그인 폴더 절대 경로> — 그 플러그인의 backend/ 를 원격에 올리고
-/// (이미 있으면 올리지 않고) 원격 절대 경로를 text 로 답한다 (와이어 v30, ticket plugin-apps — 원격 세션의 appStart cwd).
+/// (이미 있으면 올리지 않고) 원격 절대 경로를 text 로 답한다 (와이어 v30, ticket plugin-apps — 원격 세션의 serviceStart cwd, 와이어 v33).
 /// 프론트가 원격 세션에서 앱을 start 할 때마다 부른다. 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
 async fn plugin_deploy_post(
     State(app): State<App>,

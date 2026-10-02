@@ -5,6 +5,7 @@ import { createFiles } from './files'
 import { createScm } from './scm'
 import { createSearch } from './search'
 import { createTerminals } from './terminal'
+import { createDecks } from './decks'
 import { createWatch } from './watch'
 import { createWorkbench } from './workbench'
 

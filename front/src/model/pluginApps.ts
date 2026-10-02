@@ -1,10 +1,12 @@
 // 플러그인 앱 백엔드의 프론트 쪽 (ticket plugin-apps, decision/plugin-architecture B "앱 백엔드"·"앱 등록·기동"·"원격 배치").
+// 와이어 v33 부터 앱은 백그라운드 서비스(model/services)의 한 종류다 — "workspace·stdio·persistent, kind app" 로 serviceStart 한다
+// (ticket background-service, 사용자 결정 2026-09-25). 플러그인 API(api.apps)의 계약은 그대로다: start 는 이미 돌면 거부.
 // 앱 정의는 로드된 플러그인 목록(plugins.list)의 매니페스트 apps[] 에서 그때그때 읽는다 — 별도 등록부가 없어 플러그인이
 // deactivate 되면 정의는 사라지고 도는 프로세스는 남는다 (앱 수명은 tmux 세션이 쥔다). 켜는 길 셋(api.apps.start·
 // `superlite app start`·팔레트 "App: Start …")은 모두 startApp 하나를 부른다. 대상은 활성 세션의 데몬 — 원격 세션이면
 // relay POST /plugins/deploy 로 그 플러그인의 backend/ 를 원격에 올린(내용 해시 폴더, 이미 있으면 그대로) 뒤 그 경로를
-// cwd 로 appStart 한다. 로컬은 플러그인 폴더의 backend/ 가 곧 cwd. 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자
-// 집합 — 세션마다 백엔드가 달라 활성 세션(activeCtx)이 바뀔 때마다 그 백엔드에 한 번 건다 (아직 활성화된 적 없는 배경
+// cwd 로 기동한다. 로컬은 플러그인 폴더의 backend/ 가 곧 cwd. 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자
+// 집합 — 이벤트는 services 가 활성 세션 백엔드마다 받아 나눠 준 것을 kind app 만 골라 받는다 (아직 활성화된 적 없는 배경
 // 세션의 앱 이벤트는 받지 않는다 — 플러그인은 활성 세션에 앱을 띄운다). 앱 started 이벤트는 `app:<id>` 필터의 대기
 // 플러그인을 깨우고(pluginBus.wakePlugins) 버스에 app.started·app.stopped 를 넣는다(emitEvent). 이 모듈은 최상위에 부작용을 두지 않는다 —
 // plugin ↔ verbs ↔ pluginApps 가 순환이라 최상위에서 plugins·registry 를 만지면 TDZ 다. host.ts 가 부팅 끝에 initPluginApps
@@ -15,20 +17,20 @@
 // 이벤트는 같은 root 의 세션 전부에 방송되므로 pending 으로 시작한 쪽을 기억한다). 탭은 UrlTab.app 에 `<plugin>/<app>` 을
 // 싣고, 앱 stopped 이벤트가 그 백엔드의 세션들에서 같은 키의 탭을 닫는다 (사용자 확정 2026-09-25: 탭은 URL 을 알게 된 뒤
 // 열고, stop 때 닫는다). 포워드 수명은 탭이 쥔다 — 여기서 forward 를 직접 부르지 않는다
-import { reactive, watch } from '@vue/reactivity';
-import type { AppConnection, AppInfo, PluginAppDef, PluginApps } from '../../../plugin-api';
-import type { AppEvent, TerminalInfo, ThinBackend } from '../backend/types';
+import { watch } from '@vue/reactivity';
+import type { AppConnection, AppInfo, PluginAppDef, PluginApps, PluginServices } from '../../../plugin-api';
+import type { ServiceEvent, ServiceInfo, ServiceRef, ThinBackend } from '../backend/types';
 import { registerCommand, unregisterCommands } from './commands';
-import { activeCtx, ctx } from './ctx';
+import { ctx } from './ctx';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
-import { plugins } from './plugin';
+import { plugins, type PluginRecord } from './plugin';
 import { openView } from './pluginViews';
 import { allSessionCtxs, remoteHost, sessions } from './sessions';
 import type { SessionCtx } from './session';
-import { attachTerminal, renameListedTerminal } from './terminal';
 import { emitEvent, wakePlugins } from './pluginBus';
 import { registerVerb } from './verbs';
+import { connectService, listServices, onServiceMessage, onServiceState, openService, openServiceLog, sendService, servicesState, startService, stopService } from './services';
 
 /** 매니페스트에서 읽은 앱 정의 한 장 — dir 은 relay 머신의 플러그인 폴더 */
 export interface AppDef {
@@ -67,12 +69,12 @@ function keyOf(d: AppDef): string {
   return `${d.plugin}/${d.def.id}`;
 }
 
-type AppBackend = ThinBackend & Required<Pick<ThinBackend, 'appStart' | 'appStop' | 'appList' | 'appSend'>>;
+/** 앱의 서비스 좌표 — workspace 단위 (root 는 데몬이 attach 된 세션에서 안다) */
+const appRef = (plugin: string, app: string): ServiceRef => ({ plugin, service: app, unit: 'workspace' });
 
-function appBackend(): AppBackend {
-  const be = ctx().backend;
-  if (!be.appStart || !be.appStop || !be.appList || !be.appSend) throw new Error('this session\'s backend does not support plugin apps');
-  return be as AppBackend;
+/** 서비스 목록 항목 → 플러그인 API 의 AppInfo */
+export function appInfoOf(s: ServiceInfo): AppInfo {
+  return { plugin: s.plugin, app: s.service, id: s.id, name: s.name, root: s.root, url: s.url, connected: s.connected, created: s.created };
 }
 
 /** 활성 세션 탭의 root 문자열 — 원격이면 ssh://host/… */
@@ -81,7 +83,7 @@ function activeRoot(): string {
 }
 
 /** 원격 세션이면 backend/ 를 원격에 올리고(relay, 내용 해시 폴더) 그 절대 경로를, 로컬이면 플러그인 폴더의 backend/ 를 */
-async function backendCwd(d: AppDef): Promise<string> {
+async function backendCwd(d: { plugin: string; dir: string }): Promise<string> {
   const host = remoteHost(activeRoot());
   if (host === null) return `${d.dir}/backend`;
   const url = backendApiUrl('/plugins/deploy', { host, id: d.plugin, dir: d.dir });
@@ -91,51 +93,28 @@ async function backendCwd(d: AppDef): Promise<string> {
   return (await res.text()).trim();
 }
 
-/** 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수를 부른다. 데몬이 이미 돌고 있으면 거부한다 */
+/** 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수를 부른다. 데몬이 이미 돌고 있으면 거부한다 (serviceStart 는 attach-or-start 라
+ *  started false 면 거부로 바꾼다 — api.apps 계약) */
 export async function startApp(d: AppDef): Promise<AppInfo> {
-  const be = appBackend();
   const cwd = await backendCwd(d);
-  const r = await be.appStart(d.plugin, d.def.id, d.def.command, cwd, d.def.url);
+  const r = await startService({
+    ...appRef(d.plugin, d.def.id), command: d.def.command, cwd, lifetime: 'persistent', channel: 'stdio', kind: 'app', url: d.def.url,
+  });
+  if (!r.started) throw new Error(`이미 실행 중: ${keyOf(d)}`);
   if (d.def.url !== undefined) {
     if (d.def.url !== '') openUrlApp(ctx(), keyOf(d), d.def.url);
     else urlPending.set(keyOf(d), ctx());
   }
-  return {
-    plugin: d.plugin,
-    app: d.def.id,
-    id: r.id,
-    name: r.name,
-    root: ctx().workbench.workbench.rootPath,
-    url: d.def.url ?? null,
-    connected: false,
-    created: Date.now(),
-  };
+  return appInfoOf(r);
 }
 
 export function stopApp(plugin: string, app: string): Promise<void> {
-  return appBackend().appStop(plugin, app);
+  return stopService(appRef(plugin, app));
 }
 
 /** 살아 있는 앱 — 활성 세션의 워크스페이스 것 (all 이면 그 데몬 서버 전부) */
-export function listApps(all = false): Promise<AppInfo[]> {
-  return appBackend().appList(all);
-}
-
-// ---- Sessions 뷰 others 절의 원장 (ticket sessions-view) — 활성 세션의 살아 있는 앱. 갱신은 refreshApps: 뷰가 열릴 때·3초 폴링(뷰가
-//      열려 있는 동안, 터미널 목록과 같은 주기)·appState 이벤트·활성 세션 전환. 앱을 지원하지 않는 백엔드(mock)면 빈 목록
-export const appsState = reactive({ list: [] as AppInfo[] });
-
-export async function refreshApps(): Promise<void> {
-  const be = activeCtx.value?.backend;
-  if (!be?.appList) {
-    appsState.list = [];
-    return;
-  }
-  try {
-    appsState.list = await be.appList();
-  } catch {
-    appsState.list = [];
-  }
+export async function listApps(all = false): Promise<AppInfo[]> {
+  return (await listServices(all)).filter((s) => s.kind === 'app').map(appInfoOf);
 }
 
 /** Sessions 뷰 others 항목 클릭 — 매니페스트 apps[].view 가 있으면 그 플러그인 뷰(state {app}), 없으면 앱의 tmux pane 을 터미널
@@ -155,21 +134,9 @@ export function openApp(info: AppInfo): void {
     openView(info.plugin, view, { app: info.app }, { as: 'tab', key: info.app });
     return;
   }
-  if (info.id.startsWith('pid:')) throw new Error('this app has no tmux pane to show (fallback mode)');
-  attachTerminal(appAsTerminal(info));
-}
-
-/** 앱 세션을 터미널 목록 항목 모양으로 — attachTerminal 이 tmux 세션 id·이름·덱만 본다 (혼자인 덱) */
-function appAsTerminal(info: AppInfo): TerminalInfo {
-  return {
-    id: info.id, name: info.name, root: info.root, attached: 0, activity: info.created, created: info.created, command: '', cwd: '',
-    deck: info.id, deckName: null, group: null,
-  };
-}
-
-/** 앱 세션 이름 바꾸기 — tmux 세션이라 renameTerminal 그대로 (표식 SUPERLITE_TMUX_APP 은 이름과 무관) */
-export function renameApp(info: AppInfo, name: string): Promise<void> {
-  return renameListedTerminal(info.id, name);
+  const svc = servicesState.list.find((s) => s.id === info.id);
+  if (svc) openServiceLog(svc);
+  else if (info.id.startsWith('pid:')) throw new Error('this app has no tmux pane to show (fallback mode)');
 }
 
 // ---- url 앱의 URL 탭 (ticket plugin-url-app)
@@ -205,54 +172,59 @@ function closeUrlApp(backend: ThinBackend, key: string): void {
 
 // ---- 메시지 통로. 구독자는 `<plugin>/<app>` 키 — 어느 세션의 앱이든 같은 키면 받는다 (플러그인 코드는 문서에 하나)
 const listeners = new Map<string, Set<(message: unknown) => void>>();
-const stateListeners = new Set<(ev: Extract<AppEvent, { kind: 'state' }>) => void>();
+const stateListeners = new Set<(ev: AppStateEvent) => void>();
 
-/** 앱 상태 변화 구독 (sessions-view others 절이 목록을 다시 읽는 신호) — 해제 함수 반환 */
-export function onAppState(cb: (ev: Extract<AppEvent, { kind: 'state' }>) => void): () => void {
+/** 앱 상태 이벤트 — 서비스 상태 이벤트 중 kind app 의 것 */
+export interface AppStateEvent {
+  plugin: string;
+  app: string;
+  state: Extract<ServiceEvent, { kind: 'state' }>['state'];
+  code: number | null;
+}
+
+/** 앱 상태 변화 구독 — 해제 함수 반환 */
+export function onAppState(cb: (ev: AppStateEvent) => void): () => void {
   stateListeners.add(cb);
   return () => stateListeners.delete(cb);
 }
 
-const hooked = new WeakSet<ThinBackend>();
-
-/** 세션 백엔드의 앱 이벤트를 받는다 — 백엔드마다 한 번 (onAppEvent 는 단일 슬롯) */
-export function watchAppEvents(backend: ThinBackend): void {
-  if (hooked.has(backend)) return;
-  hooked.add(backend);
-  backend.onAppEvent?.((ev) => {
-    const key = `${ev.plugin}/${ev.app}`;
-    if (ev.kind === 'message') {
-      // url 앱의 주소 통지 — 기다리던 세션(start 한 쪽)에서만 탭을 연다
-      const url = (ev.message as { url?: unknown } | null)?.url;
-      if (typeof url === 'string' && url !== '') {
-        urlKnown.set(key, url);
-        const pending = urlPending.get(key);
-        if (pending !== undefined) {
-          urlPending.delete(key);
-          openUrlApp(pending, key, url);
-        }
+/** 서비스 이벤트 중 앱(workspace·kind app) 것을 앱 쪽 처리로 — initPluginApps 에서 한 번 */
+function watchAppEvents(): void {
+  onServiceMessage((ev) => {
+    if (ev.unit !== 'workspace') return;
+    const key = `${ev.plugin}/${ev.service}`;
+    // url 앱의 주소 통지 — 기다리던 세션(start 한 쪽)에서만 탭을 연다
+    const url = (ev.message as { url?: unknown } | null)?.url;
+    if (typeof url === 'string' && url !== '') {
+      urlKnown.set(key, url);
+      const pending = urlPending.get(key);
+      if (pending !== undefined) {
+        urlPending.delete(key);
+        openUrlApp(pending, key, url);
       }
-      for (const cb of listeners.get(key) ?? []) {
-        try {
-          cb(ev.message);
-        } catch (e) {
-          console.error(`plugin app ${ev.plugin}/${ev.app} onMessage handler:`, e);
-        }
-      }
-      return;
     }
+    for (const cb of listeners.get(key) ?? []) {
+      try {
+        cb(ev.message);
+      } catch (e) {
+        console.error(`plugin app ${key} onMessage handler:`, e);
+      }
+    }
+  });
+  onServiceState((ev, backend) => {
+    if (ev.serviceKind !== 'app') return;
+    const key = `${ev.plugin}/${ev.service}`;
     // 지연 활성화 — `app:<id>` 필터의 플러그인은 그 앱이 뜰 때 깨어난다 (decision D). 버스에는 app.started·app.stopped 만
     if (ev.state === 'started') {
-      void wakePlugins(`app:${ev.app}`);
-      emitEvent({ kind: 'app.started', id: ev.app });
+      void wakePlugins(`app:${ev.service}`);
+      emitEvent({ kind: 'app.started', id: ev.service });
     } else if (ev.state === 'stopped') {
-      emitEvent({ kind: 'app.stopped', id: ev.app });
+      emitEvent({ kind: 'app.stopped', id: ev.service });
       urlPending.delete(key);
       urlKnown.delete(key);
       closeUrlApp(backend, key);
     }
-    for (const cb of stateListeners) cb(ev);
-    void refreshApps();
+    for (const cb of stateListeners) cb({ plugin: ev.plugin, app: ev.service, state: ev.state, code: ev.code });
   });
 }
 
@@ -260,7 +232,7 @@ export function connectApp(plugin: string, app: string): AppConnection {
   const key = `${plugin}/${app}`;
   const mine = new Set<(message: unknown) => void>();
   return {
-    send: (message) => appBackend().appSend(plugin, app, message),
+    send: (message) => sendService(appRef(plugin, app), message),
     onMessage(handler) {
       let set = listeners.get(key);
       if (!set) listeners.set(key, (set = new Set()));
@@ -298,17 +270,35 @@ export function createAppsApi(pluginId: string): PluginApps {
   };
 }
 
+/** api.services (ticket background-service) — 플러그인 레코드로 닫는다. id 는 그 매니페스트의 services[].id. cwd 기본값은
+ *  workspace·card 면 데몬이 세션 root 를, machine 이면 플러그인의 backend/ (원격 세션이면 원격에 올린 사본 — apps 와 같다) */
+export function createServicesApi(rec: PluginRecord): PluginServices {
+  const def = (id: string) => {
+    const d = rec.manifest.services?.find((x) => x.id === id);
+    if (!d) throw new Error(`plugin "${rec.id}" has no service "${id}" in its manifest`);
+    return d;
+  };
+  const ref = (id: string, owner?: string): ServiceRef => ({ plugin: rec.id, service: id, unit: def(id).unit ?? 'workspace', owner });
+  const spec = async (id: string, owner?: string) => {
+    const d = def(id);
+    const unit = d.unit ?? 'workspace';
+    const cwd = d.cwd ?? (unit === 'machine' ? await backendCwd({ plugin: rec.id, dir: rec.dir }) : undefined);
+    return { ...ref(id, owner), command: d.command, cwd, lifetime: d.lifetime, channel: d.channel, address: d.address, kind: 'service' as const };
+  };
+  return {
+    start: async (id, opts) => startService(await spec(id, opts?.owner)),
+    stop: (id, opts) => stopService(ref(id, opts?.owner)),
+    list: async () => (await listServices()).filter((s) => s.plugin === rec.id && s.kind === 'service'),
+    send: (id, message, opts) => sendService(ref(id, opts?.owner), message),
+    connect: (id, opts) => connectService(ref(id, opts?.owner), opts?.timeoutMs),
+    open: async (id, opts) => openService(await spec(id, opts?.owner), opts?.timeoutMs),
+  };
+}
+
 /** 부팅 끝(host.ts, 내장 동사 뒤)에 한 번 — 심 동사·팔레트 항목·활성 세션 백엔드 훅 */
 export function initPluginApps(): void {
   registerAppVerbs();
-  watch(
-    () => activeCtx.value?.backend,
-    (be) => {
-      if (be) watchAppEvents(be);
-      void refreshApps();
-    },
-    { immediate: true },
-  );
+  watchAppEvents();
   installAppCommands();
 }
 

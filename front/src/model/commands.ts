@@ -1,7 +1,7 @@
 import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
-import { closeTab, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag } from './editors';
+import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag } from './editors';
 import { createTerminal, imeDiag, pushImeDiag, toggleTerminal } from './terminal';
 import { installAgentHooks } from './agent';
 import { openSettingsJson, openSshConfig, openTmuxConf } from './configfiles';
@@ -13,6 +13,7 @@ import { showAbout } from './version';
 import { toggleVimMode, vimAvailable } from './nvim';
 import { forwardSupported } from './forward';
 import { ctx } from './ctx';
+import { closeTabOrDeck } from './decks';
 
 export interface Command {
   id: string;
@@ -231,6 +232,19 @@ export function setupCommands(): void {
     },
   });
 
+  // card 바 숨기기/보이기 (ticket deck-card-model, 사용자 결정 2026-10-01) — 활성 탭의 오른쪽 카드 목록. 터미널 포커스 중에도 가로챈다
+  // (덱 대부분이 터미널이다 — 셸의 Alt+C(단어 첫 글자 대문자)는 잃는다)
+  register({
+    id: 'workbench.action.tab.toggleCardBar',
+    title: 'Tab: Toggle Card Bar',
+    keybinding: 'Alt+C',
+    skipShell: true,
+    run: () => {
+      const g = activeGroup();
+      if (g.activeTabId) toggleCardBar(g.id, g.activeTabId);
+    },
+  }, 'alt+c');
+
   // 에이전트 훅 설치기 (ticket agent-hooks-status) — ConfirmDialog 뒤 이 세션 데몬 머신의 ~/.claude/settings.json 에
   // superlite 항목만 병합·제거 (사용자 결정 2026-09-13: 설정 파일 병합 방식)
   register({
@@ -296,7 +310,7 @@ export function setupCommands(): void {
     keybinding: 'Ctrl+W',
     run: () => {
       const g = activeGroup();
-      if (g.activeTabId) closeTab(g.id, g.activeTabId);
+      if (g.activeTabId) void closeTabOrDeck(g.id, g.activeTabId);
     },
   }, 'ctrl+w');
 

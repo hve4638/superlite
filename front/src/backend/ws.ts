@@ -12,8 +12,8 @@
  * 끊기는 순간 진행 중이던 요청만 실패한다 (실행 여부 불명 — 네트워크 실패의 본질).
  */
 import type {
-  AgentInfo, AgentStatus, AppEvent, AppInfo,
-  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitCommitFile, GitLogItem, GitStatus, ProcResult, QuickOpenResult, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  AgentInfo, AgentStatus,
+  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitCommitFile, GitLogItem, GitStatus, ProcResult, QuickOpenResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
 } from './types';
 
 interface Pending {
@@ -36,6 +36,14 @@ function bytesToBase64(bytes: Uint8Array): string {
     bin += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
   }
   return btoa(bin);
+}
+
+/** base64 → bytes — 서비스 소켓 연결의 serviceData (와이어 v33) */
+function base64ToBytes(b64: string): Uint8Array {
+  const bin = atob(b64);
+  const out = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+  return out;
 }
 
 /** VS Code 터미널 flow control — 수신 5k 자마다 ack, 데몬은 미ack 100k 에서 읽기를 멈춘다 */
@@ -62,7 +70,10 @@ export class WsBackend implements ThinBackend {
   private termTmuxHandlers = new Map<number, (info: { id: string; name: string } | null, error?: string) => void>();
   private terminalModeHandler: ((mode: TerminalMode, error: string | null) => void) | null = null;
   private termAgentHandler: ((tmuxId: string, status: AgentStatus) => void) | null = null;
-  private appEventHandler: ((ev: AppEvent) => void) | null = null;
+  private serviceEventHandler: ((ev: ServiceEvent) => void) | null = null;
+  private storeEventHandler: ((ev: StoreEvent) => void) | null = null;
+  /** 이 백엔드가 연 서비스 연결 (와이어 v33) — 백엔드 연결이 끊기면 전부 closed 로 알린다 */
+  private serviceConns = new Set<number>();
   /** 터미널별 미ack 수신량 — CHAR_COUNT_ACK_SIZE 를 넘으면 termAck 로 비운다 */
   private termRecv = new Map<number, number>();
   /** 연결 세대 — 성공한 연결(onopen)마다 1 증가. 터미널의 생사 판별 기준 */
@@ -214,15 +225,30 @@ export class WsBackend implements ThinBackend {
         }
         return;
       }
-      if (msg.event === 'appState' || msg.event === 'appMessage') {
-        // 와이어 v30: 플러그인 앱 상태·메시지 — 이 세션 root 의 앱만 온다 (데몬 broadcast_root)
-        if (typeof msg.plugin === 'string' && typeof msg.app === 'string') {
-          this.appEventHandler?.(
-            msg.event === 'appState'
-              ? { kind: 'state', plugin: msg.plugin, app: msg.app, state: msg.state, code: typeof msg.code === 'number' ? msg.code : null }
-              : { kind: 'message', plugin: msg.plugin, app: msg.app, message: msg.message },
+      if (msg.event === 'serviceState' || msg.event === 'serviceMessage') {
+        // 와이어 v33: 서비스 상태·메시지 — 이 세션에 보이는 서비스만 온다 (machine 은 전부, 그 밖은 이 root)
+        if (typeof msg.plugin === 'string' && typeof msg.service === 'string') {
+          const at = { plugin: msg.plugin, service: msg.service, unit: msg.unit, owner: msg.owner ?? null, root: String(msg.root ?? '') };
+          this.serviceEventHandler?.(
+            msg.event === 'serviceState'
+              ? { kind: 'state', ...at, serviceKind: msg.kind === 'app' ? 'app' : 'service', state: msg.state, code: typeof msg.code === 'number' ? msg.code : null }
+              : { kind: 'message', ...at, message: msg.message },
           );
         }
+        return;
+      }
+      if (msg.event === 'store') {
+        // 와이어 v34: 상태 보관소 알림 — event 칸만 떼면 StoreEvent 다
+        const { event: _e, ...ev } = msg;
+        if (typeof ev.type === 'string') this.storeEventHandler?.(ev as StoreEvent);
+        return;
+      }
+      if (msg.event === 'serviceData') {
+        if (typeof msg.conn === 'number' && this.serviceConns.has(msg.conn)) this.serviceEventHandler?.({ kind: 'data', conn: msg.conn, data: base64ToBytes(String(msg.data ?? '')) });
+        return;
+      }
+      if (msg.event === 'serviceClosed') {
+        if (typeof msg.conn === 'number' && this.serviceConns.delete(msg.conn)) this.serviceEventHandler?.({ kind: 'closed', conn: msg.conn, error: msg.error ?? null });
         return;
       }
       if (msg.event === 'termExit') {
@@ -243,6 +269,8 @@ export class WsBackend implements ThinBackend {
         // terminal (와이어 v17) — 데몬의 터미널 방식. 구버전 데몬은 필드가 없다 (unsupported 취급 않음)
         const t = msg.result?.terminal;
         if (t && typeof t.mode === 'string') this.terminalModeHandler?.(t.mode, typeof t.error === 'string' ? t.error : null);
+        // attach 마다 (재접속 포함) — 데몬은 끊긴 프런트의 open 을 비웠고 그사이 알림을 놓쳤다. 보관소 구독자가 snapshot·open 을 다시 보낸다
+        this.storeEventHandler?.({ type: 'resync' });
         // terms (와이어 v22): 데몬 세션에 이미 살아 있는 터미널 id. 같은 session id 로 새 페이지가 붙으면(창
         // 새로고침·세션 탭 창 분리) 이 인스턴스의 카운터는 1 부터라 옛 PTY 번호와 겹친다 — 데몬은 같은 번호의
         // createTerminal 을 받지 않으므로 새 탭이 옛 PTY(다른 tmux 세션)에 묶여 입력이 엉뚱한 셸로 들어갔다
@@ -301,6 +329,7 @@ export class WsBackend implements ThinBackend {
         for (const p of this.pending.values()) p.reject(new Error('백엔드 연결이 끊겼다'));
         this.pending.clear();
       }
+      this.closeServiceConns('백엔드 연결이 끊겼다');
       this.connHandler?.(false);
       // ponytail: 고정 1초 재시도, 무한 (영구 포기는 위의 4403·4502 만) — 백오프는 필요해지면
       setTimeout(() => this.connect(), 1000);
@@ -576,23 +605,87 @@ export class WsBackend implements ThinBackend {
   agentHooks(agent: 'claude', action: 'install' | 'uninstall'): Promise<{ path: string; installed: boolean }> {
     return this.call('agentHooks', { agent, action });
   }
-  appStart(plugin: string, app: string, command: string, cwd: string, url?: string): Promise<{ id: string; name: string }> {
-    return this.call('appStart', { plugin, app, command, cwd, url });
+  serviceStart(spec: ServiceSpec): Promise<ServiceInfo & { started: boolean }> {
+    return this.call('serviceStart', { ...spec });
   }
-  async appStop(plugin: string, app: string): Promise<void> {
-    await this.call('appStop', { plugin, app });
+  async serviceStop(ref: ServiceRef): Promise<void> {
+    await this.call('serviceStop', { ...ref });
   }
-  appList(all?: boolean): Promise<AppInfo[]> {
-    return this.call('appList', { all });
+  async serviceRelease(owner: string): Promise<number> {
+    return (await this.call<{ stopped: number }>('serviceRelease', { owner })).stopped;
   }
-  async appSend(plugin: string, app: string, message: unknown): Promise<void> {
-    await this.call('appSend', { plugin, app, message });
+  serviceList(all?: boolean): Promise<ServiceInfo[]> {
+    return this.call('serviceList', { all });
+  }
+  async serviceSend(ref: ServiceRef, message: unknown): Promise<void> {
+    await this.call('serviceSend', { ...ref, message });
+  }
+  async serviceConnect(ref: ServiceRef, timeoutMs?: number): Promise<{ conn: number; channel: ServiceChannel }> {
+    const r = await this.call<{ conn: number; channel: ServiceChannel }>('serviceConnect', { ...ref, timeout: timeoutMs });
+    this.serviceConns.add(r.conn);
+    return r;
+  }
+  async serviceWrite(conn: number, data: Uint8Array): Promise<void> {
+    await this.call('serviceWrite', { conn, data: bytesToBase64(data) });
+  }
+  async serviceDisconnect(conn: number): Promise<void> {
+    this.serviceConns.delete(conn);
+    await this.call('serviceDisconnect', { conn });
   }
   procRun(command: string, cwd?: string): Promise<ProcResult> {
     return this.call('procRun', { command, cwd });
   }
-  onAppEvent(cb: (ev: AppEvent) => void): void {
-    this.appEventHandler = cb;
+  onServiceEvent(cb: (ev: ServiceEvent) => void): void {
+    this.serviceEventHandler = cb;
+  }
+  storeSnapshot(): Promise<StoreSnapshot> {
+    return this.call('storeSnapshot', {});
+  }
+  async storeDeckNew(name?: string): Promise<string> {
+    return (await this.call<{ key: string }>('storeDeckNew', { name })).key;
+  }
+  async storeDeckRename(deck: string, name: string | null): Promise<void> {
+    await this.call('storeDeckRename', { deck, name });
+  }
+  async storeCardAdd(deck: string, card: { id?: string; kind: string; desc?: Record<string, unknown>; group?: string | null }, index?: number): Promise<string> {
+    return (await this.call<{ id: string }>('storeCardAdd', { deck, index, card: { ...card, desc: card.desc ?? {} } })).id;
+  }
+  async storeCardMove(card: string, deck: string, index: number): Promise<void> {
+    await this.call('storeCardMove', { card, deck, index });
+  }
+  async storeCardUpdate(card: string, patch: { desc?: Record<string, unknown>; group?: string | null }): Promise<void> {
+    await this.call('storeCardUpdate', { card, ...patch });
+  }
+  async storeCardRemove(card: string, reason: StoreRemoveReason): Promise<StoreCard | null> {
+    return (await this.call<{ removed: StoreCard | null }>('storeCardRemove', { card, reason })).removed;
+  }
+  async storeDeckRemove(deck: string): Promise<StoreCard[]> {
+    return (await this.call<{ removed: StoreCard[] }>('storeDeckRemove', { deck })).removed;
+  }
+  async storeOpenDecks(decks: string[]): Promise<void> {
+    await this.call('storeOpenDecks', { decks });
+  }
+  async storeStateGet(card: string, key: string): Promise<unknown> {
+    return (await this.call<{ value: unknown }>('storeStateGet', { card, key })).value;
+  }
+  async storeStateAll(card: string): Promise<Record<string, unknown>> {
+    return (await this.call<{ values: Record<string, unknown> }>('storeStateGet', { card })).values;
+  }
+  async storeStateSet(card: string, key: string, value: unknown): Promise<void> {
+    await this.call('storeStateSet', { card, key, value });
+  }
+  onStoreEvent(cb: (ev: StoreEvent) => void): void {
+    this.storeEventHandler = cb;
+  }
+
+  /** 백엔드 연결이 끊겼다 — 연 서비스 연결을 전부 closed 로 알린다. 데몬 쪽 연결이 relay 에 남아 있을 수 있어 재연결 뒤 나갈
+   *  serviceDisconnect 를 큐에 넣는다 (이미 없는 conn 이면 데몬이 무시한다) */
+  private closeServiceConns(error: string): void {
+    for (const conn of this.serviceConns) {
+      this.serviceEventHandler?.({ kind: 'closed', conn, error });
+      this.call('serviceDisconnect', { conn }).catch(() => {});
+    }
+    this.serviceConns.clear();
   }
 
   /** 터미널 하나의 로컬 상태 전부 정리 — termExit 수신·dispose·release 가 같은 집합을 지운다 */

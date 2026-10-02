@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { deckHasTerminal, isHtml, reloadPreview } from '../../model/editors';
+import { cardBarShown, deckHasTerminal, isHtml, reloadPreview } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
 import { DND_EDITOR, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
@@ -17,8 +17,9 @@ import StripScroll from '../widgets/StripScroll.vue';
 const props = defineProps<{ group: EditorGroup }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
 const scope = useSessionScope();
-const { editors, closeEmptyGroup, closeTab, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } = scope.ctx.editors;
-const { terminals, state: terminalState, createTerminal, killDeck: killDeckListed, requestKill: requestKillTerminal } = scope.ctx.terminals;
+const { editors, toggleCardBar, closeEmptyGroup, closeTab, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } = scope.ctx.editors;
+const { terminals, createTerminal, requestKill: requestKillTerminal } = scope.ctx.terminals;
+const { closeDeck } = scope.ctx.decks;
 const tabDot = (tab: Tab) => scope.ctx.terminals.agent.dotOfTab(tab);
 
 // 열기 우선순위 (ticket editor-group-open-priority) — 아이콘 클릭은 보통 → high → low → 보통 순환, 빈 영역 우클릭 메뉴는 직접 선택
@@ -110,28 +111,35 @@ onUnmounted(() => {
   window.removeEventListener('keyup', onKey, true);
   window.removeEventListener('blur', onBlur);
 });
-/** 덱 탭의 터미널 카드 중 tmux 세션이 있는 첫 것의 덱 id — Ctrl+닫기(덱 통째 종료)의 대상 */
-function deckOf(tab: Tab): string | null {
-  if (tab.kind !== 'deck') return null;
-  for (const c of tab.cards.tabs) {
-    const inst = c.kind === 'terminal' ? terminals.list.find((t) => t.id === c.term) : undefined;
-    const info = inst?.tmux ? terminalState.list.find((t) => t.id === inst.tmux!.id) : undefined;
-    if (info) return info.deck;
-  }
-  return null;
-}
 function killable(tab: Tab): boolean {
-  if (tab.kind === 'deck') return deckOf(tab) !== null;
+  if (tab.kind === 'deck') return true;
   return tab.kind === 'terminal' && terminals.list.some((t) => t.id === tab.term && t.tmux !== undefined);
 }
-/** 닫기 — 덱 탭의 × 는 카드 전부 detach (tmux 세션은 산다), Ctrl+× 는 덱 통째 종료 */
+/** 닫기 (ticket deck-card-model) — 덱 탭의 × 는 숨김(보존 card 는 남고 터미널은 detach, 비보존 card 는 제거), Ctrl+× 는 deck 과 card
+ *  전부 제거 (보존 card 가 있으면 확인창). 옛 저장본의 터미널 탭은 종전대로 */
 function onClose(tab: Tab, e?: MouseEvent) {
+  if (tab.kind === 'deck') {
+    void closeDeck(props.group.id, tab.id, e?.ctrlKey ? 'remove' : 'hide');
+    return;
+  }
   if (e?.ctrlKey && killable(tab)) {
     if (tab.kind === 'terminal') requestKillTerminal(tab.term);
-    else if (tab.kind === 'deck') void killDeckListed(deckOf(tab)!);
     return;
   }
   closeTab(props.group.id, tab.id);
+}
+/** 탭 우클릭 (ticket deck-card-model, 사용자 결정 2026-10-01) — 새 창으로 분리(앱의 다중 창에서만), 새 터미널 card, card 바 숨기기·보이기 */
+function onTabContextMenu(e: MouseEvent, tab: Tab): void {
+  e.preventDefault();
+  e.stopPropagation();
+  const x = e.screenX - DETACH_DX;
+  const y = e.screenY - DETACH_DY;
+  openContextMenu(e.clientX, e.clientY, [
+    { label: 'Move into New Window', enabled: multiWindow(), run: () => detachEditorTab(props.group.id, tab.id, x, y) },
+    { separator: true },
+    { label: 'New Terminal Card', enabled: tab.kind !== 'folder', run: () => void createTerminal({ groupId: props.group.id, host: tab.id }) },
+    { label: cardBarShown(tab) ? 'Hide Card Bar' : 'Show Card Bar', keybinding: 'Alt+C', enabled: tab.cards !== undefined, run: () => toggleCardBar(props.group.id, tab.id) },
+  ]);
 }
 /** 덱 탭의 활성 터미널 카드 인스턴스 — 배지의 바닥 신호(벨·활동) */
 function deckInst(tab: Tab) {
@@ -266,6 +274,7 @@ function onForeignDrop(e: DragEvent) {
         @click="setActiveTab(group.id, tab.id)"
         @dblclick="pinTab(group.id, tab.id)"
         @mousedown.middle.prevent="onClose(tab, $event)"
+        @contextmenu="onTabContextMenu($event, tab)"
       >
         <!-- 워크스페이스 복원으로 문서를 읽는 중 — 탭 아래쪽 진행선 (탐색기 로딩과 같은 위젯) -->
         <ProgressBar v-if="editors.loadingTabs.has(tab.id)" class="tab-progress" />

@@ -36,6 +36,7 @@ import {
 } from './sessions';
 import { dispatch, registerVerb, type VerbCtx } from './verbs';
 import { initPluginApps } from './pluginApps';
+import { initServices } from './services';
 import { bootActiveSession, subWindow } from './window';
 
 // WHY: 백엔드 구현체 선택이 일어나는 유일한 지점 (itir boundary assembly) — 세션 관리자에
@@ -493,8 +494,10 @@ registerVerb({
   run: (a, v) => groupCards(v, null, a.target as string[]),
 });
 
-// 플러그인 앱 (ticket plugin-apps) — 동사 app.start|stop|list·팔레트 항목·앱 이벤트 훅. 모듈 평가 순환(verbs → plugin →
-// pluginApps → verbs) 때문에 pluginApps 는 최상위 부작용이 없다 — 내장 동사가 다 선 뒤 여기서 한 번
+// 백그라운드 서비스(ticket background-service — 동사 service.start|stop|list·서비스 이벤트 훅)와 그 위의 플러그인 앱(ticket
+// plugin-apps — 동사 app.start|stop|list·팔레트 항목). 모듈 평가 순환(verbs → plugin → pluginApps → verbs) 때문에 둘 다 최상위
+// 부작용이 없다 — 내장 동사가 다 선 뒤 여기서 한 번, services 가 먼저 (pluginApps 가 그 이벤트를 구독한다)
+initServices();
 initPluginApps();
 
 /**

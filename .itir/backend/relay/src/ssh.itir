@@ -92,7 +92,7 @@ export class Enter {
   role: Spares.enter 의 가드 — drop 이 곧 leave (active -= 1, 0 이면 idle 시각 기록 + 만료 태스크 예약). relay 의 어느 반환 경로든 놓치지 않는다
 }
 export fn ensure_remote_backend(host, plugin_id, local) -> remote_path {
-  role: 플러그인 backend/ 폴더 원격 배치 (와이어 v30, ticket plugin-apps, ws decision/plugin-architecture "원격 배치") — 헬퍼(ensure_remote_bin)와 같은 내용 해시 폴더 `$HOME/.cache/<SLUG>/plugins/<플러그인 id>/<해시>/`. tar_dir 로 tar 스트림과 해시(상대 경로·모드·내용의 sha256 앞 16자)를 만들고, exec 하나로 존재 검사(`cd 해시폴더 && pwd -P || echo MISSING` — 있으면 절대 경로를 바로 받는다)한 뒤 없을 때만 tar 를 stdin 으로 올려 임시 폴더(.$$)에 풀고 mv (동시 접속 둘이 반쯤 풀린 폴더를 보지 않게). 런타임(node·python)은 원격에 있어야 한다. 반환은 원격 절대 경로 — 데몬 appStart 의 cwd. 앱 start 때마다 부른다 (2026-09-24 권장안: 로드 때 전부가 아니라 쓰는 앱만, 코드 변경은 다음 start 에 반영). host 는 host_ok, id 는 영숫자·-·_·. 만
+  role: 플러그인 backend/ 폴더 원격 배치 (와이어 v30, ticket plugin-apps — v33 부터 앱은 serviceStart 의 cwd, ws decision/plugin-architecture "원격 배치") — 헬퍼(ensure_remote_bin)와 같은 내용 해시 폴더 `$HOME/.cache/<SLUG>/plugins/<플러그인 id>/<해시>/`. tar_dir 로 tar 스트림과 해시(상대 경로·모드·내용의 sha256 앞 16자)를 만들고, exec 하나로 존재 검사(`cd 해시폴더 && pwd -P || echo MISSING` — 있으면 절대 경로를 바로 받는다)한 뒤 없을 때만 tar 를 stdin 으로 올려 임시 폴더(.$$)에 풀고 mv (동시 접속 둘이 반쯤 풀린 폴더를 보지 않게). 런타임(node·python)은 원격에 있어야 한다. 반환은 원격 절대 경로 — 데몬 serviceStart(와이어 v33) 의 cwd. 앱 start 때마다 부른다 (2026-09-24 권장안: 로드 때 전부가 아니라 쓰는 앱만, 코드 변경은 다음 start 에 반영). host 는 host_ok, id 는 영숫자·-·_·. 만
 }
 fn tar_dir(root) -> tar_and_hash {
   role: 폴더를 ustar 스트림으로 (외부 tar 없이 — Windows relay 도 같은 코드) + 내용 해시. 파일·폴더만, 심링크는 대상으로 따라간다(폴더면 안으로, 깊이 32 상한 — 순환 방지), .git 은 건너뛴다. 경로순이라 같은 내용은 같은 바이트·같은 해시

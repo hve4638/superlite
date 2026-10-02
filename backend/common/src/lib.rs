@@ -111,6 +111,47 @@ fn ipc_path(build: &str) -> PathBuf {
     PathBuf::from(format!(r"\\.\pipe\{SLUG}-{user}-{build}"))
 }
 
+/// 상태 보관소(statestore) IPC 주소 — 본 데몬과 달리 빌드로 갈리지 않는 채널별 고정 주소다 (ticket card-ledger-daemon,
+/// 사용자 결정 2026-09-30). 옛·새 빌드의 본 데몬이 모두 이 하나에 붙는다. 이름은 SLUG 가 아니라 TMUX_SERVER 에서 파생한다 —
+/// 채널 미지정 빌드(워커 데모·테스트)의 SLUG 는 stable 과 같아 데모가 사용자의 보관소에 붙기 때문이다. unix 는 ipc_dir 밑
+/// `statestore-<TMUX_SERVER>.sock` (SUPERLITE_SOCK 우회면 그 폴더 — 격리 인스턴스는 보관소도 격리된다), Windows 는 named pipe
+pub fn statestore_path() -> PathBuf {
+    #[cfg(unix)]
+    return ipc_dir().join(format!("statestore-{TMUX_SERVER}.sock"));
+    #[cfg(windows)]
+    {
+        // 우회는 파이프 이름이다 — 그 이름에 접미를 붙여 격리한다
+        if let Ok(p) = std::env::var("SUPERLITE_SOCK") {
+            return PathBuf::from(format!("{p}-statestore"));
+        }
+        let user = std::env::var("USERNAME").unwrap_or_else(|_| "default".into());
+        PathBuf::from(format!(r"\\.\pipe\{TMUX_SERVER}-{user}-statestore"))
+    }
+}
+
+/// 상태 보관소의 저장 파일 — unix `$XDG_STATE_HOME|~/.local/state`/<TMUX_SERVER>/statestore.json, Windows
+/// `%LOCALAPPDATA%`/<TMUX_SERVER>/statestore.json. 캐시 폴더가 아닌 이유: 지워도 되는 자료가 아니다. SUPERLITE_SOCK 우회면
+/// 그 소켓 옆 `statestore-<TMUX_SERVER>.json` — 주소가 격리된 인스턴스가 공용 파일을 함께 쓰면 쓰는 쪽이 둘이 된다
+pub fn statestore_file() -> Option<PathBuf> {
+    if let Ok(p) = std::env::var("SUPERLITE_SOCK") {
+        // Windows 의 우회는 파이프 이름이라 폴더가 없다 — lock_path 처럼 평탄화해 %TEMP% 밑에 둔다
+        #[cfg(windows)]
+        return Some(std::env::temp_dir().join(format!("superlite-{}-statestore.json", p.replace(['\\', '/', ':'], "_"))));
+        #[cfg(unix)]
+        {
+            let dir = PathBuf::from(p).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
+            return Some(dir.join(format!("statestore-{TMUX_SERVER}.json")));
+        }
+    }
+    #[cfg(windows)]
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+    #[cfg(not(windows))]
+    let base = std::env::var_os("XDG_STATE_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")));
+    Some(base?.join(TMUX_SERVER).join("statestore.json"))
+}
+
 /// 데몬 단독 보장용 락 파일 경로 — IPC 주소에서 파생해 SUPERLITE_SOCK 우회가 락에도
 /// 전파된다 (우회가 격리 인스턴스를 만드는 계약 — check 하니스가 기댄다).
 pub fn lock_path(sock: &Path) -> PathBuf {

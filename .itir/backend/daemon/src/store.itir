@@ -1,0 +1,51 @@
+import { statestore_path, daemon_log_file, COMMIT } from '../../common/src'
+// crate::broadcast_root·log_line·Session·Sessions(main.rs) 참조
+import { broadcast_root, log_line, Session, Sessions } from '.'
+import { connect, PROTO, VERSION } from './statestore'
+import { request } from './service'
+import { mode, Mode, list, kill, set_group, set_deck, set_deck_id } from './tmux'
+
+role: 상태 보관소 중계 (와이어 v34 `store*`, ticket card-ledger-daemon). 프런트는 보관소(statestore 모듈의 별도 프로세스)에 직접 붙지 않는다 — 원격은 relay 뒤의 본 데몬만 닿는다. 본 데몬은 보관소에 연결 하나를 두고 프런트의 store* 요청에 그 연결의 root 를 실어 넘기고, 보관소 알림을 같은 root 의 프런트들에 `store` 이벤트로 방송한다. 보관소는 기록·판정·방송만 하므로 부작용은 여기서: 제거된 터미널 card 의 tmux 세션 종료, cardRemoved 알림마다 종속(owned) 서비스 release (멱등). 터미널 소속의 원본은 보관소다 (사용자 결정 2026-09-30) — tmux 세션 환경변수는 옛 빌드가 읽도록 적기만 하고(mirror), 어긋남은 reconcile 이 맞춘다. 보관소 부재·인계 중: 접속 못 하면 보관소를 띄우고(자기 바이너리 --statestore) RETRY 동안 다시 시도, 끝내 실패하면 에러. 다시 붙으면 구독과 각 프런트의 open 을 되살리고 resync 를 방송한다
+
+// 보관소에 닿지 못할 때 다시 시도하는 시간 5초
+val RETRY
+// 보관소 연결 (하나) — 죽으면 다음 link() 가 새로 붙는다
+val LINK
+// 이 본 데몬이 구독한 root — 다시 붙을 때 되살린다
+val ROOTS
+// 붙어 있는 각 프런트가 연 deck — 프런트 id → (root, 열쇠들)
+val OPEN
+
+export fn init(sessions) {
+  role: main 이 기동 때 한 번 — 알림 방송에 쓸 세션 맵과 런타임 핸들 (터미널 reader 스레드가 term_ended 로 reconcile 을 부른다)
+}
+fn spawn_statestore() {
+  role: 보관소 프로세스를 띄운다 (자기 exe --statestore, 자기 프로세스 그룹, stderr 는 데몬 로그, 1초에 한 번). 이미 같거나 더 새 보관소가 있으면 그 자식은 바로 물러난다
+}
+fn on_event(v) {
+  role: 보관소 알림 → 프런트 `store` 이벤트 — 보관소의 event 는 type 으로 옮기고 root 는 뺀다. cardRemoved 면 그 card 의 owned 서비스 release
+}
+fn link() -> Link {
+  role: 살아 있는 연결 또는 새 접속 — hello 로 버전을 묻고 더 옛 보관소면 이 빌드의 보관소를 띄워 인계받게 한 뒤 Lost, 구독·open 되살리기, 재접속이면 resync 방송. 붙어 있다가 끊긴 직후 1초는 띄우지 않는다 (인계 중의 틈에 옛 빌드의 본 데몬이 자기 보관소를 띄우면 인계가 되풀이된다). reader 가 끝나면 reconnect 로 다음 요청을 기다리지 않고 다시 붙는다
+}
+fn call(method, params) -> result {
+  role: 보관소 요청 한 건 — 응답은 RETRY 까지만 기다린다, 연결 소실·"handoff" 에러는 RETRY 동안 다시 시도, 그 밖의 에러는 그대로. root 의 첫 요청 때 subscribe
+}
+fn reconcile(root) {
+  role: 보관소와 tmux 를 맞춘다 (tmux 방식만) — 사라진 세션의 터미널 card 는 cardRemove 'exited' (같은 id 가 재사용된 경우는 desc.created 로 가려낸다), 보관소가 모르는 세션은 그 세션의 덱 id 를 열쇠로 cardAdd 하고 새로 생긴 deck 에 세션의 덱 이름을 옮긴다. 요청이 모두 멱등이라 본 데몬 여럿이 함께 해도 무해
+}
+export fn term_ended(root) {
+  role: 터미널 reader 스레드가 끝날 때 — 이 본 데몬이 그 root 로 보관소를 쓴 적이 있으면 reconcile
+}
+export fn front_gone(session) {
+  role: 프런트 연결 소실 (main ConnCleanup) — 그 프런트가 연 deck 을 버린다
+}
+fn mirror(method, p) {
+  role: tmux 세션 환경변수에 옛 빌드가 읽는 값을 적는다 — cardAdd·cardMove 는 덱 id, cardUpdate 는 그룹, deckRename 은 덱 이름. 터미널 card 만, 실패는 무시
+}
+fn fresh_id(prefix) -> id {
+  role: 본 데몬이 만드는 열쇠·card id `<접두><16진>` — deckNew 의 key 와 id 없는 cardAdd 의 card.id 를 여기서 채워, 응답이 유실돼 다시 보내도 보관소가 멱등으로 받는다 (중복 card 방지)
+}
+export fn request(method, p, session) -> result {
+  role: 프런트 요청 (와이어 v34) storeSnapshot(reconcile 먼저)·storeDeckNew·storeDeckRename·storeCardAdd(id 가 없으면 fresh_id, 터미널이면 desc.created 채움 — tmux 를 쓰지 않는 데몬은 터미널 등록을 거부)·storeCardMove·storeCardUpdate·storeCardRemove·storeDeckRemove(제거된 터미널 card 의 tmux 세션 종료 — unpreserve 제외)·storeOpenDecks(front = 세션 id)·storeStateGet·storeStateSet
+}

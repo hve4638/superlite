@@ -1,9 +1,10 @@
 <script setup lang="ts">
 // 사이드바 Sessions 뷰 (ticket sessions-view — 종전 Terminals; 액티비티바 id 는 terminals 그대로, 사용자 확정 2026-09-24). 두 절:
-// TERMINALS 는 아래의 덱 목록 그대로, OTHERS 는 플러그인 앱 백엔드(pluginApps.appsState — tmux 뒤에서 도는 프로세스, 살아 있는
-// 것만; 정의만 된 앱은 팔레트·`superlite app list`). 절 헤더는 접을 수 있고 others 는 앱이 없으면 접어 두다 앱이 생기면 펼친다.
-// others 항목: 클릭 = 열기(매니페스트 apps[].view 가 있으면 그 플러그인 뷰, 없으면 앱 pane 을 터미널 탭으로 — 로그), 우클릭 =
-// 열기·이름 바꾸기·중지(appStop). 기동은 여기서 하지 않는다 — 팔레트·심·API 가 부르는 같은 함수(pluginApps.startApp).
+// TERMINALS 는 아래의 덱 목록 그대로, OTHERS 는 백그라운드 서비스(services.servicesState — tmux 뒤에서 도는 프로세스, 살아 있는
+// 것만; 와이어 v33, ticket background-service). 플러그인 앱은 서비스의 한 종류(kind app)라 같은 절에 서고 행의 표지로 가른다
+// (앱은 `app`, 서비스는 `<unit> · <channel>`). 정의만 된 앱은 팔레트·`superlite app list`. 절 헤더는 접을 수 있고 others 는 비어
+// 있으면 접어 두다 항목이 생기면 펼친다. others 항목: 클릭 = 열기(앱은 pluginApps.openApp — 플러그인 뷰·URL 탭·로그, 서비스는
+// pane 을 터미널 탭으로 — 로그), 우클릭 = 열기·이름 바꾸기·중지. 기동은 여기서 하지 않는다 — 팔레트·심·API 가 부른다.
 //
 // 터미널 절 (ticket term-list-reconnect) — 이 워크스페이스의 살아 있는 덱 목록 (ticket card-hierarchy, 사용자 결정 2026-09-22:
 // 덱은 일급 객체, 모든 tmux 세션은 어느 덱의 카드). 덱이 한 행이고 카드는 따로 서지 않는다. 카드 하나짜리 덱은 그 세션 이름으로
@@ -14,11 +15,13 @@
 // 편집은 편집기 탭(openTmuxConf)에서. default 는 내장 기본값(읽기 전용)이고 + 는 그것을 복사해 시작, 복제는 선택된
 // 프로필 복사 — 둘 다 인라인 이름 입력. 삭제는 확인 대화상자 (default 불가)
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
-import type { AppInfo, TerminalInfo } from '../../backend/types';
-import { appsState, openApp, refreshApps, renameApp, stopApp } from '../../model/pluginApps';
+import type { ServiceInfo, TerminalInfo } from '../../backend/types';
+import { appInfoOf, openApp, stopApp } from '../../model/pluginApps';
+import { openServiceLog, refreshServices, servicesState, stopService } from '../../model/services';
 import {
-  terminalState, terminals, refreshTerminals, attachTerminal, killDeckListed, renameDeckTerminal, renameListedTerminal,
+  terminalState, terminals, refreshTerminals, attachTerminal, killDeckListed, killListedTerminal, renameDeckTerminal, renameListedTerminal, confirmKill,
 } from '../../model/terminal';
+import { activeCtx } from '../../model/ctx';
 import {
   configEnabled, openTmuxConf, refreshTmuxProfiles, selectTmuxProfile, tmuxProfiles, updateTmuxProfiles,
 } from '../../model/configfiles';
@@ -30,13 +33,13 @@ import InlineNameInput from '../widgets/InlineNameInput.vue';
 import { confirm } from '../../model/dialog';
 
 // 목록은 tmux 서버가 원장 — 3초 폴링은 model 이 한다 (활동바 배지도 같은 목록을 쓴다). 여기서는 열릴 때 한 번.
-// 앱 목록(others)은 뷰가 열려 있는 동안만 같은 주기로 폴링한다 — appState 이벤트가 오지 않는 변화(다른 창의 stop, 앱 자연 종료 뒤
-// 데몬 재시작)도 따라잡기 위해
+// 서비스 목록(others)은 뷰가 열려 있는 동안만 같은 주기로 폴링한다 — serviceState 이벤트가 오지 않는 변화(다른 창의 stop,
+// 자연 종료 뒤 데몬 재시작)도 따라잡기 위해
 let appPoll: ReturnType<typeof setInterval> | null = null;
 onMounted(() => {
   void refreshTerminals();
-  void refreshApps();
-  appPoll = setInterval(() => void refreshApps(), 3000);
+  void refreshServices();
+  appPoll = setInterval(() => void refreshServices(), 3000);
   if (configEnabled()) refreshTmuxProfiles().catch((e) => notify('error', `tmux profiles: ${errText(e)}`));
 });
 onUnmounted(() => {
@@ -45,76 +48,146 @@ onUnmounted(() => {
 
 // ---- 절 접기 (ticket sessions-view). others 는 앱이 없으면 접어 두고 앱이 생기면 펼친다 (사용자 확정 2026-09-24) — 그 뒤는 사용자 토글대로
 const termsOpen = ref(true);
-const othersOpen = ref(appsState.list.length > 0);
-watch(() => appsState.list.length, (n, prev) => {
+const othersOpen = ref(servicesState.list.length > 0);
+watch(() => servicesState.list.length, (n, prev) => {
   if (n > 0 && prev === 0) othersOpen.value = true;
 });
 
-// ---- others 절 항목
-function appTitle(a: AppInfo): string {
-  return `${a.plugin}/${a.app} — ${a.name}${a.connected ? '' : ' · not connected'}${a.url ? ` · ${a.url}` : ''}`;
+// ---- others 절 항목 (서비스 — 앱 포함)
+const svcKey = (a: ServiceInfo): string => `${a.plugin}/${a.service}`;
+/** 행의 표지 — 앱은 app, 서비스는 단위·통로 (card 는 owner 까지) */
+function svcTag(a: ServiceInfo): string {
+  if (a.kind === 'app') return 'app';
+  return `${a.unit}${a.unit === 'card' && a.owner ? ` ${a.owner}` : ''} · ${a.channel}${a.lifetime === 'persistent' ? '' : ` · ${a.lifetime}`}`;
 }
-function onAppClick(a: AppInfo): void {
+function appTitle(a: ServiceInfo): string {
+  return `${svcKey(a)} (${svcTag(a)}) — ${a.name}${a.connected ? '' : ' · not connected'}${a.address ? ` · ${a.address}` : ''}${a.url ? ` · ${a.url}` : ''}`;
+}
+function onAppClick(a: ServiceInfo): void {
   try {
-    openApp(a);
+    if (a.kind === 'app') openApp(appInfoOf(a));
+    else openServiceLog(a);
   } catch (e) {
-    notify('error', `app ${a.plugin}/${a.app}: ${errText(e)}`);
+    notify('error', `${a.kind} ${svcKey(a)}: ${errText(e)}`);
   }
 }
-function onAppContextMenu(e: MouseEvent, a: AppInfo): void {
+function onAppContextMenu(e: MouseEvent, a: ServiceInfo): void {
   e.preventDefault();
   openContextMenu(e.clientX, e.clientY, [
     { label: 'Open', run: () => onAppClick(a) },
     { separator: true },
     { label: 'Rename', run: () => { appRenaming.value = a.id; appRenameText.value = a.name; } },
     { separator: true },
-    { label: 'Stop App', run: () => void stopAppListed(a) },
+    { label: a.kind === 'app' ? 'Stop App' : 'Stop Service', run: () => void stopAppListed(a) },
   ]);
 }
-function stopAppListed(a: AppInfo): Promise<void> {
-  return stopApp(a.plugin, a.app).then(refreshApps, (e: unknown) => notify('error', `Stop app: ${errText(e)}`));
+function stopAppListed(a: ServiceInfo): Promise<void> {
+  const stop = a.kind === 'app' ? stopApp(a.plugin, a.service) : stopService({ plugin: a.plugin, service: a.service, unit: a.unit, owner: a.owner ?? undefined });
+  return stop.then(refreshServices, (e: unknown) => notify('error', `Stop ${a.kind}: ${errText(e)}`));
 }
 const appRenaming = ref<string | null>(null);
 const appRenameText = ref('');
-function commitAppRename(a: AppInfo): void {
+function commitAppRename(a: ServiceInfo): void {
   const name = appRenameText.value.trim();
   appRenaming.value = null;
   if (!name || name === a.name) return;
-  void renameApp(a, name).then(refreshApps, (e: unknown) => notify('error', `Rename app: ${errText(e)}`));
+  // 서비스 세션도 tmux 세션이라 터미널 이름 바꾸기 그대로 (표식은 이름과 무관)
+  void renameListedTerminal(a.id, name).then(refreshServices, (e: unknown) => notify('error', `Rename ${a.kind}: ${errText(e)}`));
 }
 
 /** 표시 행 = 덱 (사용자 결정 2026-09-22) — 덱 id 가 같은 세션이 한 행. 구성원은 만든 순서(created)로 — 카드 목록이 카드를 뒤에
  *  붙이는 순서와 같아 호버 목록이 카드 목록과 나란하다 (tmux ls 는 이름순이라 그대로 쓰면 어긋난다). rep 은 가장 먼저 만든 카드로
  *  열기·배지·활동 시각의 대표. 카드는 덱에 종속돼 사이드바에 따로 서지 않는다 — tmux 에서 세션은 detach 해도 window 하나만 따로
  *  올릴 수 없는 것과 같다. 카드는 덱 행에 마우스를 올려 두면 뜨는 목록으로만 보인다 */
-type DeckRow = { deck: string; rep: TerminalInfo; members: TerminalInfo[] };
+// 상태 보관소가 있으면(ticket deck-card-model) 행은 보관소의 deck·보존 card 다 — 터미널 아닌 보존 card(플러그인)도 서고, deck 순서·그룹·
+// 이름도 보관소 것이다. 터미널의 실행 정보(명령·attach 수·활동 시각·에이전트)는 tmux 목록에서 붙인다. 보관소가 없으면 종전대로 tmux 목록.
+// 어느 창·탭에도 열려 있지 않은 deck(숨김)은 흐리게 — 다시 꺼내는 곳은 여기뿐이다 (사용자 확정 2026-09-26)
+type CardRow = { id: string; kind: string; name: string; group: string | null; deck: string; info?: TerminalInfo };
+type DeckRow = { deck: string; label: string; cards: CardRow[]; rep?: TerminalInfo; hidden: boolean };
+const decks = computed(() => activeCtx.value?.decks ?? null);
 const rows = computed<DeckRow[]>(() => {
+  const st = decks.value?.store;
+  if (st?.live) {
+    const out: DeckRow[] = [];
+    for (const d of st.decks.values()) {
+      const cards = d.cards.flatMap((id): CardRow[] => {
+        const c = st.cards.get(id);
+        if (!c) return [];
+        const info = c.kind === 'terminal' ? terminalState.list.find((t) => t.id === id) : undefined;
+        const name = info?.name ?? (typeof c.desc.title === 'string' ? c.desc.title : c.kind === 'plugin' ? String(c.desc.viewId ?? id) : id);
+        return [{ id, kind: c.kind, name, group: c.group, deck: d.key, info }];
+      });
+      if (cards.length === 0) continue;
+      const rep = cards.find((c) => c.info)?.info;
+      out.push({ deck: d.key, label: d.name ?? cards[0]!.name, cards, rep, hidden: !st.open.includes(d.key) });
+    }
+    // 오래된 deck 이 위 — 대표 터미널의 생성 시각, 터미널이 없는 deck 은 뒤
+    return out.sort((a, b) => (a.rep?.created ?? Infinity) - (b.rep?.created ?? Infinity));
+  }
   const by = new Map<string, TerminalInfo[]>();
   for (const t of terminalState.list) by.set(t.deck, [...(by.get(t.deck) ?? []), t]);
   return [...by].map(([deck, members]) => {
     const sorted = [...members].sort((a, b) => a.created - b.created);
-    return { deck, rep: sorted[0], members: sorted };
+    const cards = sorted.map((t): CardRow => ({ id: t.id, kind: 'terminal', name: t.name, group: t.group, deck, info: t }));
+    return { deck, label: sorted[0]!.deckName ?? sorted[0]!.name, cards, rep: sorted[0], hidden: false };
   });
 });
+/** 평탄 보기의 행 — 존재하는 보존 card 전부 (deck 순서대로) */
+const flatRows = computed<CardRow[]>(() => rows.value.flatMap((r) => r.cards));
+
+// 보기 (ticket deck-card-model, 사용자 확정 2026-09-26) — deck 보기 = deck 한 행(카드는 호버 목록), 평탄 보기 = card 한 행(누르면 그
+// deck 을 열고 그 card 로 포커스). 창 단위 기억
+const VIEW_KEY = 'superlite.sessionsView';
+// 기본은 평탄 보기 (사용자 결정 2026-10-01) — deck 보기를 고른 적이 있을 때만 deck 보기
+const flat = ref(localStorage.getItem(VIEW_KEY) !== 'deck');
+function toggleFlat(): void {
+  flat.value = !flat.value;
+  localStorage.setItem(VIEW_KEY, flat.value ? 'flat' : 'deck');
+}
+
 /** 덱의 행들 — 카드 목록(CardList)과 같은 순서: 그룹 없는 카드, 그 뒤 그룹마다 헤더 + 구성원 */
-type Line = { kind: 'card'; name: string; grouped: boolean } | { kind: 'group'; name: string };
+type Line = { kind: 'card'; name: string; grouped: boolean; cardKind: string } | { kind: 'group'; name: string };
 function linesOf(r: DeckRow): Line[] {
-  const out: Line[] = r.members.filter((c) => c.group === null).map((c): Line => ({ kind: 'card', name: c.name, grouped: false }));
-  const groups = new Map<string, TerminalInfo[]>();
-  for (const c of r.members) if (c.group !== null) groups.set(c.group, [...(groups.get(c.group) ?? []), c]);
+  const out: Line[] = r.cards.filter((c) => c.group === null).map((c): Line => ({ kind: 'card', name: c.name, grouped: false, cardKind: c.kind }));
+  const groups = new Map<string, CardRow[]>();
+  for (const c of r.cards) if (c.group !== null) groups.set(c.group, [...(groups.get(c.group) ?? []), c]);
   for (const [name, members] of groups) {
     out.push({ kind: 'group', name });
-    for (const c of members) out.push({ kind: 'card', name: c.name, grouped: true });
+    for (const c of members) out.push({ kind: 'card', name: c.name, grouped: true, cardKind: c.kind });
   }
   return out;
 }
-/** 행 이름 — 덱 이름(`deck N`, 사용자가 고친 것)이 있으면 그것, 없으면(카드 하나짜리 덱) 그 세션 이름 */
+/** 행 이름 — 덱 이름(`deck N`, 사용자가 고친 것)이 있으면 그것, 없으면(카드 하나짜리 덱) 그 카드 이름 */
 function labelOf(r: DeckRow): string {
-  return r.rep.deckName ?? r.rep.name;
+  return r.label;
 }
 /** 카드가 둘 이상이라 덱이 겉으로 드러난 행인가 — 호버 목록·Kill Deck·덱 이름 변경은 이때만 */
 function isDeck(r: DeckRow): boolean {
-  return r.members.length > 1;
+  return r.cards.length > 1;
+}
+function cardIcon(kind: string): string {
+  return kind === 'terminal' ? 'codicon-terminal' : 'codicon-extensions';
+}
+
+/** deck 열기 — 보관소가 있으면 그 deck 의 자리(없으면 새 자리), 없으면 종전 attach. focus 는 보일 card */
+function openRow(r: DeckRow, focus?: CardRow, newPlace = false): void {
+  const d = decks.value;
+  if (d?.store.live) d.openDeck(r.deck, { focus: focus?.id, newPlace });
+  else if (focus?.info ?? r.rep) attachTerminal((focus?.info ?? r.rep)!, newPlace ? { newTab: true } : {});
+}
+function openCard(c: CardRow): void {
+  const r = rows.value.find((x) => x.deck === c.deck);
+  if (r) openRow(r, c);
+}
+/** deck 통째 제거 — 확인창 뒤 (보존 card 제거 규칙, 사용자 확정 2026-09-26) */
+async function removeDeck(r: DeckRow): Promise<void> {
+  if (await confirmKill(isDeck(r) ? '덱과 그 카드를 모두 제거하시겠습니까?' : undefined)) await killDeckListed(r.deck);
+}
+async function removeCard(c: CardRow): Promise<void> {
+  if (!(await confirmKill(c.kind === 'terminal' ? undefined : `'${c.name}' 카드를 정말 제거하시겠습니까?`))) return;
+  const be = activeCtx.value?.backend;
+  if (decks.value?.store.live && be?.storeCardRemove) await be.storeCardRemove(c.id, 'close').catch((e: unknown) => notify('error', `Remove card: ${errText(e)}`));
+  else await killListedTerminal(c.id);
 }
 
 /** 덱 행 호버 — tooltip 대신 카드 목록이 뜬다 (사용자 결정 2026-09-22). 표시 전용이라 pointer-events 가 없고(마우스가 목록으로
@@ -133,9 +206,11 @@ function cancelHover(): void {
   hover.value = null;
 }
 
-/** 이 창에서 열려 있는 덱인가 — 카드 하나라도 */
+/** 이 창에서 열려 있는 덱인가 — 보관소가 있으면 그 deck 의 자리, 없으면 카드 하나라도 */
 function isOpen(r: DeckRow): boolean {
-  return r.members.some((m) => terminals.list.some((i) => i.tmux?.id === m.id));
+  const d = decks.value;
+  if (d?.store.live) return d.places(r.deck).length > 0;
+  return r.cards.some((m) => terminals.list.some((i) => i.tmux?.id === m.id));
 }
 
 function ago(ms: number): string {
@@ -157,7 +232,7 @@ function commitRename(r: DeckRow): void {
   const name = renameText.value.trim();
   renaming.value = null;
   if (!name || name === labelOf(r)) return;
-  if (isDeck(r)) void renameDeckTerminal(r.deck, name).catch((e: unknown) => notify('error', `Rename deck: ${errText(e)}`));
+  if (isDeck(r) || !r.rep) void renameDeckTerminal(r.deck, name).catch((e: unknown) => notify('error', `Rename deck: ${errText(e)}`));
   else void renameListedTerminal(r.rep.id, name);
 }
 
@@ -166,13 +241,29 @@ function onContextMenu(e: MouseEvent, r: DeckRow): void {
   e.preventDefault();
   cancelHover();
   openContextMenu(e.clientX, e.clientY, [
-    { label: 'Open', run: () => attachTerminal(r.rep) },
-    { label: 'Open in New Tab', run: () => attachTerminal(r.rep, { newTab: true }) },
+    { label: 'Open', run: () => openRow(r) },
+    { label: 'Open to the Side', run: () => openRow(r, undefined, true) },
     { separator: true },
     { label: 'Rename', run: () => startRename(r) },
     { separator: true },
-    { label: isDeck(r) ? 'Kill Deck' : 'Kill Terminal', run: () => void killDeckListed(r.deck) },
+    { label: isDeck(r) ? 'Remove Deck' : 'Remove', run: () => void removeDeck(r) },
   ]);
+}
+function onCardContextMenu(e: MouseEvent, c: CardRow): void {
+  e.preventDefault();
+  openContextMenu(e.clientX, e.clientY, [
+    { label: 'Open', run: () => openCard(c) },
+    { separator: true },
+    { label: 'Rename', enabled: c.kind === 'terminal', run: () => { renamingCard.value = c.id; renameText.value = c.name; } },
+    { separator: true },
+    { label: 'Remove Card', run: () => void removeCard(c) },
+  ]);
+}
+const renamingCard = ref<string | null>(null);
+function commitCardRename(c: CardRow): void {
+  const name = renameText.value.trim();
+  renamingCard.value = null;
+  if (name && name !== c.name) void renameListedTerminal(c.id, name);
 }
 
 // ---- tmux 프로필 폼
@@ -252,24 +343,65 @@ async function askDelete(name: string): Promise<void> {
     <div class="pane-header" @click="termsOpen = !termsOpen">
       <span class="twisty codicon" :class="termsOpen ? 'codicon-chevron-down' : 'codicon-chevron-right'" />
       <span class="pane-title">terminals</span>
-      <span v-if="rows.length" class="pane-count">{{ rows.length }}</span>
+      <span v-if="rows.length" class="pane-count">{{ flat ? flatRows.length : rows.length }}</span>
+      <span
+        class="codicon view-toggle"
+        :class="flat ? 'codicon-list-tree' : 'codicon-list-flat'"
+        :title="flat ? 'View as Decks' : 'View as Cards'"
+        @click.stop="toggleFlat()"
+      />
     </div>
-    <div v-show="termsOpen" class="list">
-      <div v-if="terminalState.list.length === 0" class="empty-note">
+    <div v-show="termsOpen && flat" class="list">
+      <div v-if="flatRows.length === 0" class="empty-note">
+        No live terminals in this workspace. Ctrl+` opens a new one.
+      </div>
+      <div
+        v-for="c in flatRows"
+        :key="c.id"
+        class="row"
+        :class="{ open: isOpen(rows.find((r) => r.deck === c.deck)!), hidden: rows.find((r) => r.deck === c.deck)?.hidden }"
+        :title="`${c.name}${c.info ? ` — ${c.info.command}` : ''} · ${labelOf(rows.find((r) => r.deck === c.deck)!)}`"
+        @click="openCard(c)"
+        @contextmenu="onCardContextMenu($event, c)"
+      >
+        <span class="codicon type-icon" :class="cardIcon(c.kind)" />
+        <input
+          v-if="renamingCard === c.id"
+          v-model="renameText"
+          class="rename"
+          @click.stop
+          @keydown.enter.prevent="commitCardRename(c)"
+          @keydown.escape.prevent="renamingCard = null"
+          @blur="commitCardRename(c)"
+          @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
+        />
+        <template v-else>
+          <span class="row-name">{{ c.name }}</span>
+          <span class="row-desc">{{ isDeck(rows.find((r) => r.deck === c.deck)!) ? labelOf(rows.find((r) => r.deck === c.deck)!) : (c.info?.command ?? '') }}</span>
+          <span class="row-meta">
+            <TerminalBadge v-if="c.info" :inst="terminals.list.find((i) => i.tmux?.id === c.id)" :dot="listedDot(c.id)" />
+            <span v-if="c.info" class="ago">{{ ago(c.info.activity) }}</span>
+            <span class="codicon codicon-trash kill" title="Remove Card" @click.stop="void removeCard(c)" />
+          </span>
+        </template>
+      </div>
+    </div>
+    <div v-show="termsOpen && !flat" class="list">
+      <div v-if="rows.length === 0" class="empty-note">
         No live terminals in this workspace. Ctrl+` opens a new one.
       </div>
       <div
         v-for="r in rows"
         :key="r.deck"
         class="row"
-        :class="{ open: isOpen(r) }"
-        :title="isDeck(r) ? undefined : `${r.rep.name} — ${r.rep.command}${r.rep.attached ? ` · ${r.rep.attached} attached` : ' · detached'}${agentStateOfListed(r.rep.id) ? ` · ${r.rep.agent?.agent ?? 'agent'} ${agentStateOfListed(r.rep.id)}` : ''}`"
-        @click="cancelHover(); attachTerminal(r.rep)"
+        :class="{ open: isOpen(r), hidden: r.hidden }"
+        :title="isDeck(r) || !r.rep ? undefined : `${r.rep.name} — ${r.rep.command}${r.rep.attached ? ` · ${r.rep.attached} attached` : ' · detached'}${agentStateOfListed(r.rep.id) ? ` · ${r.rep.agent?.agent ?? 'agent'} ${agentStateOfListed(r.rep.id)}` : ''}`"
+        @click="cancelHover(); openRow(r)"
         @contextmenu="onContextMenu($event, r)"
         @mouseenter="onRowEnter($event, r)"
         @mouseleave="cancelHover()"
       >
-        <span class="codicon codicon-terminal type-icon" />
+        <span class="codicon type-icon" :class="isDeck(r) ? 'codicon-layers' : cardIcon(r.cards[0]!.kind)" />
         <input
           v-if="renaming === r.deck"
           v-model="renameText"
@@ -282,35 +414,35 @@ async function askDelete(name: string): Promise<void> {
         />
         <template v-else>
           <span class="row-name">{{ labelOf(r) }}</span>
-          <span class="row-desc">{{ r.rep.command }}</span>
+          <span class="row-desc">{{ isDeck(r) ? `${r.cards.length} cards` : (r.rep?.command ?? '') }}</span>
           <span class="row-meta">
-            <TerminalBadge :inst="terminals.list.find((i) => i.tmux?.id === r.rep.id)" :dot="listedDot(r.rep.id)" />
-            <span v-if="r.rep.attached" class="codicon codicon-eye" :title="`${r.rep.attached} attached`" />
-            <span class="ago">{{ ago(r.rep.activity) }}</span>
-            <span class="codicon codicon-trash kill" :title="isDeck(r) ? 'Kill Deck' : 'Kill Terminal'" @click.stop="cancelHover(); void killDeckListed(r.deck)" />
+            <TerminalBadge v-if="r.rep" :inst="terminals.list.find((i) => i.tmux?.id === r.rep!.id)" :dot="listedDot(r.rep.id)" />
+            <span v-if="r.rep?.attached" class="codicon codicon-eye" :title="`${r.rep.attached} attached`" />
+            <span v-if="r.rep" class="ago">{{ ago(r.rep.activity) }}</span>
+            <span class="codicon codicon-trash kill" :title="isDeck(r) ? 'Remove Deck' : 'Remove'" @click.stop="cancelHover(); void removeDeck(r)" />
           </span>
         </template>
       </div>
     </div>
-    <!-- others: 플러그인 앱 백엔드 (ticket sessions-view) — 살아 있는 것만 -->
+    <!-- others: 백그라운드 서비스 — 플러그인 앱 포함 (ticket sessions-view·background-service) — 살아 있는 것만 -->
     <div class="pane-header" @click="othersOpen = !othersOpen">
       <span class="twisty codicon" :class="othersOpen ? 'codicon-chevron-down' : 'codicon-chevron-right'" />
       <span class="pane-title">others</span>
-      <span v-if="appsState.list.length" class="pane-count">{{ appsState.list.length }}</span>
+      <span v-if="servicesState.list.length" class="pane-count">{{ servicesState.list.length }}</span>
     </div>
     <div v-show="othersOpen" class="list others">
-      <div v-if="appsState.list.length === 0" class="empty-note">
-        No running plugin apps. Start one from the palette (App: Start …) or `superlite app start`.
+      <div v-if="servicesState.list.length === 0" class="empty-note">
+        No running apps or services. Start an app from the palette (App: Start …) or `superlite app start`.
       </div>
       <div
-        v-for="a in appsState.list"
+        v-for="a in servicesState.list"
         :key="a.id"
         class="row"
         :title="appTitle(a)"
         @click="onAppClick(a)"
         @contextmenu="onAppContextMenu($event, a)"
       >
-        <span class="codicon codicon-server-process type-icon" />
+        <span class="codicon type-icon" :class="a.kind === 'app' ? 'codicon-server-process' : 'codicon-server-environment'" />
         <input
           v-if="appRenaming === a.id"
           v-model="appRenameText"
@@ -323,11 +455,12 @@ async function askDelete(name: string): Promise<void> {
         />
         <template v-else>
           <span class="row-name">{{ a.name }}</span>
-          <span class="row-desc">{{ a.plugin }}/{{ a.app }}</span>
+          <span class="row-desc">{{ a.plugin }}/{{ a.service }}</span>
+          <span class="row-tag">{{ svcTag(a) }}</span>
           <span class="row-meta">
             <span class="conn-dot" :class="{ on: a.connected }" :title="a.connected ? 'connected' : 'not connected'" />
             <span class="ago">{{ ago(a.created) }}</span>
-            <span class="codicon codicon-trash kill" title="Stop App" @click.stop="void stopAppListed(a)" />
+            <span class="codicon codicon-trash kill" :title="a.kind === 'app' ? 'Stop App' : 'Stop Service'" @click.stop="void stopAppListed(a)" />
           </span>
         </template>
       </div>
@@ -338,7 +471,7 @@ async function askDelete(name: string): Promise<void> {
         <template v-for="(line, i) in linesOf(hover.row)" :key="i">
           <div v-if="line.kind === 'group'" class="pop-group">{{ line.name }}</div>
           <div v-else class="pop-card" :class="{ grouped: line.grouped }">
-            <span class="codicon codicon-terminal" />
+            <span class="codicon" :class="cardIcon(line.cardKind)" />
             <span>{{ line.name }}</span>
           </div>
         </template>
@@ -396,6 +529,21 @@ async function askDelete(name: string): Promise<void> {
   font-weight: 400;
   background: var(--vscode-badge-background);
   color: var(--vscode-badge-foreground);
+}
+.view-toggle {
+  margin-left: auto;
+  margin-right: 6px;
+  font-size: 14px;
+  font-weight: 400;
+  opacity: 0.8;
+}
+.view-toggle:hover {
+  opacity: 1;
+}
+/* 어느 창·탭에도 열려 있지 않은 deck (숨김) — Sessions 뷰가 유일한 꺼내는 곳 */
+.row.hidden .row-name {
+  font-style: italic;
+  opacity: 0.75;
 }
 .list.others {
   flex: 0 1 auto;
@@ -493,6 +641,17 @@ async function askDelete(name: string): Promise<void> {
   color: var(--vscode-descriptionForeground);
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* others 행의 종류 표지 — 앱은 app, 서비스는 단위·통로 */
+.row-tag {
+  flex: 0 0 auto;
+  margin-left: 6px;
+  padding: 0 4px;
+  border-radius: 3px;
+  font-size: 0.8em;
+  color: var(--vscode-badge-foreground);
+  background: var(--vscode-badge-background);
+  white-space: nowrap;
 }
 .row-meta {
   margin-left: auto;

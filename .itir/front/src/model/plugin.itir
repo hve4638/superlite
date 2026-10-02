@@ -1,7 +1,7 @@
 import { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api'
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews'
 import { createVerbsApi } from './verbs'
-import { createAppsApi } from './pluginApps'
+import { createAppsApi, createServicesApi } from './pluginApps'
 import { bindLoader, createEvents, emitEvent } from './pluginBus'
 import { ctx } from './ctx'
 import { activeTab, openFile, openFileAt } from './editors'
@@ -34,7 +34,7 @@ export fn setPluginEnabled(id, on) {
   role: settings.plugins.disabled 갱신만 — 저장(saveSettings)은 호출측(설정 탭). 끄면 다음 로드부터 제외
 }
 fn parseManifest(text) -> PluginManifest {
-  role: 결정 D 키 검증 — 실패는 throw (그 폴더만 error 항목)
+  role: 결정 D 키 검증 — 실패는 throw (그 폴더만 error 항목). apps·services(ticket background-service)는 배열인지만 본다
 }
 fn orderByDepends(recs) -> recs {
   role: depends 위상 정렬 — 미설치·순환·실패한 의존은 그 플러그인을 error 로 표시하고 나머지를 이어 간다
@@ -53,8 +53,8 @@ fn scheduleDevPoll() {
 }
 // api.proc (와이어 v31, ticket orchestration-plugin) — ctx().backend.procRun 감싸기 (원격 세션이면 원격 머신에서 돈다). 미지원 백엔드면 거부
 val proc
-fn createApi(id) -> PluginApi {
-  role: 조립 지점 — 각 모듈의 create*Api 를 모으는 유일한 자리 (proc 는 이 모듈의 val proc)
+fn createApi(rec) -> PluginApi {
+  role: 조립 지점 — 각 모듈의 create*Api 를 모으는 유일한 자리 (proc 는 이 모듈의 val proc). 대부분 id 로 닫고, services 는 레코드째 넘긴다 (activate 안에서 부르는 것이 보통인데 plugins.list 는 activate 뒤에 찬다)
 }
 export fn createStorage(id) -> PluginStorage {
   role: relay /plugin-storage?id= 의 JSON 객체를 통째 읽고 써서 키 하나를 get/set (undefined 는 삭제)
