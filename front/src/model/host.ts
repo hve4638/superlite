@@ -7,13 +7,14 @@ import { boot } from './boot';
 import { ctx, viewOf } from './ctx';
 import { daemonClean } from './daemon';
 import { requestDownload } from './downloads';
-import { credential, type CredentialRequest } from './gitauth';
-import { errText, notify } from './notifications';
+import { credential, type CredentialGate, type CredentialRequest } from './gitauth';
+import { dismissNotification, errText, notify, notifyWithId } from './notifications';
 import { configureNvim } from './nvim';
 import { mobileShell } from './shell';
 import { loadMobileSessions } from './mobileSessions';
 import { configureWorkspaceStore } from './workspaceState';
 import type { SessionCtx } from './session';
+import { settings } from './settings';
 import { cardNameError } from './terminal';
 import { tauri } from './tauri';
 import {
@@ -214,7 +215,71 @@ registerVerb({
 registerVerb({
   name: 'credential',
   help: 'git credential helper relay (called by the daemon, not by hand)',
-  run: (_a, v) => credential(v.raw as unknown as CredentialRequest),
+  run: (_a, v) => credential(v.raw as unknown as CredentialRequest, credentialGate(v)),
+});
+
+/**
+ * ask 모드의 물음 (ticket git-auth-link-toggle, 사용자 결정 2026-09-25 — 모달은 작업 전체를 가린다): 요청자 카드의 알림 항목(Allow·Deny,
+ * 카드 오른쪽 위 접이식 알림 센터)과 우측 하단 토스트(Allow 버튼, 자동 소멸)에 같이 띄우고 먼저 답한 쪽을 쓴다 — 다른 쪽은 거둔다.
+ * 토스트가 저절로 사라져도 카드 알림은 남아 git 은 답을 기다린다. 카드 이름은 이 창이 보는 인스턴스의 제목, 없으면 tmux id
+ */
+function credentialGate(v: VerbCtx): CredentialGate {
+  const inst = v.tmux === null ? undefined : v.ctx.terminals.terminals.list.find((t) => t.tmux?.id === v.tmux);
+  return {
+    cardLabel: inst?.title,
+    ask: (host, who) =>
+      new Promise<boolean>((resolve) => {
+        let done = false;
+        const terms = v.ctx.terminals;
+        let noticeId: number | null = null;
+        let toastId = 0;
+        const answer = (ok: boolean) => {
+          if (done) return;
+          done = true;
+          if (inst && noticeId !== null) void terms.runNotice(inst.id, noticeId);
+          dismissNotification(toastId);
+          resolve(ok);
+        };
+        const message = `git in "${who}" asks for superlite credentials for ${host}`;
+        if (inst) {
+          noticeId = terms.pushNoticeFor(inst.id, {
+            kind: 'gitauth',
+            title: 'Git credentials',
+            message: `git asks for superlite credentials for ${host} (this terminal asks each time)`,
+            actions: [
+              { label: 'Allow', primary: true, run: () => answer(true) },
+              { label: 'Deny', run: () => answer(false) },
+            ],
+          });
+        }
+        toastId = notifyWithId('info', message, { label: 'Allow', run: () => answer(true) });
+        // 카드 알림을 못 띄웠으면(이 창에 그 카드가 없다) 토스트가 유일한 표면 — 사라지면 거절로 (git 이 영영 기다리지 않게)
+        if (noticeId === null) setTimeout(() => answer(false), 12000);
+      }),
+  };
+}
+
+/**
+ * 터미널 git 의 자격 증명 모드 (ticket git-auth-link-toggle, 와이어 v32) — `superlite gitauth [allow|deny|ask]`. 단위는 요청자의 카드
+ * (tmux 세션 — 세션 환경변수에 남는다). 인자 없으면 현재 모드와 전역 스위치를 한 줄로. 에이전트 기동 스크립트가 워커 카드를
+ * 처음부터 끊을 때 쓴다 (기본값 결정은 worker-launch-superlite 몫). plain·Windows 는 카드 단위가 없어 에러 — 전역 스위치만 적용된다
+ */
+registerVerb({
+  name: 'gitauth',
+  help: 'Show or set how git in this terminal gets superlite credentials: allow | deny | ask',
+  args: [{ name: 'mode', kind: 'positional', value: 'allow|deny|ask' }],
+  async run(a, v) {
+    const be = v.ctx.backend;
+    if (v.tmux === null) throw new Error(NO_TMUX_CARD);
+    if (!be.terminalInfo || !be.gitAuthTerminal) throw new Error('이 세션의 백엔드는 터미널 git 인증 모드를 지원하지 않는다');
+    const mode = a.mode as string | undefined;
+    if (mode !== undefined) {
+      if (mode !== 'allow' && mode !== 'deny' && mode !== 'ask') throw new Error(`unknown mode: ${mode} (allow|deny|ask)`);
+      await v.ctx.terminals.gitAuthListed(v.tmux, mode);
+    }
+    const cur = mode ?? (await be.terminalInfo(v.tmux)).gitAuth ?? 'allow';
+    return `git auth: ${cur} (global: ${settings.gitAuth.terminal ? 'on' : 'off'})`;
+  },
 });
 
 /**

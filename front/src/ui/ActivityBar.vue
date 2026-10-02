@@ -33,9 +33,9 @@ const items = computed<{ id: ViewletId; icon: string; label: string }[]>(() => [
 // 옮길 수 없다. 포인터 캡처 중에도 휠은 커서 아래 요소로 가므로 구역이 그대로 스크롤되고, 스크롤 때마다 놓일 자리를 다시 잰다
 const pluginItems = computed(() => orderedSidebarItems().map((s) => ({ id: s.viewletId as ViewletId, icon: `codicon-${s.icon}`, label: s.title })));
 
-// 배지는 두 절 합계 — 살아 있는 터미널 + 살아 있는 서비스(앱 포함, 와이어 v33) (ticket sessions-view)
+// 배지는 두 절 합계 — 살아 있는 터미널 + 살아 있는 서비스(앱 포함, 와이어 v33) (ticket sessions-view). 하단 패널의 임시 터미널은 세지 않는다 (scratch-terminal-keys)
 const liveTerminals = computed(() =>
-  (terminalState.mode === 'tmux' ? terminalState.list.length : terminals.list.length) + servicesState.list.length,
+  (terminalState.mode === 'tmux' ? terminalState.list.length : terminals.list.filter((t) => !t.scratch).length) + servicesState.list.length,
 );
 
 function isActive(id: ViewletId): boolean {

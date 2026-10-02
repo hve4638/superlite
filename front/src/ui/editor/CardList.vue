@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
 import type { Tab } from '../../model/editors';
+import type { GitAuthMode } from '../../backend/types';
 import { openContextMenu } from '../../model/workbench';
 import { useSessionScope } from './sessionScope';
 import { confirm } from '../../model/dialog';
@@ -20,7 +21,7 @@ const { editors, moveCards, setActiveCard } = scope.ctx.editors;
 const decks = scope.ctx.decks;
 const {
   terminals, state: terminalState, groupListed: groupListedTerminal, groupListedMany: groupListedTerminals, killDeck: killDeckListed,
-  renameListed: renameListedTerminal, requestKill: requestKillTerminal,
+  renameListed: renameListedTerminal, requestKill: requestKillTerminal, gitAuthListed: gitAuthListedTerminal,
 } = scope.ctx.terminals;
 const instanceDot = (id: number) => scope.ctx.terminals.agent.dotOfInstance(id);
 
@@ -227,8 +228,19 @@ function onCardMenu(e: MouseEvent, card: Tab): void {
   e.preventDefault();
   const term = card.kind === 'terminal' ? card.term : null;
   const deck = deckOf();
+  // 터미널 git 인증 모드 (ticket git-auth-link-toggle) — 세션 환경변수, 표시는 상태바 (배지 없음 — 사용자 결정 2026-09-24)
+  const tmux = tmuxOf(card);
+  const cur = tmux === null ? null : (terminalState.list.find((t) => t.id === tmux)?.gitAuth ?? 'allow');
+  const gitAuthItem = (mode: GitAuthMode, label: string) => ({
+    label: `Git Auth: ${label}`,
+    enabled: tmux !== null,
+    checked: cur === mode,
+    run: () => tmux !== null && void gitAuthListedTerminal(tmux, mode).catch(onGroupError),
+  });
   openContextMenu(e.clientX, e.clientY, [
     { label: 'Rename', enabled: tmuxOf(card) !== null, run: () => { renaming.value = card.id; } },
+    { separator: true },
+    gitAuthItem('allow', 'Allow'), gitAuthItem('deny', 'Deny'), gitAuthItem('ask', 'Ask'),
     { separator: true },
     { label: 'Kill Terminal', enabled: term !== null, run: () => term !== null && requestKillTerminal(term) },
     { label: 'Kill Deck', enabled: deck !== null && deckSize() > 1, run: () => deck !== null && void killDeckListed(deck).catch(onGroupError) },

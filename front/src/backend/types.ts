@@ -166,7 +166,14 @@ export interface TerminalInfo {
   group: string | null;
   /** 에이전트 마지막 상태 (와이어 v24) — 데몬 캐시에 있을 때만. 아무 탭도 안 붙은 세션의 사이드바 행도 같은 값을 본다 */
   agent?: AgentStatus;
+  /** 카드의 터미널 git 인증 모드 (와이어 v32, 세션 환경 SUPERLITE_GIT_AUTH, ticket git-auth-link-toggle) — deny·ask 만 저장되고
+   *  없으면 null = allow. 상태바·카드 메뉴가 보이고 gitAuthTerminal 로 바꾼다 */
+  gitAuth?: GitAuthMode | null;
 }
+
+/** 카드의 터미널 git 인증 모드 (와이어 v32) — allow 는 저장 자격을 대화상자 없이, deny 는 즉시 거절, ask 는 요청마다 사용자에게
+ *  묻는다. 판정은 model/gitauth.credential 이 전역 설정(settings.gitAuth.terminal)과 함께 한다 */
+export type GitAuthMode = 'allow' | 'deny' | 'ask';
 
 /** 에이전트 상태 어휘 (와이어 v24, ticket agent-hooks-status — cmux 와 같은 다섯). 단위는 탭이 아니라 tmux 세션 id:
  *  에이전트는 tmux 세션에 살고 같은 세션을 여러 탭·창이 본다. unknown 은 프론트 전용(stale 강등) */
@@ -327,6 +334,8 @@ export interface TerminalSelf {
   deck: string;
   deckName: string | null;
   group: string | null;
+  /** 터미널 git 인증 모드 (와이어 v32) — 세션 환경변수, 없으면 null = allow */
+  gitAuth: GitAuthMode | null;
   registration: AgentInfo | null;
 }
 
@@ -432,8 +441,9 @@ export interface ThinBackend {
    *  탭·창이 동시에 볼 수 있다 */
   /** cwd (와이어 v25): 새 셸의 작업 폴더 — 카드 생성(`superlite card new --cwd`)이 워크트리를 준다. 없으면 root.
    *  없는 폴더는 spawn 실패(termData 사유 + termExit null). deck (와이어 v29): 새 카드가 속할 덱 id — 새 세션 환경에 남아
-   *  listTerminals 의 deck 으로 돌아온다. 없으면 혼자인 새 덱 (deck = 자기 id) */
-  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, deck?: string): TerminalSession;
+   *  listTerminals 의 deck 으로 돌아온다. 없으면 혼자인 새 덱 (deck = 자기 id). plain (와이어 v35): tmux 방식 데몬이어도 셸을
+   *  직접 띄운다 — 하단 패널의 임시 터미널 (ticket scratch-terminal-keys). 세션 목록에 없고 onTmux 도 오지 않는다 */
+  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, deck?: string, plain?: boolean): TerminalSession;
   /** 살아 있는 tmux 세션 목록 (와이어 v17, 옵셔널 — WsBackend 만). 기본은 이 워크스페이스 것, all 이면
    *  이 서버의 전부. plain·unsupported 데몬은 빈 배열 */
   listTerminals?(all?: boolean): Promise<TerminalInfo[]>;
@@ -446,6 +456,9 @@ export interface ThinBackend {
   terminalInfo?(id: string): Promise<TerminalSelf>;
   /** 카드 그룹 지정·해제 (와이어 v28, 옵셔널 — WsBackend 만) — group 이 null 이면 해제. 세션 환경변수에 남아 재접속·다른 창에서도 같다 */
   groupTerminal?(id: string, group: string | null): Promise<void>;
+  /** 카드의 터미널 git 인증 모드 (와이어 v32, 옵셔널 — WsBackend 만, ticket git-auth-link-toggle) — allow 는 세션 환경변수를 지운다
+   *  (기본). 세션 환경에 남아 재접속·다른 창에서도 같다 */
+  gitAuthTerminal?(id: string, mode: GitAuthMode): Promise<void>;
   /** 덱 이름 지정·해제 (와이어 v29, 옵셔널 — WsBackend 만) — 덱 구성원 전부의 환경변수. name 이 null 이면 해제 */
   renameDeck?(deck: string, name: string | null): Promise<void>;
   /** 클라이언트 tmux.conf 를 이 데몬에 적용 — 반환은 tmux 가 낸 경고·오류 문자열 (없으면 '') */

@@ -43,7 +43,7 @@ export fn name_of(bin, id) -> name {
   role: attach 시 프론트 탭 제목용 세션 이름 (display-message) — 실패면 id
 }
 export fn list(bin, root?) -> items[] {
-  role: 살아 있는 세션 [{id, name, root, attached, activity(ms), created(ms), command, cwd(활성 pane 의 현재 폴더 — 와이어 v25, 사라진 워크트리에 앉은 카드 대조용, 삭제된 폴더는 ' (deleted)' 접미), app·url(와이어 v30 — ENV_APP·ENV_APP_URL, 서비스 세션 표식; list 는 app 이 있는 세션을 결과에서 빼고 list_apps 가 그것만 돌려준다), service(와이어 v33 — 표식 세션의 선언 {unit, owner, lifetime, channel, address, host, kind}, 칸이 없으면 null — v30 앱은 전부 null, 표식이 없으면 null), deck(덱 id — ENV_DECK_ID, 없으면 옛 카드의 ENV_HOST(호환), 그것도 없으면 자기 id. 늘 있다, 와이어 v29), deckName(ENV_DECK — 덱 이름, 구성원 전부에 같은 값, 없으면 null, 와이어 v29), group(ENV_GROUP — 카드 그룹 이름, 없으면 null, 와이어 v28)}] — ls -F 뒤 세션의 show-environment(전체 — ENV_ROOT·ENV_DECK_ID·ENV_HOST·ENV_GROUP·ENV_DECK 을 한 번에)를 envs_cached(캐시에 없는 id 만 envs_of 로 묶어 읽는다)로 얻고 ENV_ROOT 를 붙여 root 로 거른다 (없는 세션은 우리 것이 아님). 서버 없음은 빈 목록. ls 실패·show-environment 실패(unknown variable 제외)는 stderr(daemon.log)에 남긴다 (ticket term-layout-restore-flaky). 걸러진 세션은 사유별로(필드 6개 미만 — 원문 80자, ENV_ROOT 없음, root 불일치 — want·got 쌍) 진단 줄을 만들고 끝에 요약 한 줄(받은 줄 수 → 반환 개수, 사유별 개수, want) — 미복원 원인(로케일·타이밍·root 불일치)을 다음 발생 한 번으로 가리기 위함 (ticket term-list-diag-logging). daemon.log 에 실제로 찍는 것은 요약 한 줄뿐이다 — 세션별 줄은 반환이 0개일 때만 8줄까지(나머지는 줄 수만), SUPERLITE_DAEMON_DIAG=1 이면 전부. 세션 121개·데몬 7개 머신에서 목록이 바뀔 때마다 120줄을 다시 쌓아 daemon.log 가 3.4 GB 가 된 뒤의 규칙이다 (ticket daemon-log-growth 2026-09-15). 3초 폴링이라 찍을 블록이 직전과 같으면 찍지 않는다
+  role: 살아 있는 세션 [{id, name, root, attached, activity(ms), created(ms), command, cwd(활성 pane 의 현재 폴더 — 와이어 v25, 사라진 워크트리에 앉은 카드 대조용, 삭제된 폴더는 ' (deleted)' 접미), app·url(와이어 v30 — ENV_APP·ENV_APP_URL, 서비스 세션 표식; list 는 app 이 있는 세션을 결과에서 빼고 list_apps 가 그것만 돌려준다), service(와이어 v33 — 표식 세션의 선언 {unit, owner, lifetime, channel, address, host, kind}, 칸이 없으면 null — v30 앱은 전부 null, 표식이 없으면 null), deck(덱 id — ENV_DECK_ID, 없으면 옛 카드의 ENV_HOST(호환), 그것도 없으면 자기 id. 늘 있다, 와이어 v29), deckName(ENV_DECK — 덱 이름, 구성원 전부에 같은 값, 없으면 null, 와이어 v29), group(ENV_GROUP — 카드 그룹 이름, 없으면 null, 와이어 v28), gitAuth(ENV_GIT_AUTH — 터미널 git 인증 모드 deny|ask, 없으면 null = allow, 와이어 v32)}] — ls -F 뒤 세션의 show-environment(전체 — ENV_ROOT·ENV_DECK_ID·ENV_HOST·ENV_GROUP·ENV_DECK 을 한 번에)를 envs_cached(캐시에 없는 id 만 envs_of 로 묶어 읽는다)로 얻고 ENV_ROOT 를 붙여 root 로 거른다 (없는 세션은 우리 것이 아님). 서버 없음은 빈 목록. ls 실패·show-environment 실패(unknown variable 제외)는 stderr(daemon.log)에 남긴다 (ticket term-layout-restore-flaky). 걸러진 세션은 사유별로(필드 6개 미만 — 원문 80자, ENV_ROOT 없음, root 불일치 — want·got 쌍) 진단 줄을 만들고 끝에 요약 한 줄(받은 줄 수 → 반환 개수, 사유별 개수, want) — 미복원 원인(로케일·타이밍·root 불일치)을 다음 발생 한 번으로 가리기 위함 (ticket term-list-diag-logging). daemon.log 에 실제로 찍는 것은 요약 한 줄뿐이다 — 세션별 줄은 반환이 0개일 때만 8줄까지(나머지는 줄 수만), SUPERLITE_DAEMON_DIAG=1 이면 전부. 세션 121개·데몬 7개 머신에서 목록이 바뀔 때마다 120줄을 다시 쌓아 daemon.log 가 3.4 GB 가 된 뒤의 규칙이다 (ticket daemon-log-growth 2026-09-15). 3초 폴링이라 찍을 블록이 직전과 같으면 찍지 않는다
 }
 export fn list_apps(bin, root?) -> items[] {
   role: 살아 있는 서비스 세션 목록 (와이어 v30 앱·v33 서비스) — list_diag_on 결과 중 ENV_APP 표식이 있는 것만 (항목은 list 와 같은 모양 + app(`<플러그인 id>/<서비스 id>`)·url(ENV_APP_URL)·service(선언)). root 를 주면 그 워크스페이스 것. 진단 로그는 list 몫이라 여기선 남기지 않는다. list(listTerminals)는 반대로 표식 있는 세션을 뺀다 — 앱 세션은 터미널이 아니다
@@ -66,12 +66,19 @@ export fn kill_deck(bin, deck) {
 export val ENV_DECK_ID
 export val ENV_HOST
 export val ENV_GROUP
+export val ENV_GIT_AUTH
 export val ENV_DECK
 export fn self_info(bin, id) -> item {
-  role: 세션 한 장의 카드 사실 + 등록 (와이어 v28, ticket card-hierarchy — `superlite whoami`·카드 생성의 그룹 상속) {id, name, root, cwd, deck(덱 id, 늘 있다), deckName, group, registration(agent_item, 미등록이면 null)}. 서버 전체를 훑는 list/agent_list 와 달리 프로세스 둘만: display-message 로 이름·cwd 한 줄(탭 구분 — 로케일이 깨지면 원문을 담아 에러), show-environment 로 ENV_ROOT·ENV_DECK_ID·ENV_GROUP·ENV_DECK·ENV_AGENT 를 한 번에. 자기 한 장을 묻는 데 세션 수만큼 프로세스를 띄우던 비용을 없앤다 (2026-09-21 whoami 지연)
+  role: 세션 한 장의 카드 사실 + 등록 (와이어 v28, ticket card-hierarchy — `superlite whoami`·카드 생성의 그룹 상속) {id, name, root, cwd, deck(덱 id, 늘 있다), deckName, group, gitAuth(ENV_GIT_AUTH, 와이어 v32), registration(agent_item, 미등록이면 null)}. 서버 전체를 훑는 list/agent_list 와 달리 프로세스 둘만: display-message 로 이름·cwd 한 줄(탭 구분 — 로케일이 깨지면 원문을 담아 에러), show-environment 로 ENV_ROOT·ENV_DECK_ID·ENV_GROUP·ENV_DECK·ENV_AGENT 를 한 번에. 자기 한 장을 묻는 데 세션 수만큼 프로세스를 띄우던 비용을 없앤다 (2026-09-21 whoami 지연)
 }
 export fn set_deck(bin, deck, name?) {
   role: 덱 이름 지정·해제 (와이어 v29, ticket card-hierarchy) — 덱 구성원 전부의 환경변수 SUPERLITE_TMUX_DECK 을 set_group 과 같은 방식으로 set-environment 로 쓰거나(-u) 지운다 (이름은 구성원마다 복제 — tmux 에 덱 객체가 없고 어느 카드가 먼저 죽어도 남은 카드가 이름을 들고 있어야 한다). 구성원이 없으면 없는 덱이라 에러. 둘째 카드가 생길 때 프론트가 `deck N` 을 붙이고 사용자가 고친다 — 사이드바·탭이 세션 이름 대신 이 이름을 보인다 (사용자 결정 2026-09-22)
+}
+export fn set_git_auth(bin, id, mode?) {
+  role: 카드의 터미널 git 인증 모드 지정·해제 (와이어 v32, ticket git-auth-link-toggle — 카드 메뉴·상태바·`superlite gitauth`) — 세션 환경변수 SUPERLITE_GIT_AUTH 를 set_group 과 같은 방식으로 deny|ask 로 쓰거나(-u) 지운다. None 이 allow(기본). 세션 원장 = tmux 원칙대로 세션과 함께 살고 죽는다 — 창·새로고침·앱 재시작과 무관. 판정은 프론트(credential 요청에 동봉만 — main frontRequest)
+}
+export fn git_auth_of(bin, id) -> mode? {
+  role: 세션 하나의 터미널 git 인증 모드 (와이어 v32) — credential 요청마다 show-environment 한 번 (드문 요청이라 세션 환경 캐시를 거치지 않는다 — 캐시 키의 생성 시각을 모른다). 없거나 실패면 None (allow)
 }
 export fn set_deck_id(bin, id, deck) {
   role: 세션의 덱 id(SUPERLITE_TMUX_DECK_ID)를 적는다 (와이어 v34, ticket card-ledger-daemon) — 소속의 원본은 상태 보관소이고 이 변수는 옛 빌드가 읽는 사본이다 (store mirror)

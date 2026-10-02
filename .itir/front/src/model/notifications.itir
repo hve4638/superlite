@@ -5,6 +5,9 @@ export type Severity
 export type Notification
 export type NotifyAction
 
+export fn notifyWithId(severity, message, action?, opts?) -> id {
+  role: notify 와 같되 토스트 id 를 돌려준다 — 답이 다른 곳(카드 알림)에서 났을 때 dismissNotification 으로 거두는 git 자격 ask(host.ts credentialGate)만 쓴다
+}
 export fn notify(severity, message, action?, opts?) {
   role: 알림 추가 — 에러 표면화의 단일 진입점. model 계층의 backend 실패 catch 가 호출한다. action({label, run}) 은 토스트에 버튼 하나로 그려지는 선택 액션 (ticket download-conveniences — 다운로드 완료의 "Open Folder". 다른 알림도 쓸 수 있는 공통 표면). opts.sticky 는 자동 소멸 없음 (workspaceState 의 터미널 복원 실패 경고 두 곳)
 }

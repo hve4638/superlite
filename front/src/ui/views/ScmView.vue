@@ -10,8 +10,8 @@ import { gitAuth, signInGithub, removeCredential, refreshCredentials } from '../
 import { openContextMenu, showViewlet, workbench } from '../../model/workbench';
 import { revealPath } from '../../model/files';
 import { errText, notify } from '../../model/notifications';
+import { settings, saveSettings } from '../../model/settings';
 import FileIcon from '../widgets/FileIcon.vue';
-import GitAuthDialog from './GitAuthDialog.vue';
 
 const inputEl = ref<HTMLTextAreaElement>();
 
@@ -183,6 +183,7 @@ function repoActions(r: ScmRepo, x: number, y: number): void {
     // 없어 비활성 (ticket scm-repo-discovery: 수집 기준은 유지하고 위치만 드러내기로 결정 2026-09-12)
     { label: 'Reveal in Explorer', enabled: r.path !== '', run: () => { showViewlet('explorer'); void revealPath(r.path); } },
     { separator: true },
+    { label: 'Terminal Git Auth', checked: settings.gitAuth.terminal, run: toggleTerminalGitAuth },
     { label: 'Sign in to GitHub...', run: () => signInGithub() },
     { label: 'Add Git Credential...', run: () => { gitAuth.manual = true; } },
     ...gitAuth.credentials.map((c) => ({
@@ -190,6 +191,12 @@ function repoActions(r: ScmRepo, x: number, y: number): void {
       run: () => void removeCredential(c.host).catch((e) => notify('error', `Failed to forget: ${errText(e)}`)),
     })),
   ]);
+}
+/** 터미널 git 의 자격 증명 연결 전역 스위치 (ticket git-auth-link-toggle, 사용자 결정 2026-09-24) — off 면 카드 모드와 무관하게
+ *  어느 터미널의 git 도 저장 자격을 받지 못한다. SCM 뷰 자체의 fetch·push 는 무관. settings.json 에 남는다 */
+function toggleTerminalGitAuth(): void {
+  settings.gitAuth.terminal = !settings.gitAuth.terminal;
+  void saveSettings();
 }
 function moreActions(e: MouseEvent): void {
   const r = repo.value;
@@ -201,7 +208,6 @@ function moreActions(e: MouseEvent): void {
 function onRepoContextMenu(e: MouseEvent, r: ScmRepo): void {
   repoActions(r, e.clientX, e.clientY);
 }
-const authOpen = computed(() => gitAuth.prompt !== null || gitAuth.device !== null || gitAuth.manual);
 
 // WHY: VS Code 는 SCM 뷰를 열면 커밋 입력에 포커스를 준다 — 레퍼런스 스크린샷의
 //      파란 focusBorder 상태가 기본 모습이므로 동일하게 재현한다.
@@ -261,6 +267,13 @@ onMounted(() => {
           <span class="action codicon codicon-check" :class="{ disabled: !canCommit }" title="Commit" @click="doCommit()" />
           <span class="action codicon codicon-refresh" title="Refresh" @click="refreshScm()" />
           <span v-if="!multi" class="action codicon codicon-repo" title="Rescan Repositories" @click="rescan()" />
+          <!-- 터미널 git 자격 증명 연결 전역 스위치 (ticket git-auth-link-toggle) — off 는 자물쇠 + 경고색 -->
+          <span
+            class="action codicon"
+            :class="settings.gitAuth.terminal ? 'codicon-key' : 'codicon-lock git-auth-off'"
+            :title="settings.gitAuth.terminal ? 'Terminal Git Auth: On — click to stop offering superlite credentials to terminal git' : 'Terminal Git Auth: Off — click to allow terminal git to use superlite credentials'"
+            @click="toggleTerminalGitAuth"
+          />
           <span class="action codicon codicon-ellipsis" title="More Actions..." @click="moreActions" />
         </div>
       </div>
@@ -412,7 +425,6 @@ onMounted(() => {
         </template>
       </div>
     </section>
-    <GitAuthDialog v-if="authOpen" />
   </div>
 </template>
 
@@ -632,6 +644,9 @@ onMounted(() => {
 }
 /* VS Code button disabled: opacity .4, 클릭 불가 */
 .commit-button.disabled,
+.action.git-auth-off {
+  color: var(--vscode-editorWarning-foreground);
+}
 .action.disabled {
   opacity: 0.4;
   cursor: default;

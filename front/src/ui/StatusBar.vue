@@ -6,10 +6,42 @@ import { activeRepo } from '../model/scm';
 import { transfer } from '../model/transfer';
 import { connection, stageLabel, failureLabel } from '../model/watch';
 import { cmdlineKey, inputText, toggleVimMode, vimMode, vimModeLabel } from '../model/nvim';
-import { setTerminalZoom, terminalView } from '../model/terminal';
+import { gitAuthListedTerminal, setTerminalZoom, terminalState, terminalView, terminals } from '../model/terminal';
+import { settings, saveSettings } from '../model/settings';
+import { openContextMenu } from '../model/workbench';
+import { errText, notify } from '../model/notifications';
+import type { GitAuthMode } from '../backend/types';
 
 // diff 탭도 path 를 가지므로 kind 무관하게 파일 정보를 표시한다 (VS Code 동일). 활성 카드가 있으면 그 카드 (activeLeaf)
 const fileTab = computed(() => activeLeaf());
+
+// 활성 터미널 카드의 git 인증 모드 (ticket git-auth-link-toggle, 사용자 결정 2026-09-24: 탭·카드에 배지 대신 여기서만 보인다).
+// 목록(terminalState.list)의 gitAuth 가 원장 — 세션 환경변수라 다른 창·새로고침 뒤에도 같다. 전역 off 면 모드 대신 Off.
+// plain 터미널(tmux 없음)은 카드 단위가 없어 숨긴다
+const gitAuthCard = computed(() => {
+  const t = fileTab.value;
+  if (!t || t.kind !== 'terminal') return null;
+  const tmux = terminals.list.find((i) => i.id === t.term)?.tmux;
+  if (!tmux) return null;
+  return { id: tmux.id, name: tmux.name, mode: (terminalState.list.find((x) => x.id === tmux.id)?.gitAuth ?? 'allow') as GitAuthMode };
+});
+const GIT_AUTH_LABEL: Record<GitAuthMode, string> = { allow: 'Allow', deny: 'Deny', ask: 'Ask' };
+const gitAuthLabel = computed(() => (settings.gitAuth.terminal ? GIT_AUTH_LABEL[gitAuthCard.value?.mode ?? 'allow'] : 'Off'));
+function gitAuthMenu(e: MouseEvent): void {
+  const card = gitAuthCard.value;
+  if (!card) return;
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const item = (mode: GitAuthMode) => ({
+    label: `Git Auth: ${GIT_AUTH_LABEL[mode]}`,
+    checked: card.mode === mode,
+    run: () => void gitAuthListedTerminal(card.id, mode).catch((err) => notify('error', `Git auth: ${errText(err)}`)),
+  });
+  openContextMenu(rect.left, rect.top - 4, [
+    item('allow'), item('deny'), item('ask'),
+    { separator: true },
+    { label: 'Terminal Git Auth (all terminals)', checked: settings.gitAuth.terminal, run: () => { settings.gitAuth.terminal = !settings.gitAuth.terminal; void saveSettings(); } },
+  ]);
+}
 // 활성 편집기 파일이 속한 저장소의 브랜치 (VS Code 동일 — 다중 저장소면 파일을 따라 바뀐다)
 const repo = computed(() => activeRepo());
 const branchLabel = computed(() => (repo.value ? (repo.value.dirty ? `${repo.value.branch}*` : repo.value.branch) : ''));
@@ -154,6 +186,17 @@ function fmtSize(bytes: number): string {
         <span class="codicon codicon-source-control" />
         <span>{{ branchLabel }}</span>
       </div>
+      <!-- 활성 터미널 카드의 git 인증 모드 (ticket git-auth-link-toggle) — 클릭하면 allow/deny/ask 와 전역 스위치 메뉴 -->
+      <div
+        v-if="gitAuthCard"
+        class="statusbar-item"
+        :class="{ 'git-auth-off': gitAuthLabel !== 'Allow' }"
+        :title="`Git credentials for terminal '${gitAuthCard.name}': ${gitAuthLabel} — click to change`"
+        @click="gitAuthMenu"
+      >
+        <span class="codicon" :class="gitAuthLabel === 'Allow' ? 'codicon-key' : 'codicon-lock'" />
+        <span>Git Auth: {{ gitAuthLabel }}</span>
+      </div>
       <!-- vim 모드(임베드 nvim, ticket editor-vim-mode) — 켜져 있을 때만. 모드 + 명령줄(: / ?) + 입력 중 키 + 메시지.
            클릭 = 끄기 (켜기는 팔레트 'View: Toggle Vim Mode'). starting 은 접속·초기화 중 -->
       <div v-if="vimMode.enabled" class="statusbar-item vim" title="Vim mode — click to turn off" @click="toggleVimMode">
@@ -272,6 +315,9 @@ function fmtSize(bytes: number): string {
 }
 .statusbar-item .codicon {
   font-size: 14px;
+}
+.statusbar-item.git-auth-off {
+  color: var(--vscode-statusBarItem-warningForeground, var(--vscode-editorWarning-foreground));
 }
 .statusbar-item.connecting {
   background: var(--vscode-statusBarItem-remoteBackground);

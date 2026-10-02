@@ -27,6 +27,10 @@ pub(crate) const ENV_HOST: &str = "SUPERLITE_TMUX_HOST";
 /// 한 덱(덱 id 가 같은 카드 묶음)뿐이라 같은 이름이 다른 덱에 있으면 다른 그룹이다 (사용자 결정 2026-09-22). 세션과 함께
 /// 살고 죽는 표시 정보 — 카드 목록·사이드바가 같은 이름끼리 모아 보인다. 없으면 그룹 없음
 pub(crate) const ENV_GROUP: &str = "SUPERLITE_TMUX_GROUP";
+/// 카드의 터미널 git 인증 모드 (와이어 v32, ticket git-auth-link-toggle) — 값은 deny|ask, 없으면 allow. 세션 원장 =
+/// tmux 원칙대로 세션과 함께 살고 죽는다 (창·새로고침·앱 재시작과 무관). 판정은 프론트 credential() — 데몬은
+/// credential 요청에 이 값을 동봉만 한다 (전역 스위치는 프론트 settings 라 데몬이 모른다, 사용자 결정 2026-09-24)
+pub(crate) const ENV_GIT_AUTH: &str = "SUPERLITE_GIT_AUTH";
 /// 덱 이름 (와이어 v28·v29, ticket card-hierarchy) — 덱 구성원 전부에 같은 값으로 붙는 환경변수 (덱은 tmux 에 객체가 없어
 /// 이름을 둘 곳이 세션뿐이고, 어느 카드가 먼저 죽어도 남은 카드가 이름을 들고 있어야 한다). 둘째 카드가 생길 때 프론트가
 /// `deck N` 을 붙이고 사용자가 고친다. 카드 하나짜리 덱은 이름이 없어 세션 이름이 그대로 보인다
@@ -442,7 +446,7 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
     let keys: Vec<(&str, &str)> = rows.iter().map(|f| (f[0], f[4])).collect();
     let envs = envs_cached_on(bin, sock, &keys).await?;
     for (f, env) in rows.into_iter().zip(envs) {
-        let (r, deck, group, deck_name, app, url, service) = match env {
+        let (r, deck, group, deck_name, app, url, git_auth, service) = match env {
             Ok(s) => (
                 env_value(&s, ENV_ROOT),
                 deck_of(&s, f[0]),
@@ -450,6 +454,7 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
                 env_value(&s, ENV_DECK),
                 env_value(&s, ENV_APP),
                 env_value(&s, ENV_APP_URL),
+                env_value(&s, ENV_GIT_AUTH),
                 service_of(&s),
             ),
             Err(e) => {
@@ -457,7 +462,7 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
                 if !e.contains("unknown variable") {
                     eprintln!("superlite-daemon: tmux show-environment {} 실패: {e}", f[0]);
                 }
-                (None, f[0].to_string(), None, None, None, None, Value::Null)
+                (None, f[0].to_string(), None, None, None, None, None, Value::Null)
             }
         };
         let Some(r) = r else {
@@ -482,6 +487,7 @@ async fn list_diag_on(bin: &Path, sock: Option<&Path>, root: Option<&Path>) -> R
             "group": group,
             "app": app,
             "url": url,
+            "gitAuth": git_auth,
             "service": service,
         }));
     }
@@ -653,6 +659,7 @@ pub(crate) async fn self_info(bin: &Path, id: &str) -> Result<Value, String> {
         "deck": deck_of(&env, id),
         "deckName": env_value(&env, ENV_DECK),
         "group": env_value(&env, ENV_GROUP),
+        "gitAuth": env_value(&env, ENV_GIT_AUTH),
         "registration": agent_item(id, name, &env),
     }))
 }
@@ -670,12 +677,32 @@ pub(crate) async fn set_group(bin: &Path, id: &str, group: Option<&str>) -> Resu
     out_text(o).map(|_| ())
 }
 
+/// 카드의 터미널 git 인증 모드 지정·해제 (와이어 v32, ticket git-auth-link-toggle — 카드 메뉴·상태바·`superlite gitauth`) —
+/// 세션 환경변수 ENV_GIT_AUTH 를 set_group 과 같은 방식으로 쓰거나(-u) 지운다. None 이 allow (기본)
+pub(crate) async fn set_git_auth(bin: &Path, id: &str, mode: Option<&str>) -> Result<(), String> {
+    let mut c = async_command(bin)?;
+    match mode {
+        Some(m) => c.args(["set-environment", "-t", id, ENV_GIT_AUTH, m]),
+        None => c.args(["set-environment", "-u", "-t", id, ENV_GIT_AUTH]),
+    };
+    let o = c.output().await.map_err(err)?;
+    env_cache_forget(id);
+    out_text(o).map(|_| ())
+}
+
 /// 세션의 덱 id 를 적는다 (와이어 v34, ticket card-ledger-daemon) — 소속의 원본은 상태 보관소이고, 이 변수는 옛 빌드가 읽도록
 /// 적어 두는 사본이다 (store::mirror)
 pub(crate) async fn set_deck_id(bin: &Path, id: &str, deck: &str) -> Result<(), String> {
     let o = async_command(bin)?.args(["set-environment", "-t", id, ENV_DECK_ID, deck]).output().await.map_err(err)?;
     env_cache_forget(id);
     out_text(o).map(|_| ())
+}
+
+/// 세션 하나의 터미널 git 인증 모드 (와이어 v32) — credential 요청마다 show-environment 한 번 (드문 요청이라 캐시를
+/// 거치지 않는다 — 캐시 키의 생성 시각을 모른다). 없거나 실패면 None (allow)
+pub(crate) async fn git_auth_of(bin: &Path, id: &str) -> Option<String> {
+    let o = async_command(bin).ok()?.args(["show-environment", "-t", id, ENV_GIT_AUTH]).output().await.ok()?;
+    env_value(&out_text(o).ok()?, ENV_GIT_AUTH)
 }
 
 /// 덱 이름 지정·해제 (와이어 v29, ticket card-hierarchy) — 덱 구성원 전부의 ENV_DECK 을 set_group 과 같은 방식으로 쓰거나 지운다

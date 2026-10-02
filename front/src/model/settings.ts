@@ -23,6 +23,9 @@ export interface Settings {
   /** 플러그인 (ticket plugin-core) — disabled 는 다음 로드부터 제외할 플러그인 id, devFolders 는 relay 머신의 절대 경로
    *  (플러그인 폴더 자체 또는 그 부모 — 파일이 바뀌면 재로드). 로더는 model/plugin */
   plugins: { disabled: string[]; devFolders: string[] };
+  /** 터미널 git 의 superlite 자격 증명 연결 (ticket git-auth-link-toggle) — terminal 이 false 면 카드 모드와 무관하게 어느
+   *  터미널의 git 도 저장 자격을 받지 못한다 (전역 우선, SCM 뷰 자체의 fetch·push 는 무관). SCM 뷰 헤더가 토글한다 */
+  gitAuth: { terminal: boolean };
 }
 export type RestoreWindows = 'none' | 'one' | 'all';
 export type HtmlOpen = 'preview' | 'source';
@@ -33,6 +36,7 @@ export const DEFAULTS: Settings = {
   restoreWindows: 'one',
   htmlOpen: 'preview',
   plugins: { disabled: [], devFolders: [] },
+  gitAuth: { terminal: true },
 };
 
 function cloneDefaults(): Settings {
@@ -73,6 +77,8 @@ export function applySettingsText(text: string): void {
     disabled: strList(pl?.disabled) ?? d.plugins.disabled,
     devFolders: strList(pl?.devFolders) ?? d.plugins.devFolders,
   };
+  const ga = (raw as { gitAuth?: { terminal?: unknown } }).gitAuth;
+  settings.gitAuth = { terminal: typeof ga?.terminal === 'boolean' ? ga.terminal : d.gitAuth.terminal };
 }
 
 /** 기본값과 다른 항목만 담은 JSON 원문 — 저장 형태 */

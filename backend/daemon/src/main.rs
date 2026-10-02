@@ -162,6 +162,16 @@ async fn tmux_request(method: &str, p: &Value, root: Option<&Path>, tmux_id: Opt
             tmux::set_group(bin, p["id"].as_str().ok_or("id 없음")?, group).await?;
             Ok(json!({"ok": true}))
         }
+        // 카드의 터미널 git 인증 모드 (와이어 v32, ticket git-auth-link-toggle) — mode 가 deny|ask 면 쓰고, 없거나 allow 면 해제
+        "gitAuthTerminal" => {
+            let mode = match p["mode"].as_str() {
+                Some(m @ ("deny" | "ask")) => Some(m),
+                None | Some("allow") => None,
+                Some(other) => return Err(format!("모르는 git 인증 모드: {other} (allow|deny|ask)")),
+            };
+            tmux::set_git_auth(bin, p["id"].as_str().ok_or("id 없음")?, mode).await?;
+            Ok(json!({"ok": true}))
+        }
         // 덱 이름 (와이어 v29, ticket card-hierarchy) — 구성원 전부에. name 이 없거나 빈 문자열이면 해제
         "renameDeck" => {
             let name = p["name"].as_str().filter(|d| !d.is_empty());
@@ -582,8 +592,11 @@ async fn credential_main(action: &str) -> i32 {
     0
 }
 
-/// 이 프로세스의 제어 터미널 경로 (stderr→stdin→stdout 순, git 은 askpass 에 stdin/stderr 를 물려준다).
-/// Windows 는 tty 개념이 없어 None — 세션 id 환경변수만으로 찾는다
+/// 이 프로세스의 제어 터미널 경로 (stderr→stdin→stdout 순, git 은 askpass 에 stdin/stderr 를 물려준다). 셋 다
+/// 파이프·파일이면 /proc/self/stat 의 tty_nr 로 제어 터미널을 찾는다 (linux, ticket git-auth-link-toggle) — 에이전트의
+/// Bash 도구처럼 출력을 전부 파이프로 받는 git 도 pane 의 세션 안이라 제어 터미널은 있다. 이게 없으면 그런 git 은
+/// SUPERLITE_SESSION 폴백으로 "터미널 아님" 이 돼 카드 모드 판정을 건너뛰었다. Windows 는 tty 개념이 없어 None —
+/// 세션 id 환경변수만으로 찾는다
 fn ctty_name() -> Option<String> {
     #[cfg(unix)]
     {
@@ -595,7 +608,23 @@ fn ctty_name() -> Option<String> {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    {
+        return ctty_from_proc_stat(&std::fs::read_to_string("/proc/self/stat").ok()?);
+    }
+    #[allow(unreachable_code)]
     None
+}
+
+/// /proc/<pid>/stat 원문의 tty_nr(')' 뒤 5번째 필드) → /dev/pts/N (major 136 = pts). 제어 터미널 없음(0)·pts 아님은 None
+#[cfg(target_os = "linux")]
+fn ctty_from_proc_stat(stat: &str) -> Option<String> {
+    // comm 에 공백·괄호가 올 수 있어 마지막 ')' 뒤부터 나눈다 — 그 뒤 필드 순서: state ppid pgrp session tty_nr …
+    let rest = &stat[stat.rfind(')')? + 2..];
+    let tty_nr: u64 = rest.split_whitespace().nth(4)?.parse().ok()?;
+    let major = (tty_nr >> 8) & 0xfff;
+    let minor = (tty_nr & 0xff) | ((tty_nr >> 12) & 0xfff00);
+    (tty_nr != 0 && major == 136).then(|| format!("/dev/pts/{minor}"))
 }
 
 /// 요청자 좌표 해석 (와이어 v18) — tty 가 있으면 그 터미널을 지금 보고 있는(프론트 접속) 세션을 찾는다:
@@ -879,6 +908,7 @@ async fn handle_conn(
                 let (sessions, tx) = (sessions.clone(), tx.clone());
                 tokio::spawn(async move {
                     let (tty, sid) = (p["tty"].as_str().map(str::to_string), p["session"].as_str().map(str::to_string));
+                    let from_terminal = tty.is_some();
                     let s2 = sessions.clone();
                     let target = tokio::task::spawn_blocking(move || resolve_requester(&s2, tty.as_deref(), sid.as_deref()))
                         .await
@@ -889,6 +919,17 @@ async fn handle_conn(
                             let mut params = p["params"].clone();
                             if let Value::Object(m) = &mut params {
                                 m.insert("tmux".into(), json!(tmux));
+                                // credential 요청(와이어 v18)에는 판정 재료를 더 싣는다 (와이어 v32, ticket git-auth-link-toggle):
+                                // terminal(tty 가 있으면 터미널의 git — 데몬이 띄운 SCM 뷰 git 은 tty 가 없어 false)과 요청자
+                                // 카드의 모드 gitAuth(세션 환경 ENV_GIT_AUTH — deny|ask, 없으면 null=allow). 판정은 프론트
+                                if p["method"].as_str() == Some("credential") {
+                                    m.insert("terminal".into(), json!(from_terminal));
+                                    let mode = match (crate::tmux::mode(), tmux.as_deref()) {
+                                        (crate::tmux::Mode::Tmux { bin }, Some(id)) => crate::tmux::git_auth_of(bin, id).await,
+                                        _ => None,
+                                    };
+                                    m.insert("gitAuth".into(), json!(mode));
+                                }
                             }
                             front::request(&s.pending, &s.sink, &tx, id, p["method"].as_str().unwrap_or(""), params)
                         }
@@ -1098,7 +1139,7 @@ async fn handle_conn(
             // 서브프로세스라 태스크로. tmuxConf 는 relay 가 attach 직후 id 없이 밀어 넣는 것도 받는다
             // (응답은 id 가 있을 때만). plain·unsupported 면 목록은 비고 나머지는 에러
             "listTerminals" | "killTerminal" | "renameTerminal" | "tmuxConf" | "termCwd" | "listAgents" | "agentRegister"
-            | "tmuxCapture" | "tmuxSend" | "groupTerminal" | "renameDeck" | "killDeck" | "terminalInfo" => {
+            | "tmuxCapture" | "tmuxSend" | "groupTerminal" | "renameDeck" | "killDeck" | "terminalInfo" | "gitAuthTerminal" => {
                 let (id, params) = (req["id"].clone(), req["params"].clone());
                 let root = cleanup.session.as_ref().map(|s| s.root.clone());
                 // termCwd (와이어 v21): 터미널 → tmux 세션 id 는 read 루프에서 terms 락으로 바로 (짧다)
@@ -1189,4 +1230,18 @@ async fn handle_conn(
         }
     }
     // 연결 종료 뒷정리는 cleanup(ConnCleanup)의 Drop 이 수행한다 — panic 경로와 통일
+}
+
+#[cfg(test)]
+mod ctty_tests {
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn ctty_from_proc_stat_parses() {
+        // pts/281 = major 136, minor 281 → tty_nr = (136<<8) | (281 & 0xff) | ((281 & ~0xff) << 12)
+        let nr = (136u64 << 8) | (281 & 0xff) | ((281u64 & !0xff) << 12);
+        let stat = format!("1 (git cred (x)) S 2 3 4 {nr} 5 0 0");
+        assert_eq!(super::ctty_from_proc_stat(&stat).as_deref(), Some("/dev/pts/281"));
+        assert_eq!(super::ctty_from_proc_stat("1 (git) S 2 3 4 0 5"), None, "제어 터미널 없음");
+        assert_eq!(super::ctty_from_proc_stat(&format!("1 (git) S 2 3 4 {} 5", 4u64 << 8)), None, "pts 가 아니면 None");
+    }
 }

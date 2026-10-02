@@ -1,5 +1,5 @@
 import { reactive, watch } from '@vue/reactivity';
-import type { TerminalInfo, TerminalMode, TerminalSession, ThinBackend } from '../backend/types';
+import type { GitAuthMode, TerminalInfo, TerminalMode, TerminalSession, ThinBackend } from '../backend/types';
 import { ctx, viewOf } from './ctx';
 import { confirm } from './dialog';
 import { errText, notify } from './notifications';
@@ -24,6 +24,9 @@ export interface TerminalInstance {
   /** 바닥 신호 (ticket agent-hooks-status, model/agent) — 보이지 않는 동안 출력이 왔다 / BEL 이 왔다. 보거나 입력하면 지운다 */
   activity?: boolean;
   bell?: boolean;
+  /** 하단 패널의 임시 터미널 (ticket scratch-terminal-keys) — plain 셸(와이어 v35), 편집기 탭이 아니라 panel 에 산다.
+   *  창 이동·저장·복원에 실리지 않는다 */
+  scratch?: true;
 }
 
 /** 창 이동 핸드오프의 터미널 한 개 — term 은 백엔드(데몬) 쪽 id, buffer 는 xterm 직렬화.
@@ -141,6 +144,51 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     focusOrder.unshift(t.term);
   });
 
+  // ---- 하단 패널 (ticket scratch-terminal-keys, 사용자 결정 2026-09-30): 편집기 영역 아래 접이식 패널에 임시 터미널을 둔다.
+  //      임시 터미널은 tmux 를 거치지 않는 plain 셸이라 사이드바 목록에 없고, 탭 × 가 곧 셸 종료다. 세션마다 따로 (이 팩토리가
+  //      세션 단위). focused 는 패널 안에 포커스가 있는가 — UI 가 적는다 (model 은 DOM 을 모른다). focusSeq 는 포커스 요청 —
+  //      UI 가 바뀔 때마다 활성 임시 터미널에 포커스를 준다. height 는 px (null = 기본 높이)
+  const panel = reactive({
+    open: false,
+    terms: [] as number[],
+    active: null as number | null,
+    focused: false,
+    focusSeq: 0,
+    height: null as number | null,
+    maximized: false,
+  });
+  let scratchSeq = 1;
+  /** 임시 터미널 하나 더 — 패널을 열고 그것에 포커스 (팔레트 Terminal: Create New Scratch Terminal·패널의 +) */
+  function createScratch(): TerminalInstance {
+    const inst = register(backend.createTerminal(80, 24, undefined, undefined, undefined, true), `Terminal ${scratchSeq++}`, undefined, undefined, undefined, true);
+    panel.open = true;
+    panel.focusSeq++;
+    return inst;
+  }
+  /** Ctrl+J (View: Toggle Panel) — VS Code 의 Ctrl+` 동작: 패널이 열려 있고 포커스도 그 안이면 닫고 편집기로 포커스를 돌린다.
+   *  아니면 열고 활성 임시 터미널에 포커스 — 하나도 없으면 만든다 */
+  function togglePanel(): void {
+    if (panel.open && panel.focused) {
+      hidePanel();
+      return;
+    }
+    if (panel.terms.length === 0) {
+      createScratch();
+      return;
+    }
+    panel.open = true;
+    panel.focusSeq++;
+  }
+  /** 패널 숨기기 — 임시 터미널은 산다. 패널 안에 포커스가 있었으면 UI(TerminalPanel)가 그 전 포커스로 돌려준다 */
+  function hidePanel(): void {
+    panel.open = false;
+  }
+  function selectScratch(id: number): void {
+    if (!panel.terms.includes(id)) return;
+    panel.active = id;
+    panel.focusSeq++;
+  }
+
   /** opts.cwd (와이어 v25): 새 셸의 작업 폴더 — 카드 생성 동사가 워크트리를 준다. 없으면 root.
    *  카드(at.host)면 그 탭의 터미널이 속한 덱 id 를 넘긴다 (와이어 v29) — 새 세션 환경에 남아 같은 덱의 카드가 된다.
    *  탭이 터미널이 아니면(파일 탭의 카드) 덱이 없어 넘기지 않는다 — 그 세션은 혼자인 새 덱 */
@@ -246,11 +294,13 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   /** Ctrl+` — 터미널 탭이 없으면 생성, 있으면 창 전체에서 가장 최근에 활성이었던 터미널 탭으로 (사용자 결정
    *  2026-09-09: 후보 2, 그룹 무관). 이미 그 탭이 활성이면 포커스만 준다 (편집기 ↔ 터미널 왕복) */
   function toggleTerminal(): void {
-    if (terminals.list.length === 0) {
+    // 하단 패널의 임시 터미널은 편집기 탭이 아니라 대상이 아니다
+    const tabs = terminals.list.filter((t) => !t.scratch);
+    if (tabs.length === 0) {
       createTerminal();
       return;
     }
-    const id = focusOrder[0] ?? terminals.list[terminals.list.length - 1].id;
+    const id = focusOrder[0] ?? tabs[tabs.length - 1].id;
     editorsM.focusTerminalTab(id);
     editorsM.editors.pendingFocus = true;
   }
@@ -321,7 +371,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   }
 
   /** 목록 등록 + 탭 열기 — 생성과 인수(adopt)가 공유한다 */
-  function register(session: TerminalSession, title: string, restoreBuffer?: string, at?: TerminalTabAt, tmux?: TerminalInstance['tmux']): TerminalInstance {
+  function register(session: TerminalSession, title: string, restoreBuffer?: string, at?: TerminalTabAt, tmux?: TerminalInstance['tmux'], scratch = false): TerminalInstance {
     let ready!: { resolve: (v: { id: string; name: string }) => void; reject: (e: Error) => void };
     const readyP = new Promise<{ id: string; name: string }>((resolve, reject) => { ready = { resolve, reject }; });
     readyP.catch(() => {}); // 기다리는 이가 없을 때(보통 터미널) unhandled rejection 이 되지 않게
@@ -362,6 +412,13 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
       if (isActiveSession()) emitEvent({ kind: 'terminal.exit', term: session.id, code, ...(inst.tmux ? { tmuxId: inst.tmux.id } : {}) });
       if (code !== null) disposeTerminal(inst.id);
     });
+    if (scratch) {
+      inst.scratch = true;
+      terminals.list.push(inst);
+      panel.terms.push(inst.id);
+      panel.active = inst.id;
+      return inst;
+    }
     terminals.list.push(inst);
     editorsM.openTerminalTab(inst.id, title, at);
     return inst;
@@ -398,7 +455,8 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
 
   /** 창 이동 핸드오프용 스냅샷 — 데몬 쪽 term id·제목·xterm 버퍼. id 를 주면 그 하나만 */
   function snapshot(id?: number): TerminalSnapshot[] {
-    return terminals.list.filter((t) => id === undefined || t.id === id).map(snapshotOf);
+    // 임시 터미널은 싣지 않는다 — 창을 옮겨 가지 않는다 (ticket scratch-terminal-keys)
+    return terminals.list.filter((t) => !t.scratch && (id === undefined || t.id === id)).map(snapshotOf);
   }
 
   /** 목록에서 빼되 데몬 터미널은 죽이지 않는다 — 다른 창의 세션이 이어받는다 (release) */
@@ -412,10 +470,20 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   /** 목록에서 뺀 뒤의 뒷정리 — 탭 닫기 (release·dispose 공용). 셸 종료·세션 회수·창 이동이
    *  전부 여기를 지난다. 탭 × 경유(훅)면 탭은 이미 없어 no-op */
   function removeAt(idx: number): void {
+    // WHY: splice 가 terminalHost 의 sync 워처로 xterm 요소를 즉시 떼어 focusout 이 먼저 panel.focused 를 끈다 — 그 전 값으로 판단
+    const panelFocused = panel.focused;
     const [inst] = terminals.list.splice(idx, 1);
     inputBlocked.delete(inst.session.id);
     const fi = focusOrder.indexOf(inst.id);
     if (fi >= 0) focusOrder.splice(fi, 1);
+    if (inst.scratch) {
+      const pi = panel.terms.indexOf(inst.id);
+      panel.terms.splice(pi, 1);
+      if (panel.active === inst.id) panel.active = panel.terms[Math.min(pi, panel.terms.length - 1)] ?? null;
+      if (panel.terms.length === 0) hidePanel();
+      else if (panelFocused) panel.focusSeq++;
+      return;
+    }
     editorsM.closeTerminalTabs(inst.id);
   }
 
@@ -465,11 +533,13 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   const notices = reactive(new Map<string, CardNotice[]>()); // tmux id → 알림 (오래된 것이 앞)
   const noticesCollapsed = reactive(new Set<string>()); // 접어 둔 카드의 tmux id
   let nextNoticeId = 1;
-  function pushNotice(tmuxId: string, notice: Omit<CardNotice, 'id'>): void {
+  function pushNotice(tmuxId: string, notice: Omit<CardNotice, 'id'>): number {
     const list = notices.get(tmuxId) ?? [];
-    list.push({ id: nextNoticeId++, ...notice });
+    const id = nextNoticeId++;
+    list.push({ id, ...notice });
     notices.set(tmuxId, list);
     noticesCollapsed.delete(tmuxId);
+    return id;
   }
   function removeNotice(tmuxId: string, pred: (n: CardNotice) => boolean): void {
     const list = notices.get(tmuxId);
@@ -494,12 +564,12 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     if (collapsed) noticesCollapsed.add(tmuxId);
     else noticesCollapsed.delete(tmuxId);
   }
-  /** 인스턴스(id)의 카드에 알림 추가 — 플러그인 api.notify 의 card 대상이 터미널 카드일 때 (ticket plugin-views). tmux 없는 인스턴스는 false */
-  function pushNoticeFor(id: number, notice: Omit<CardNotice, 'id'>): boolean {
+  /** 인스턴스(id)의 카드에 알림 추가 — 플러그인 api.notify 의 card 대상이 터미널 카드일 때 (ticket plugin-views)·git 자격 ask. 반환은 항목 id
+   *  (runNotice(id, noticeId) 로 거둔다), tmux 없는 인스턴스는 null */
+  function pushNoticeFor(id: number, notice: Omit<CardNotice, 'id'>): number | null {
     const tmuxId = tmuxOf(id);
-    if (tmuxId === undefined) return false;
-    pushNotice(tmuxId, notice);
-    return true;
+    if (tmuxId === undefined) return null;
+    return pushNotice(tmuxId, notice);
   }
   /** 항목의 동작 버튼 — 항목을 지우고 run. 동작 없는 항목의 x 는 action 없이 지우기만 */
   async function runNotice(id: number, noticeId: number, action?: CardNoticeAction): Promise<void> {
@@ -640,6 +710,13 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     await refreshTerminals();
   }
 
+  /** 카드의 터미널 git 인증 모드 (와이어 v32, ticket git-auth-link-toggle) — 세션 환경변수에 쓰고 목록을 다시 읽는다 (상태바·메뉴가 목록의 gitAuth 를 본다) */
+  async function gitAuthListed(tmuxId: string, mode: GitAuthMode): Promise<void> {
+    if (!backend.gitAuthTerminal) throw new Error('이 세션의 백엔드는 터미널 git 인증 모드를 지원하지 않는다');
+    await backend.gitAuthTerminal(tmuxId, mode);
+    await refreshTerminals();
+  }
+
   /** tmux 세션 이름 바꾸기 — 덱 이름이 있으면 제목은 그쪽이 우선이라 그대로다 (syncTitles). `@` 로 시작하는 이름은
    *  거부(cardNameError — 사이드바·카드 목록의 이름 편집도 여기를 지나므로 UI 와 동사가 같은 규칙) */
   async function renameListed(tmuxId: string, name: string): Promise<void> {
@@ -688,8 +765,9 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
 
   return {
     terminals, state, agent, storeOn, onTmuxReady, tmuxIdOf, attachCard, createTerminal, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
-    refreshTerminals, listTerminalsFor, requestKill, killListed, killDeck, renameListed, renameDeck, groupListed, groupListedMany, hostTabFor, requestClose,
+    refreshTerminals, listTerminalsFor, requestKill, killListed, killDeck, renameListed, renameDeck, groupListed, groupListedMany, gitAuthListed, hostTabFor, requestClose,
     noticesOf, isNoticesCollapsed, setNoticesCollapsed, runNotice, pushNoticeFor,
+    panel, createScratch, togglePanel, hidePanel, selectScratch,
   };
 }
 
@@ -718,14 +796,22 @@ export function cardNameError(name: string): string | null {
   return name.startsWith('@') ? `이름은 @ 로 시작할 수 없다: ${name} (@ 는 카드 id·@this·@parent 지칭)` : null;
 }
 
-export const terminalView = reactive({ zoom: loadWindowZoom(TERMINAL_ZOOM_KEY) });
+// 하단 패널의 임시 터미널은 따로 (사용자 요청 2026-09-30, ticket scratch-terminal-keys) — 같은 키(Ctrl+=/-/0)가 포커스 쪽 값만 바꾼다
+const PANEL_TERMINAL_ZOOM_KEY = 'superlite.panelTerminalZoom';
+export const terminalView = reactive({ zoom: loadWindowZoom(TERMINAL_ZOOM_KEY), panelZoom: loadWindowZoom(PANEL_TERMINAL_ZOOM_KEY) });
 
-export function setTerminalZoom(percent: number): void {
+/** scratch: 하단 패널의 임시 터미널 쪽 값 (panelZoom) */
+export function setTerminalZoom(percent: number, scratch = false): void {
+  if (scratch) {
+    terminalView.panelZoom = clampTerminalZoom(percent);
+    saveWindowZoom(PANEL_TERMINAL_ZOOM_KEY, terminalView.panelZoom);
+    return;
+  }
   terminalView.zoom = clampTerminalZoom(percent);
   saveWindowZoom(TERMINAL_ZOOM_KEY, terminalView.zoom);
 }
-export function stepTerminalZoom(dir: 1 | -1): void {
-  setTerminalZoom(terminalView.zoom + dir * EDITOR_ZOOM_STEP);
+export function stepTerminalZoom(dir: 1 | -1, scratch = false): void {
+  setTerminalZoom((scratch ? terminalView.panelZoom : terminalView.zoom) + dir * EDITOR_ZOOM_STEP, scratch);
 }
 
 /** 창 배율 핸드오프 (ticket zoom-per-window) — 새 창(세션 분리·탭 분리·보조창 복원)이 출처 창의 편집기·터미널
@@ -745,6 +831,9 @@ export const terminals = viewOf(() => ctx().terminals.terminals);
 export const terminalState = viewOf(() => ctx().terminals.state);
 export const createTerminal = (at?: TerminalTabAt): TerminalInstance => ctx().terminals.createTerminal(at);
 export const toggleTerminal = (): void => ctx().terminals.toggleTerminal();
+// 하단 패널 임시 터미널 (ticket scratch-terminal-keys)
+export const createScratchTerminal = (): TerminalInstance => ctx().terminals.createScratch();
+export const togglePanel = (): void => ctx().terminals.togglePanel();
 export const disposeTerminal = (id: number): void => ctx().terminals.disposeTerminal(id);
 export const attachTerminal = (info: TerminalInfo, opts?: { newTab?: boolean; at?: TerminalTabAt }): TerminalInstance | null =>
   ctx().terminals.attachTerminal(info, opts);
@@ -758,13 +847,15 @@ export const groupListedTerminals = (tmuxIds: string[], group: string | null): P
   ctx().terminals.groupListedMany(tmuxIds, group);
 export const renameListedTerminal = (tmuxId: string, name: string): Promise<void> =>
   ctx().terminals.renameListed(tmuxId, name);
+export const gitAuthListedTerminal = (tmuxId: string, mode: GitAuthMode): Promise<void> =>
+  ctx().terminals.gitAuthListed(tmuxId, mode);
 export const renameDeckTerminal = (deck: string, name: string): Promise<void> =>
   ctx().terminals.renameDeck(deck, name);
 // 카드 알림 센터 (ticket card-notification-center) — TerminalView 안의 CardNotices 가 쓴다
 export const cardNotices = (id: number): CardNotice[] => ctx().terminals.noticesOf(id);
 export const cardNoticesCollapsed = (id: number): boolean => ctx().terminals.isNoticesCollapsed(id);
 export const setCardNoticesCollapsed = (id: number, collapsed: boolean): void => ctx().terminals.setNoticesCollapsed(id, collapsed);
-export const pushCardNotice = (id: number, notice: Omit<CardNotice, 'id'>): boolean => ctx().terminals.pushNoticeFor(id, notice);
+export const pushCardNotice = (id: number, notice: Omit<CardNotice, 'id'>): boolean => ctx().terminals.pushNoticeFor(id, notice) !== null;
 export const runCardNotice = (id: number, noticeId: number, action?: CardNoticeAction): Promise<void> =>
   ctx().terminals.runNotice(id, noticeId, action);
 

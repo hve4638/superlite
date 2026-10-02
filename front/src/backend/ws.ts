@@ -13,7 +13,7 @@
  */
 import type {
   AgentInfo, AgentStatus,
-  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitCommitFile, GitLogItem, GitStatus, ProcResult, QuickOpenResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, ProcResult, QuickOpenResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
 } from './types';
 
 interface Pending {
@@ -542,12 +542,12 @@ export class WsBackend implements ThinBackend {
     this.requestHandler = cb;
   }
 
-  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, deck?: string): TerminalSession {
+  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, deck?: string, plain?: boolean): TerminalSession {
     // WHY: 계약이 동기 반환이라 term id 는 클라이언트가 발급하고 생성은 fire-and-forget
     const term = this.nextTerm++;
     this.markTermEpoch(term);
-    // attach·cwd·deck 이 undefined 면 JSON.stringify 가 키를 떨군다 — 데몬은 새 세션·root·혼자인 새 덱으로 본다
-    this.send({ method: 'createTerminal', params: { term, cols, rows, attach, cwd, deck } });
+    // attach·cwd·deck·plain 이 undefined 면 JSON.stringify 가 키를 떨군다 — 데몬은 새 세션·root·혼자인 새 덱·tmux 방식으로 본다
+    this.send({ method: 'createTerminal', params: { term, cols, rows, attach, cwd, deck, plain } });
     return this.termHandle(term);
   }
 
@@ -588,6 +588,9 @@ export class WsBackend implements ThinBackend {
   }
   async groupTerminal(id: string, group: string | null): Promise<void> {
     await this.call('groupTerminal', { id, group: group ?? undefined });
+  }
+  async gitAuthTerminal(id: string, mode: GitAuthMode): Promise<void> {
+    await this.call('gitAuthTerminal', { id, mode: mode === 'allow' ? undefined : mode });
   }
   async renameDeck(deck: string, name: string | null): Promise<void> {
     await this.call('renameDeck', { deck, name: name ?? undefined });

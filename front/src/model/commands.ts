@@ -2,7 +2,7 @@ import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
 import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag } from './editors';
-import { createTerminal, imeDiag, pushImeDiag, toggleTerminal } from './terminal';
+import { createScratchTerminal, createTerminal, imeDiag, pushImeDiag, togglePanel, toggleTerminal } from './terminal';
 import { installAgentHooks } from './agent';
 import { openSettingsJson, openSshConfig, openTmuxConf } from './configfiles';
 import { showAllDownloads } from './downloads';
@@ -167,7 +167,7 @@ export function setupCommands(): void {
     run: toggleSideBar,
   }, 'ctrl+b');
 
-  // 터미널은 편집기 탭 — 하단 패널이 없으므로 Ctrl+J(패널 토글)는 없다. 키는 VS Code 와 같다:
+  // 카드 터미널은 편집기 탭이다. 키는 VS Code 와 같다:
   // Ctrl+` 는 터미널 탭이 없을 때만 만들고 있으면 최근 터미널 탭으로, Ctrl+Shift+` 는 항상 새 터미널
   // (ticket terminal-toggle-keys 2026-09-09 — 종전엔 Ctrl+` 가 매번 새 터미널이었다)
   register({
@@ -191,6 +191,28 @@ export function setupCommands(): void {
       createTerminal();
     },
   }, 'ctrl+shift+`');
+
+  // 하단 패널의 임시 터미널 (ticket scratch-terminal-keys, 사용자 결정 2026-09-30) — plain 셸, 사이드바 목록에 없다.
+  // Ctrl+J 는 VS Code 의 Ctrl+` 동작(없으면 만들어 열고, 패널에 포커스가 있으면 닫는다). 하나 더는 키 없이 패널의 + 와 팔레트
+  register({
+    id: 'workbench.action.togglePanel',
+    title: 'View: Toggle Panel',
+    keybinding: 'Ctrl+J',
+    skipShell: true,
+    run: () => {
+      if (activeSessionEmpty()) return;
+      togglePanel();
+    },
+  }, 'ctrl+j');
+
+  register({
+    id: 'workbench.action.terminal.newScratch',
+    title: 'Terminal: Create New Scratch Terminal',
+    run: () => {
+      if (activeSessionEmpty()) return;
+      createScratchTerminal();
+    },
+  });
 
   // 클라이언트 머신 설정 파일을 편집기 탭으로 (ticket config-editors) — 원격 세션에서도 relay 머신의 파일
   register({

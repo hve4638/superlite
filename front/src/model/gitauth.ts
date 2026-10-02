@@ -16,8 +16,10 @@
  * ponytail: 호스트별 계정 하나 (같은 호스트에 계정 둘은 나중 것이 덮는다).
  */
 import { reactive } from '@vue/reactivity';
+import type { GitAuthMode } from '../backend/types';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
+import { settings } from './settings';
 import { showViewlet } from './workbench';
 
 export interface GitCredential {
@@ -54,6 +56,12 @@ export interface CredentialRequest {
   host?: string;
   username?: string;
   path?: string;
+  /** 터미널의 git 인가 (와이어 v32 — 요청자에 tty 가 있으면 true, 데몬이 띄운 SCM 뷰 git 은 false). 없으면 옛 데몬 — 터미널로 본다 */
+  terminal?: boolean;
+  /** 요청자 카드의 tmux 세션 id (와이어 v23) — plain·Windows 는 null */
+  tmux?: string | null;
+  /** 요청자 카드의 모드 (와이어 v32, 세션 환경 SUPERLITE_GIT_AUTH) — deny·ask 만 오고 없으면 allow */
+  gitAuth?: GitAuthMode | null;
 }
 
 export interface PromptAnswer {
@@ -155,15 +163,39 @@ let queue: Promise<unknown> = Promise.resolve();
  * store: 대화상자 답이 성공했다는 뜻 — remember 면 relay 저장소(addCredential)에. erase: 그 자격이 거부됐다 — 저장·
  * 임시 모두 지우고 알린다 (다음 시도는 다시 묻는다). 대화상자는 한 번에 하나 — 동시 요청은 줄 세운다
  */
-export function credential(req: CredentialRequest): Promise<{ username: string; password: string } | null> {
-  const run = queue.then(() => credentialOne(req));
+/** ask 모드의 물음 — host.ts 가 요청자 카드의 알림 항목 + 토스트로 구현한다 (모달 아님, 사용자 결정 2026-09-25). true 면 허용 */
+export interface CredentialGate {
+  cardLabel?: string;
+  ask?: (host: string, cardLabel: string) => Promise<boolean>;
+}
+
+export function credential(req: CredentialRequest, gate: CredentialGate = {}): Promise<{ username: string; password: string } | null> {
+  const run = queue.then(() => credentialOne(req, gate));
   queue = run.catch(() => {});
   return run;
 }
 
-async function credentialOne(req: CredentialRequest): Promise<{ username: string; password: string } | null> {
+/**
+ * 터미널 git 의 연결 판정 (ticket git-auth-link-toggle, 사용자 결정 2026-09-24) — get 에만, 터미널의 git 에만 (SCM 뷰 git 은 통과).
+ * 전역 스위치(settings.gitAuth.terminal) off 가 카드 모드보다 우선. deny 는 즉시, ask 는 gate.ask(카드 알림 + 토스트 — 모달로 작업을
+ * 가리지 않는다, 사용자 결정 2026-09-25)가 false 면 거절. 거절은 throw — 데몬 helper 가 에러 문구를 그 터미널의 stderr 에 찍고 git 은 다음 수단(머신 helper·자기 프롬프트)으로 간다.
+ * 세 경우의 문구가 서로 구별된다. 저장 자격이 있든 없든 판정이 먼저다 — 없으면 대화상자도 뜨지 않는다
+ */
+async function gateTerminal(req: CredentialRequest, gate: CredentialGate, host: string): Promise<void> {
+  if (req.action !== 'get' || req.terminal === false) return;
+  if (!settings.gitAuth.terminal) throw new Error('terminal git auth is off globally (Source Control view → Terminal Git Auth)');
+  if (req.gitAuth === 'deny') throw new Error('git auth is denied for this terminal (run `superlite gitauth allow` to allow)');
+  if (req.gitAuth === 'ask') {
+    const who = gate.cardLabel ?? req.tmux ?? 'a terminal';
+    const allowed = gate.ask ? await gate.ask(host, who) : false;
+    if (!allowed) throw new Error('git auth request declined by the user (this terminal asks each time)');
+  }
+}
+
+async function credentialOne(req: CredentialRequest, gate: CredentialGate): Promise<{ username: string; password: string } | null> {
   const host = req.host ?? '';
   if (!host) return null;
+  await gateTerminal(req, gate, host);
   if (req.action === 'store') {
     const t = transient.get(host);
     if (t && t.username === req.username) {

@@ -339,7 +339,10 @@ pub(crate) fn handle_term(
             let cwd = p["cwd"].as_str().map(Path::new);
             // deck (와이어 v29): 새 카드가 속할 덱 id — 새 세션 환경 SUPERLITE_TMUX_DECK_ID 로 남겨 목록이 묶는다. 없으면 혼자인 새 덱
             let deck = p["deck"].as_str();
-            if let Err(e) = spawn_term(id, cols, rows, root, session, attach, cwd, deck, terms.clone(), sink.clone()) {
+            // plain (와이어 v35): tmux 방식 데몬이어도 셸을 직접 띄운다 — 하단 패널의 임시 터미널 (ticket scratch-terminal-keys).
+            // 세션 목록에 안 남고 닫으면 셸이 끝난다. 대체가 아니므로 termTmux 도 없다
+            let plain = p["plain"].as_bool().unwrap_or(false);
+            if let Err(e) = spawn_term(id, cols, rows, root, session, attach, cwd, deck, plain, terms.clone(), sink.clone()) {
                 let msg = json!({"event": "termData", "term": id, "data": format!("pty 생성 실패: {e}\r\n")});
                 sink_send(sink, msg.to_string(), true);
                 // code 없는 termExit = 비정상 — 프론트가 탭을 유지해 위 에러 출력을 보여준다
@@ -423,7 +426,7 @@ struct Program {
     fallback: Option<String>,
 }
 
-fn program(root: &Path, session: Option<&str>, attach: Option<&str>, cwd: &Path, deck: Option<&str>) -> Program {
+fn program(root: &Path, session: Option<&str>, attach: Option<&str>, cwd: &Path, deck: Option<&str>, plain: bool) -> Program {
     // 셸 심(`superlite <동사> [인자…]`, ticket cli-open-command)이 이 데몬·세션을 찾는 좌표 (와이어 v9).
     // SUPERLITE_SOCK 은 common 의 우회 변수와 같은 이름 — 셸 안에서 띄운 백엔드·심이 socket_path()
     // 만으로 이 데몬(격리 인스턴스 포함)에 붙는다. 원격에서는 원격 데몬이 만드니 자연히 원격 소켓
@@ -456,7 +459,7 @@ fn program(root: &Path, session: Option<&str>, attach: Option<&str>, cwd: &Path,
         }
     }
     let mut fallback = None;
-    if let crate::tmux::Mode::Tmux { bin } = crate::tmux::mode() {
+    if let (false, crate::tmux::Mode::Tmux { bin }) = (plain, crate::tmux::mode()) {
         // tmux 세션 환경변수로 — 새 창·패널의 셸에 상속되고, 워크스페이스 역방향 조회 키가 된다
         env.push((crate::tmux::ENV_ROOT, root.to_string_lossy().into_owned()));
         // 덱 id (와이어 v29) — 카드가 속할 덱. 없으면 변수도 없다 (덱 id = 자기 세션 id, 혼자인 덱)
@@ -526,6 +529,7 @@ fn spawn_term(
     attach: Option<&str>,
     cwd: Option<&Path>,
     deck: Option<&str>,
+    plain: bool,
     terms: Terms,
     sink: Sink,
 ) -> Result<(), String> {
@@ -538,7 +542,7 @@ fn spawn_term(
     let pty = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(err)?;
-    let Program { cmd, tmux, fallback } = program(root, session, attach, cwd, deck);
+    let Program { cmd, tmux, fallback } = program(root, session, attach, cwd, deck, plain);
     // tmux 클라이언트는 정리 시 detach-client -t <이 pty tty> 로 clean detach 한다 (kill_term).
     // tty 를 못 구하면 detach 없음 → SIGHUP 폴백 (그 경우 pane 이 죽지만 tty 부재는 드물다)
     #[cfg(unix)]
@@ -703,7 +707,7 @@ mod tests {
         //      첫 호출 전에 둬야 하고, 이 프로세스의 다른 테스트는 tmux 를 타지 않는다.
         std::env::set_var("SUPERLITE_TMUX", "0");
         std::env::set_var("SHELL", "/bin/sh");
-        spawn_term(1, 80, 24, Path::new("/"), None, None, None, None, terms_a.clone(), sink_a.clone()).expect("pty");
+        spawn_term(1, 80, 24, Path::new("/"), None, None, None, None, false, terms_a.clone(), sink_a.clone()).expect("pty");
         // A 에 이미 있는 id 로는 못 붙인다 / 없는 출처는 실패
         assert!(adopt(&terms_a, 9, &terms_b, 7, &sink_b).is_err(), "없는 출처 터미널");
         adopt(&terms_a, 1, &terms_b, 7, &sink_b).expect("adopt");

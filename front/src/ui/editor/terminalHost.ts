@@ -13,7 +13,7 @@ import { savePasteImages } from '../../model/fileops';
 import { isShellSkippingChord } from '../../model/commands';
 import { imeProbe, openUrl } from '../../model/window';
 import { registerHostPortLinks, registerPathLinks } from './terminalPathLinks';
-import { TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE, TERMINAL_LINE_HEIGHT } from '../../theme/fonts';
+import { EDITOR_FONT_SIZE, TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE, TERMINAL_LINE_HEIGHT } from '../../theme/fonts';
 
 // xterm 바인딩 — 터미널 인스턴스 id(페이지 전역 유일) 키의 모듈 맵. TerminalView 가 마운트될 때
 // 붙이고, 언마운트(탭 전환·세션 전환 remount)에도 xterm 은 살아 있어 다음 마운트에 재부착한다.
@@ -27,6 +27,8 @@ interface Binding {
   serialize: SerializeAddon | null;
   /** xterm 이 열리기 전에 도착한 세션 출력 (mock 프롬프트 등) — 처리 완료(done) 콜백 동반 */
   pending: [string, (() => void) | undefined][];
+  /** 하단 패널의 임시 터미널 — 줌 값이 따로다 (terminalView.panelZoom) */
+  scratch: boolean;
 }
 
 /** 좌표가 NaN 인 xterm 마우스 보고 — `\e[<0;NaN;NaNm`(SGR)·`\e[0;NaN;NaNM`(urxvt). 숫자·NaN·세미콜론만으로 된 본문 뒤 m/M */
@@ -78,7 +80,7 @@ watch(
     const all = allTerminals();
     for (const inst of all) {
       if (bindings.has(inst.id)) continue;
-      const b: Binding = { el: document.createElement('div'), term: null, fit: null, serialize: null, pending: [] };
+      const b: Binding = { el: document.createElement('div'), term: null, fit: null, serialize: null, pending: [], scratch: inst.scratch === true };
       b.el.className = 'term-attach';
       // done — 렌더러 배압 신호. xterm 이 청크 처리를 마치면 호출해 WsBackend 가 ack 한다.
       // 열리기 전(pending)의 done 은 호출을 미뤄 ack 를 묶어둔다 — 배경 세션의 폭주 출력은
@@ -213,16 +215,20 @@ const CAMPBELL = {
 const bundledFont: Promise<unknown> = document.fonts?.load(`${TERMINAL_FONT_SIZE}px 'Cascadia Mono Bundled'`).catch(() => undefined) ?? Promise.resolve();
 
 const ZOOM_KEYS: Record<string, 1 | -1 | 0> = { Equal: 1, NumpadAdd: 1, Minus: -1, NumpadSubtract: -1, Digit0: 0, Numpad0: 0 };
-function terminalFontSize(): number {
+// 하단 패널의 임시 터미널은 기준 크기도 편집기(monaco)와 같다 (사용자 요청 2026-09-30, ticket scratch-terminal-keys)
+function terminalFontSize(scratch: boolean): number {
+  if (scratch) return Math.round((EDITOR_FONT_SIZE * terminalView.panelZoom) / 100);
   return Math.round((TERMINAL_FONT_SIZE * terminalView.zoom) / 100);
 }
 // 줌 변경 → 열려 있는 모든 xterm 에 적용. 보이는 것만 fit (숨은 것은 다음 마운트의 fit 이 잡는다)
 watch(
-  () => terminalView.zoom,
+  () => [terminalView.zoom, terminalView.panelZoom],
   () => {
     for (const [id, b] of bindings) {
       if (!b.term) continue;
-      b.term.options.fontSize = terminalFontSize();
+      const size = terminalFontSize(b.scratch);
+      if (b.term.options.fontSize === size) continue;
+      b.term.options.fontSize = size;
       fitTerminal(id);
     }
   },
@@ -231,7 +237,7 @@ watch(
 function open(inst: TerminalInstance, b: Binding): void {
   const term = new Terminal({
     fontFamily: TERMINAL_FONT_FAMILY,
-    fontSize: terminalFontSize(),
+    fontSize: terminalFontSize(b.scratch),
     lineHeight: TERMINAL_LINE_HEIGHT,
     cursorBlink: true,
     cursorStyle: 'bar', // Windows Terminal 기본
@@ -277,8 +283,8 @@ function open(inst: TerminalInstance, b: Binding): void {
     // 워크벤치의 편집기 줌 chord 로 흘러가지 않게 한다 (Shift 얹은 앱 전역 줌은 위 skipShell 경로)
     const zoom = !e.shiftKey ? ZOOM_KEYS[e.code] : undefined;
     if (zoom !== undefined) {
-      if (zoom === 0) setTerminalZoom(100);
-      else stepTerminalZoom(zoom);
+      if (zoom === 0) setTerminalZoom(100, b.scratch);
+      else stepTerminalZoom(zoom, b.scratch);
       e.preventDefault();
       e.stopPropagation();
       return false;

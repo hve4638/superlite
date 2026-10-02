@@ -6,6 +6,7 @@ import { sessionCtxOf, sessions } from '../model/sessions';
 import type { SessionCtx } from '../model/session';
 import { trackForeignDrag } from './editor/tabDnd';
 import { answerConfirm, dialog } from '../model/dialog';
+import { gitAuth } from '../model/gitauth';
 import { version } from '../model/version';
 import TitleBar from './TitleBar.vue';
 import ActivityBar from './ActivityBar.vue';
@@ -16,6 +17,7 @@ import QuickInput from './QuickInput.vue';
 import ContextMenu from './ContextMenu.vue';
 import Sash from './widgets/Sash.vue';
 import ConfirmDialog from './widgets/ConfirmDialog.vue';
+import GitAuthDialog from './views/GitAuthDialog.vue';
 import AboutDialog from './widgets/AboutDialog.vue';
 import ConflictToast from './widgets/ConflictToast.vue';
 import NotificationToasts from './widgets/NotificationToasts.vue';
@@ -124,6 +126,9 @@ const editorAreas = computed(() =>
       @secondary="answerConfirm('secondary')"
       @cancel="answerConfirm('cancel')"
     />
+    <!-- git 자격 대화상자 (credential 프롬프트·GitHub device flow·수동 등록) — 사이드바가 아니라 여기서: 플로팅 사이드바 안에서는
+         backdrop-filter 가 fixed 의 기준이 돼 사이드바 폭에 잘리고, Teleport 로 빼면 포커스가 사이드바를 떠나 뷰째 닫혔다 (2026-09-25 사용자 보고) -->
+    <GitAuthDialog v-if="gitAuth.prompt !== null || gitAuth.device !== null || gitAuth.manual" />
     <!-- Help: About — 버전·커밋·와이어·데몬 경로 (ticket release-versioning) -->
     <AboutDialog v-if="version.aboutOpen" />
     <!-- VS Code 처럼 토스트는 우하단 한 스택 — 새 알림이 아래, 충돌 토스트가 있으면 맨 아래 -->

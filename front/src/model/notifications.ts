@@ -35,6 +35,12 @@ export function errText(e: unknown): string {
 }
 
 export function notify(severity: Severity, message: string, action?: NotifyAction, opts?: { sticky?: boolean }): void {
+  notifyWithId(severity, message, action, opts);
+}
+
+/** notify 와 같되 토스트 id 를 돌려준다 — 답이 다른 곳(카드 알림)에서 났을 때 dismissNotification 으로 거두는 쪽(git 자격 ask,
+ *  ticket git-auth-link-toggle)만 쓴다 */
+export function notifyWithId(severity: Severity, message: string, action?: NotifyAction, opts?: { sticky?: boolean }): number {
   const id = nextId++;
   notifications.list.push({ id, severity, message, action, ...(opts?.sticky ? { sticky: true } : {}) });
   // 상한 초과분은 오래된 것부터 밀어낸다 — VS Code 는 큐에 대기시키지만 알림 센터가 없어
@@ -47,6 +53,7 @@ export function notify(severity: Severity, message: string, action?: NotifyActio
     dismissNotification(oldest.id);
   }
   resumeNotification(id);
+  return id;
 }
 
 /** 액션 버튼 — 실행 후 토스트를 닫는다 */

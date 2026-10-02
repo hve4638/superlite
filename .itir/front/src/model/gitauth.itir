@@ -1,4 +1,6 @@
+import { GitAuthMode } from '../backend/types'
 import { backendApiUrl } from './host'
+import { settings } from './settings'
 import { errText, notify } from './notifications'
 import { showViewlet } from './workbench'
 
@@ -24,8 +26,12 @@ export fn removeCredential(host) {
   role: relay 에서 삭제 (메뉴 Forget) 후 목록 재조회
 }
 export type CredentialRequest
-export fn credential(req) -> answer? {
-  role: git credential 요청 하나 — get: 저장·임시 자격이 있으면 대화상자 없이 {username,password}, 없으면 SCM 뷰를 열고 대화상자(취소는 null → git 은 다음 수단: 터미널이면 자기 프롬프트, 데몬 실행이면 실패). store: 대화상자 답이 성공 — remember 면 relay 저장소(addCredential, OS 키체인)에. erase: 거부됨 — 저장·임시 삭제 + 알림, 다음 시도는 다시 묻는다. 한 번에 하나, 동시 요청은 줄 세운다
+export type CredentialGate
+export fn credential(req, gate?) -> answer? {
+  role: git credential 요청 하나 — 먼저 gateTerminal 판정 (ticket git-auth-link-toggle). get: 저장·임시 자격이 있으면 대화상자 없이 {username,password}, 없으면 SCM 뷰를 열고 대화상자(취소는 null → git 은 다음 수단: 터미널이면 자기 프롬프트, 데몬 실행이면 실패). store: 대화상자 답이 성공 — remember 면 relay 저장소(addCredential, OS 키체인)에. erase: 거부됨 — 저장·임시 삭제 + 알림, 다음 시도는 다시 묻는다. 한 번에 하나, 동시 요청은 줄 세운다. gate {cardLabel?, ask?} 는 host.ts credentialGate — ask 모드의 물음을 카드 알림 + 토스트로 (모달 아님, 사용자 결정 2026-09-25)
+}
+fn gateTerminal(req, gate, host) {
+  role: 터미널 git 의 연결 판정 (ticket git-auth-link-toggle, 사용자 결정 2026-09-24) — get 에만, req.terminal 이 false(데몬이 띄운 SCM 뷰 git)면 통과. 전역 스위치 settings.gitAuth.terminal off 가 카드 모드(req.gitAuth — 데몬이 세션 환경 SUPERLITE_GIT_AUTH 에서 동봉, 와이어 v32)보다 우선. deny 는 즉시, ask 는 gate.ask(host, 카드 이름)가 false 면 거절 (gate.ask 가 없으면 거절). 거절은 throw — 데몬 helper 가 에러 문구를 그 터미널의 stderr 에 찍고 git 은 다음 수단(머신 helper·자기 프롬프트)으로. 전역 off·deny·ask 거절의 문구가 서로 구별된다. 저장 자격 유무보다 판정이 먼저라 거절이면 대화상자도 뜨지 않는다
 }
 export fn answerPrompt(answer) {
   role: 대화상자 확정 — 대기 중 프롬프트의 resolve
