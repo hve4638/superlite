@@ -7,6 +7,7 @@ import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, editorView, loadWin
 import type { CardSet, createEditors } from './editors';
 import { createAgentStatus } from './agent';
 import { emitEvent } from './pluginBus';
+import { tauri } from './tauri';
 
 export interface TerminalInstance {
   id: number;
@@ -914,8 +915,23 @@ export function setImeRefocusEnabled(on: boolean): boolean {
   refocusEnabled = on;
   return on;
 }
+// 상시 파일 기록 (ticket term-ime-composition-garbled) — 1초씩 모아 app ime_diag_append 로 덧붙인다. 경로는 첫 성공 뒤
+//      imeDiagFile 에 남아 Copy 복사본 첫 줄에 실린다. 웹은 tauri 가 없어 메모리 버퍼만
+//      창 여럿이 한 파일에 쓰므로 창마다 첫 묶음 앞에 날짜·창 label 머리줄을 단다
+let imeDiagPending: string[] = [];
+let imeDiagHead = true;
+export let imeDiagFile: string | null = null;
 export function pushImeDiag(line: string): void {
   imeDiag.push(line);
   if (imeDiag.length > 1000) imeDiag.shift();
   console.log('[ime]', line);
+  if (!tauri) return;
+  if (imeDiagPending.push(line) > 1) return;
+  setTimeout(() => {
+    if (imeDiagHead) imeDiagPending.unshift(`==== window ${tauri?.window.getCurrentWindow().label} ${new Date().toISOString()} ====`);
+    imeDiagHead = false;
+    const text = imeDiagPending.join('\n') + '\n';
+    imeDiagPending = [];
+    void tauri?.core.invoke('ime_diag_append', { text }).then((p) => (imeDiagFile = p as string), () => {});
+  }, 1000);
 }

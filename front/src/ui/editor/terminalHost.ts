@@ -6,7 +6,7 @@ import { SerializeAddon } from '@xterm/addon-serialize';
 import { WebglAddon } from '@xterm/addon-webgl';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import '@xterm/xterm/css/xterm.css';
-import { imeRefocusEnabled, pushImeDiag, setTerminalSerializer, setTerminalZoom, stepTerminalZoom, terminalView } from '../../model/terminal';
+import { imeMarks, imeRefocusEnabled, pushImeDiag, setTerminalSerializer, setTerminalZoom, stepTerminalZoom, terminalView } from '../../model/terminal';
 import type { TerminalInstance } from '../../model/terminal';
 import { allSessionCtxs, allTerminals } from '../../model/sessions';
 import { savePasteImages } from '../../model/fileops';
@@ -259,7 +259,14 @@ function open(inst: TerminalInstance, b: Binding): void {
       _core: {
         _syncTextArea?: () => void;
         _charSizeService: { measure(): void };
-        _compositionHelper?: { keydown(e: KeyboardEvent): boolean };
+        _compositionHelper?: {
+          keydown(e: KeyboardEvent): boolean;
+          // 임시 진단 (ticket term-ime-composition-garbled) — xterm 6.0.0 CompositionHelper 의 내부 상태
+          _isComposing?: boolean;
+          _isSendingComposition?: boolean;
+          _compositionPosition?: { start: number; end: number };
+          _dataAlreadySent?: string;
+        };
       };
     }
   )._core;
@@ -423,9 +430,41 @@ function open(inst: TerminalInstance, b: Binding): void {
     );
   };
   term.textarea?.addEventListener('focus', () => (focusAt = performance.now()), true);
+  // 임시 진단 (ticket term-ime-composition-garbled) — 조합 깨짐('이거 현 세션' → '이거   셔ㅇ서  ')을 가르는 기록.
+  //      xterm 은 조합 글자를 textarea.value 의 길이 기준 위치(start·end)로 잘라 보내고 value 는 blur·Enter 때만 비운다 —
+  //      캐럿이 끝에 있지 않거나 조합이 겹치면(가설 A) 잘린 조각이 보내진다. 그래서 update·end 의 data 와 helper 상태
+  //      (C=조합 중·S=지연 전송 대기·pos·sent)·value 길이·캐럿 범위, 조합 전후 xterm 이 실제로 보낸 데이터(out)를 남긴다.
+  //      포커스를 건드리지 않고 증상 순간을 가리키도록 의심 패턴에서 스스로 표식(AUTO MARK)을 찍는다
+  const helper = core._compositionHelper;
+  const st = (): string => {
+    const ta = term.textarea;
+    const p = helper?._compositionPosition;
+    return `h=${helper?._isComposing ? 'C' : '-'}${helper?._isSendingComposition ? 'S' : '-'} pos=${p?.start}-${p?.end} sent=${helper?._dataAlreadySent?.length ?? 0}` +
+      ` len=${ta?.value.length ?? -1} sel=${ta?.selectionStart}-${ta?.selectionEnd}`;
+  };
+  const stamp = (): string => `${new Date().toISOString().slice(11, 23)} t${inst.id}`;
+  let compAt = -1;
+  let endData: string | null = null;
+  let markAt = -1;
+  const autoMark = (reason: string): void => {
+    pushImeDiag(`${stamp()} SUSPECT ${reason} ${st()}`);
+    // 같은 증상이 잇따르면 표식은 5초에 한 번 — 의심 줄(SUSPECT)은 매번 남는다
+    if (markAt >= 0 && performance.now() - markAt < 5000) return;
+    markAt = performance.now();
+    const t = new Date().toISOString().slice(11, 23);
+    imeMarks.push(`${t} auto:${reason}`);
+    pushImeDiag(`==== AUTO MARK ${t} ${reason} ====`);
+    diag('mark');
+    void imeProbe().then((p) => p !== null && pushImeDiag(`  native@mark ${p}`));
+  };
   term.textarea?.addEventListener(
     'compositionstart',
     () => {
+      // xterm 의 compositionstart 보다 먼저 (capture) — 앞 조합의 end 가 빠졌으면 helper 가 아직 C 다
+      if (helper?._isComposing) autoMark('start-while-composing');
+      const ta = term.textarea;
+      if (ta && (ta.selectionStart !== ta.value.length || ta.selectionEnd !== ta.value.length)) autoMark('caret-not-at-end');
+      compAt = performance.now();
       term.scrollToBottom();
       syncTextArea();
       // 임시 진단 (ticket term-ime-window-topright) — 조합 시작마다 diag 한 줄 + native 포커스 창·조합 창 후보(ime_probe).
@@ -439,6 +478,45 @@ function open(inst: TerminalInstance, b: Binding): void {
     },
     true,
   );
+  term.textarea?.addEventListener(
+    'compositionupdate',
+    (e) => {
+      compAt = performance.now();
+      pushImeDiag(`${stamp()} upd ${JSON.stringify((e as CompositionEvent).data)} ${st()}`);
+    },
+    true,
+  );
+  term.textarea?.addEventListener(
+    'compositionend',
+    (e) => {
+      compAt = performance.now();
+      endData = (e as CompositionEvent).data || null;
+      pushImeDiag(`${stamp()} end ${JSON.stringify((e as CompositionEvent).data)} ${st()}`);
+    },
+    true,
+  );
+  // 헤드리스 재현(2026-10-02): 캐럿이 value 끝이 아니면 조합 글자가 중간에 끼워지고 xterm 은 길이 기준으로 잘라 한글을
+  //      잃는다 ('현 세션 ' → 공백만). 조합 중 이동 키는 keyCode 229 로 와 xterm 이 막지 않으므로 캐럿이 옮겨질 수 있다 —
+  //      229 이동 키를 남기고, 키를 뗄 때 캐럿이 끝을 벗어났으면 표식한다 (문자 키 code 는 남기지 않는다)
+  term.textarea?.addEventListener(
+    'keydown',
+    (e) => {
+      if (e.keyCode === 229 && /^(Arrow|Home|End|Page|Backspace|Delete|Escape|Tab)/.test(e.code)) {
+        pushImeDiag(`${stamp()} key229 ${e.code} ${st()}`);
+      }
+    },
+    true,
+  );
+  term.textarea?.addEventListener(
+    'keyup',
+    (e) => {
+      const ta = term.textarea;
+      if (ta && ta.value.length > 0 && (ta.selectionStart !== ta.value.length || ta.selectionEnd !== ta.value.length)) {
+        autoMark(`caret-moved key=${/^Key|^Digit/.test(e.code) ? 'char' : e.code}`);
+      }
+    },
+    true,
+  );
   // 임시 진단 (ticket term-ime-window-topright) — 조합 없이 들어오는 비ASCII 입력. 조합 상자가 화면 (0,0) 에 뜰 때 이
   //      창에는 compositionstart 가 없는데 한글은 들어왔다 (2026-09-24 복사본) — Chromium 이 textarea 를 IME 대상으로
   //      보지 않아 IME 가 제 상자에서 조합하고 완성 글자만 흘려 넣는 상태인지 가른다. 원인 확정 뒤 지운다
@@ -448,6 +526,8 @@ function open(inst: TerminalInstance, b: Binding): void {
       const ie = e as InputEvent;
       if (ie.isComposing || !ie.data || !/[^\x00-\x7f]/.test(ie.data)) return;
       diag(`rawinput type=${ie.inputType} data=${JSON.stringify(ie.data)}`);
+      // (ticket term-ime-composition-garbled) xterm 은 조합 중으로 아는데 조합 아닌 입력이 끼었다 — 가설 B 의 엇갈림
+      if (helper?._isComposing) autoMark('rawinput-while-composing');
       void imeProbe().then((p) => p !== null && pushImeDiag(`  native ${p}`));
     },
     true,
@@ -508,6 +588,13 @@ function open(inst: TerminalInstance, b: Binding): void {
   //      한정해 붙여넣기(\e[200~…) 본문의 "NaN" 은 건드리지 않는다
   term.onData((d) => {
     if (NAN_MOUSE_REPORT.test(d)) return;
+    // 임시 진단 (ticket term-ime-composition-garbled) — 조합 앞뒤 300ms 안의 출력과 비ASCII 출력만 남긴다 (그 밖의 키
+    //      입력은 기록하지 않는다). 조합 끝(end) 뒤 첫 출력이 end data 로 시작하지 않으면 xterm 이 엉뚱한 조각을 보낸 것
+    if (helper?._isComposing || helper?._isSendingComposition || (compAt >= 0 && since(compAt) < 300) || /[^\x00-\x7f]/.test(d)) {
+      pushImeDiag(`${stamp()} out ${JSON.stringify(d)} ${st()}`);
+      if (endData !== null && !d.startsWith(endData)) autoMark(`out-mismatch end=${JSON.stringify(endData)}`);
+      endData = null;
+    }
     agentOf(inst)?.noteInput(inst, d);
     inst.session.write(d);
   });

@@ -1194,10 +1194,10 @@ async fn forward_client_line(w: &mut DaemonWrite, line: &str) -> bool {
     !line.contains('\n') && write_line(w, line).await.is_ok()
 }
 
-/// 원격 접속 결과 중 attach 이후에도 relay() 가 쓰는 것. `_child`·`_enter` 는 수명 앵커 —
+/// 원격 접속 결과 중 attach 이후에도 relay() 가 쓰는 것. `child`·`_enter` 는 수명 앵커 —
 /// relay 종료(drop)가 곧 ssh kill 이고 이 호스트의 접속 leave (예비 만료 타이머의 기준)다
 struct RemoteConn {
-    _child: tokio::process::Child,
+    child: tokio::process::Child,
     _enter: ssh::Enter,
     host: String,
     /// 경로 없는 ssh://host(원격 빈 세션) — attach 에 watch:false, 최근 폴더 기록 안 함
@@ -1296,7 +1296,7 @@ async fn connect_remote(
             }
         }
     });
-    let conn = RemoteConn { _child: child, _enter: enter, host, browse_only, stderr_last, early };
+    let conn = RemoteConn { child, _enter: enter, host, browse_only, stderr_last, early };
     Some((Box::new(r), Box::new(w), root, conn))
 }
 
@@ -1464,8 +1464,21 @@ async fn relay(
     });
 
     // 한쪽이 끝나면 반대쪽도 중단 — 남은 태스크가 죽은 소켓을 영원히 기다리지 않게
-    tokio::select! {
-        _ = &mut down => up.abort(),
-        _ = &mut up => down.abort(),
+    let first_end = tokio::select! {
+        _ = &mut down => {
+            up.abort();
+            "데몬(ssh) 쪽"
+        }
+        _ = &mut up => {
+            down.abort();
+            "프론트 쪽"
+        }
+    };
+    // 원격 연결의 끝을 남긴다 (ticket remote-new-session-drops-all) — 여러 세션이 한꺼번에 끊길 때 ssh 가 먼저 죽었는지
+    // (네트워크·sshd 쪽) 프론트가 먼저 닫았는지와 ssh 종료 코드를 가른다. ssh 의 마지막 stderr 줄(client_loop: … 등)은
+    // 위 stderr 태스크가 이미 로그에 흘렸다
+    if let Some(r) = remote.as_mut() {
+        let status = tokio::time::timeout(Duration::from_secs(1), r.child.wait()).await;
+        eprintln!("backend: ssh {} 연결 종료 ({root_str}) — {first_end}이 먼저 끊김, ssh {status:?}", r.host);
     }
 }

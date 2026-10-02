@@ -857,6 +857,24 @@ fn ime_probe(window: tauri::WebviewWindow, near_only: Option<bool>) -> String {
     }
 }
 
+/// IME 진단 상시 파일 기록 (ticket term-ime-composition-garbled, 임시) — front pushImeDiag 가 모아 보낸 줄을
+/// app_data_dir/ime-diag.log 에 덧붙이고 그 경로를 돌려준다. 1 MB 를 넘으면 ime-diag.log.1 로 밀고 새로 쓴다.
+/// WHY: 팔레트 Copy·Mark 는 포커스를 터미널에서 빼앗아 증상이 풀린 뒤를 찍는다 — 파일은 발현 구간이 그대로 남는다.
+/// 원인 확정 뒤 지운다
+#[tauri::command]
+fn ime_diag_append(app: tauri::AppHandle, text: String) -> Result<String, String> {
+    use std::io::Write as _;
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let p = dir.join("ime-diag.log");
+    if std::fs::metadata(&p).map(|m| m.len() > 1 << 20).unwrap_or(false) {
+        let _ = std::fs::rename(&p, dir.join("ime-diag.log.1"));
+    }
+    let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| e.to_string())?;
+    f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
+    Ok(p.to_string_lossy().into_owned())
+}
+
 /// (ticket term-ime-window-topright) 창 활성화 때 native 로 WebView2 에 MoveFocus 를 다시 주는 수정의 스위치.
 /// 팔레트 'Developer: Toggle IME MoveFocus Fix' 가 부른다. 프로세스 전역(창 공통). enabled 가 None 이면 조회만.
 /// 기본 켬 (2026-10-02 실기 확인). 445c4cc 빌드에서는 Focused 안의 동기 호출이 모나코 포커스 깜빡임·제목줄 드래그
@@ -877,6 +895,39 @@ fn set_ime_refocus(enabled: Option<bool>) -> bool {
         let _ = enabled;
         false
     }
+}
+
+/// 릴리스 Windows 앱의 stderr 를 `~/.cache/<SLUG>/app.log` 로 (ticket remote-new-session-drops-all).
+/// WHY: windows_subsystem 앱에는 콘솔이 없어 in-process relay 의 eprintln(ssh stderr 꼬리·접속 실패 사유)과 panic
+///      메시지가 사라졌다 — 원격 연결이 일제히 끊겨도 앱 쪽 증거가 하나도 남지 않았다. 표준 오류 핸들을 파이프로
+///      바꾸고(Rust stderr 는 쓸 때마다 GetStdHandle 을 다시 읽는다) 줄마다 현지 시각을 붙여 덧붙인다 — OpenVPN 로그와
+///      시각으로 맞춰 보기 위해서다. 읽는 스레드는 EOF 전에는 멈추지 않는다: 멈추면 파이프가 차서 eprintln 이 막힌다
+#[cfg(all(not(debug_assertions), windows))]
+fn stderr_to_log() {
+    use std::io::{BufRead, Write};
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::Console::{SetStdHandle, STD_ERROR_HANDLE};
+    let Some(mut file) = superlite_common::log_file("app.log") else { return };
+    let Ok((reader, writer)) = std::io::pipe() else { return };
+    if unsafe { SetStdHandle(STD_ERROR_HANDLE, HANDLE(writer.as_raw_handle())) }.is_err() {
+        return;
+    }
+    std::mem::forget(writer); // 프로세스 수명 내내 표준 오류다
+    std::thread::spawn(move || {
+        let mut r = std::io::BufReader::new(reader);
+        let mut line = Vec::new();
+        while r.read_until(b'\n', &mut line).is_ok_and(|n| n > 0) {
+            let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+            let _ = write!(
+                file,
+                "{:04}-{:02}-{:02} {:02}:{:02}:{:02}.{:03} {}",
+                t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
+                String::from_utf8_lossy(&line)
+            );
+            line.clear();
+        }
+    });
 }
 
 /// Windows 전용 IME 열림 상태 제어 — IMM32 의 WM_IME_CONTROL(IMC_GET/SETOPENSTATUS) 을 기본 IME 창에 보낸다.
@@ -912,6 +963,12 @@ mod win_ime {
     /// MoveFocus 를 다시 주지 않는다. 창 간 이동(다른 label 에서 넘어옴)일 때만 한 번
     static LAST_ACTIVE: Mutex<Option<String>> = Mutex::new(None);
 
+    /// 예약 세대 (ticket window-focus-thrash) — 50ms 뒤 MoveFocus 는 예약 뒤 다른 활성화가 없었을 때만 부른다
+    static REFOCUS_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    /// 루프 안전장치 (ticket window-focus-thrash) — 최근 예약 시각. 2초 안에 6번이면 창 활성화가 되받기 루프에 든
+    /// 것으로 보고 REFOCUS 를 내린다 (사람이 창을 그만큼 빨리 오가지는 않는다)
+    static RECENT: Mutex<Vec<std::time::Instant>> = Mutex::new(Vec::new());
+
     pub fn init_refocus() {
         if let Ok(v) = std::env::var("SUPERLITE_IME_REFOCUS") {
             REFOCUS.store(v == "1", std::sync::atomic::Ordering::Relaxed);
@@ -940,11 +997,34 @@ mod win_ime {
         if !REFOCUS.load(std::sync::atomic::Ordering::Relaxed) {
             return;
         }
+        {
+            let now = std::time::Instant::now();
+            let mut recent = RECENT.lock().unwrap();
+            recent.retain(|t| now.duration_since(*t).as_millis() < 2000);
+            recent.push(now);
+            if recent.len() >= 6 {
+                recent.clear();
+                REFOCUS.store(false, std::sync::atomic::Ordering::Relaxed);
+                eprintln!("superlite: 창 활성화 루프 감지 — IME MoveFocus 재부여를 끈다 ({label})");
+                return;
+            }
+        }
         use tauri::Manager;
         let Some(wv) = window.get_webview_window(&label) else { return };
+        let seq = REFOCUS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(50));
-            let _ = wv.with_webview(|webview| {
+            // WHY (ticket window-focus-thrash): 50ms 사이 다른 창이 활성화됐는데(새 세션 탭의 set_focus·setAlwaysOnTop 토글)
+            //      옛 예약이 MoveFocus 를 부르면 그 창을 다시 활성화하고, 그 Focused 가 또 예약을 만들어 두 창이 활성화를
+            //      끝없이 되받는다 (작업표시줄 깜빡임). 예약 뒤 새 예약이 없고 이 창이 아직 전경일 때만 부른다
+            if REFOCUS_SEQ.load(std::sync::atomic::Ordering::Relaxed) != seq {
+                return;
+            }
+            let _ = wv.clone().with_webview(move |webview| {
+                let fg = unsafe { GetForegroundWindow() };
+                if wv.hwnd().ok() != Some(fg) || REFOCUS_SEQ.load(std::sync::atomic::Ordering::Relaxed) != seq {
+                    return;
+                }
                 let _ = unsafe { webview.controller().MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
             });
         });
@@ -2621,6 +2701,9 @@ fn open_second_instance(app: &tauri::AppHandle, argv: Vec<String>, cwd: String) 
 }
 
 fn main() {
+    #[cfg(all(not(debug_assertions), windows))]
+    stderr_to_log();
+    eprintln!("{}", superlite_common::version_line("superlite"));
     // 명시 인자의 canonicalize 는 setup 에서 — 저장 상태 로드와 우선순위를 한 곳에서 정한다
     let cli_root = std::env::args().nth(1).map(PathBuf::from);
 
@@ -2685,6 +2768,7 @@ fn main() {
             set_ime,
             set_ime_refocus,
             ime_probe,
+            ime_diag_append,
             clear_webview_cache,
             get_workspace_state,
             set_workspace_state,

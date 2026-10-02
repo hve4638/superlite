@@ -6,6 +6,7 @@ import {
   createScratchTerminal,
   createTerminal,
   imeDiag,
+  imeDiagFile,
   imeMarks,
   imeRefocusEnabled,
   pushImeDiag,
@@ -313,7 +314,7 @@ export function setupCommands(): void {
     // 첫 줄 복사 시각(UTC, 기록 줄과 같은 기준) — 클립보드 쓰기가 실패해 옛 내용이 붙여져도 알아볼 수 있게
     run: () =>
       void navigator.clipboard?.writeText(
-        `copied ${new Date().toISOString().slice(11, 23)} refocus=${imeRefocusEnabled()} movefocus=${nativeMoveFocus} marks=[${imeMarks.join(', ')}]\n${imeDiag.join('\n') || '(no entries)'}`,
+        `copied ${new Date().toISOString().slice(11, 23)} refocus=${imeRefocusEnabled()} movefocus=${nativeMoveFocus} file=${imeDiagFile ?? '-'} marks=[${imeMarks.join(', ')}]\n${imeDiag.join('\n') || '(no entries)'}`,
       ),
   });
   // 임시 (ticket term-ime-window-topright) — 증상을 본 직후 사용자가 imeDiag 에 표식을 남긴다. 버퍼가 최근 200줄뿐이라

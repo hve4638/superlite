@@ -202,11 +202,17 @@ pub const DAEMON_LOG_MAX: u64 = 10 * 1024 * 1024;
 /// 가리키므로, 기동 때 한 번이 fd 와 파일이 어긋나지 않는 유일한 시점이다. rename 실패(Windows 에서
 /// 다른 데몬이 그 파일을 쥐고 있는 경우)는 무시하고 그대로 append 로 이어간다.
 pub fn daemon_log_file() -> Option<std::fs::File> {
+    log_file("daemon.log")
+}
+
+/// 캐시 디렉터리의 로그 파일 `name` 을 append 로 연다 — 회전 규칙은 daemon_log_file 과 같다 (`<name>.1`
+/// 하나, 여는 시점에만). Windows 앱의 stderr 기록(app.log, ticket remote-new-session-drops-all)도 쓴다
+pub fn log_file(name: &str) -> Option<std::fs::File> {
     let dir = cache_dir()?;
     std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join("daemon.log");
+    let path = dir.join(name);
     if std::fs::metadata(&path).is_ok_and(|m| m.len() > DAEMON_LOG_MAX) {
-        let _ = std::fs::rename(&path, dir.join("daemon.log.1"));
+        let _ = std::fs::rename(&path, dir.join(format!("{name}.1")));
     }
     std::fs::OpenOptions::new().append(true).create(true).open(&path).ok()
 }

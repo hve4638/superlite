@@ -49,6 +49,9 @@ export fn cache_dir() -> PathBuf? {
 export fn daemon_log_file() -> File? {
   role: 데몬 로그 파일 $HOME/.cache/<SLUG>/daemon.log (append) — 데몬을 띄우는 두 곳(relay spawn_daemon, 원격 헬퍼 spawn_self_daemon)이 stderr 로 물린다. 실패면 None (호출측이 null 로). 여는 시점에만 크기를 보고 DAEMON_LOG_MAX(10 MB) 초과면 daemon.log.1 로 돌린다 — 회전 파일 하나뿐이고 이전 것은 덮인다, rename 실패(Windows 에서 다른 데몬이 쥔 경우)는 무시하고 append 로 이어간다. 상주 중에 돌리지 않는 이유: 이미 stderr 로 물린 fd 는 rename 뒤에도 옛 파일을 가리킨다 (ticket daemon-log-growth 2026-09-15)
 }
+export fn log_file(name) -> File? {
+  role: 캐시 디렉터리의 로그 파일 name 을 append 로 연다 — daemon_log_file 과 같은 회전 규칙(<name>.1 하나, 여는 시점에만). daemon_log_file 이 이것을 쓰고, Windows 앱이 stderr 를 app.log 로 돌릴 때도 쓴다 (ticket remote-new-session-drops-all)
+}
 export fn plain(p: PathBuf) -> PathBuf {
   role: Windows canonicalize 의 verbatim(\\?\) 접두사 제거 — verbatim 은 Win32 의 '/' 변환을 꺼서 와이어 상대경로 join·자식 cwd 를 깨뜨린다. 드라이브 경로만, unix 는 항등
 }
