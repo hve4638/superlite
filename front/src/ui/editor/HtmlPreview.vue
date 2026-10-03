@@ -108,7 +108,7 @@ onBeforeUnmount(() => {
   // 사라졌는데 탭도 없으면(닫기·Show Source) 잊는다. 그룹 간 이동은 탭이 남아 있으므로 유지. 세션 전환은 언마운트가
   // 아니다 (ticket session-tab-editor-persist) — 세션이 닫힐 때는 탭이 남은 채라 위치가 남는다 (previewScroll 의 ponytail)
   const id = `preview:${props.path}`;
-  const alive = editors.groups.some((g) => g.tabs.some((t) => t.id === id || t.cards?.tabs.some((c) => c.id === id)));
+  const alive = editors.groups.some((g) => g.tabs.some((t) => t.id === id || (t.kind === 'deck' && t.cards.tabs.some((c) => c.id === id))));
   if (!alive) forgetPreviewScroll(session, props.path);
 });
 </script>

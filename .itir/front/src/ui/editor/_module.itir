@@ -1,4 +1,4 @@
-import { deckHasTerminal, Doc, EditorGroup, EditorsState, editorView, folderPrefs, FolderSortKey, FolderStyle, FolderTab, HEX_CHUNK, imageMime, isHtml, LayoutBranch, LayoutNode, OpenPriority, PluginTab, previewReloadTick, pushUrlDiag, reloadPreview, resizeSplit, setApplyExternalEdit, setDisposeModels, SplitSide, Tab, TabHolder, toggleFolderPreviewPane, viewerAutoReload, wordWrapOf } from '../../model/editors'
+import { cardBarShown, cardLabel, cardsOf, tabTitle, Doc, EditorGroup, EditorsState, editorView, folderPrefs, FolderSortKey, FolderStyle, FolderTab, HEX_CHUNK, imageMime, isHtml, LayoutBranch, LayoutNode, OpenPriority, PluginTab, previewReloadTick, pushUrlDiag, reloadPreview, resizeSplit, setApplyExternalEdit, setDisposeModels, SplitSide, Tab, TabHolder, toggleFolderPreviewPane, viewerAutoReload, wordWrapOf } from '../../model/editors'
 import { SessionCtx } from '../../model/session'
 import { folderParent, isAbsPath, toAbsPath, toWorkspacePath } from '../../model/files'
 import { savePasteImages } from '../../model/fileops'

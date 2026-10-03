@@ -13,7 +13,7 @@
 // card.hidden·shown: 보관소 open(모든 프런트가 연 deck 열쇠의 합)에서 deck 이 빠지고 들어올 때 그 deck 의 보존 card 마다.
 import { reactive, watch } from '@vue/reactivity';
 import type { StoreCard, StoreDeck, StoreEvent, ThinBackend } from '../backend/types';
-import type { Card, DeckTab, PluginTab, createEditors } from './editors';
+import { cardsOf, type Card, type DeckTab, type PluginTab, type createEditors } from './editors';
 import { confirmKill, type TerminalInstance, type createTerminals } from './terminal';
 import { emitEvent } from './pluginBus';
 import { ctx } from './ctx';
@@ -240,10 +240,15 @@ export function createDecks(
     }
     for (const id of want) if (!p.tab.cards.tabs.some((c) => sidOf(c) === id)) addFromStore(p, id);
     reorder(p.tab, want);
-    if (p.tab.deckName !== deck.name) {
-      p.tab.deckName = deck.name;
-      editorsM.refreshDeckTitle(p.tab);
+    // 이름·multi·연동 (와이어 v36) — 보존 card 의 표시 이름은 보관소 것. multi·unlinked 는 켜기만 (일방향)
+    p.tab.deckName = deck.name;
+    if (deck.multi) p.tab.multi = true;
+    if (deck.unlinked) p.tab.unlinked = true;
+    for (const c of p.tab.cards.tabs) {
+      const sc = store.cards.get(sidOf(c) ?? '');
+      if (sc && sc.deck === key && (c.label ?? null) !== (sc.name ?? null)) c.label = sc.name ?? null;
     }
+    editorsM.refreshDeckTitle(p.tab);
     if (p.tab.cards.tabs.length === 0) editorsM.closeTab(p.groupId, p.tab.id, true);
   }
   /** 이 세션이 보관소에 등록 중인 card id — 응답·알림 전에 맞추기가 돌아도 빼지 않게 */
@@ -309,9 +314,11 @@ export function createDecks(
     if (tab.key !== undefined) return Promise.resolve(tab.key);
     let w = keyWaits.get(tab);
     if (w === undefined) {
-      w = backend.storeDeckNew!().then((key) => {
+      // 덱 이름·연동은 열쇠와 함께 보관소로 — single 탭에 붙였던 이름이 감싸진 뒤 첫 맞추기에서 지워지지 않게
+      w = backend.storeDeckNew!(tab.deckName ?? undefined).then(async (key) => {
         pendingKeys.add(key);
         tab.key = key;
+        if (tab.unlinked && backend.storeDeckUpdate) await backend.storeDeckUpdate(key, { unlinked: true }).catch(() => {});
         return key;
       }).finally(() => keyWaits.delete(tab));
       keyWaits.set(tab, w);
@@ -319,7 +326,8 @@ export function createDecks(
     return w;
   }
 
-  /** card 를 보관소에 등록한다 — 자리에서의 보존 card 순서대로 index. 둘째 보존 card 가 생기면 deck 이 겉으로 드러나 `deck N` 이름 */
+  /** card 를 보관소에 등록한다 — 자리에서의 보존 card 순서대로 index. deck 이름은 붙이지 않는다 (null = 첫 card 이름, `deck N` 자동 이름은
+   *  폐기 — 사용자 결정 2026-10-02). multi 는 아래 watch 가 보관소에 올린다 */
   async function register(p: Place, c: Card, id: string, kind: string, desc: Record<string, unknown>): Promise<void> {
     const key = await keyOf(p.tab);
     const pres = p.tab.cards.tabs.filter((x) => x === c || (preserved(x) && store.cards.get(sidOf(x) ?? '')?.deck === key));
@@ -331,15 +339,20 @@ export function createDecks(
       registering.delete(id);
       throw e;
     }
-    const count = p.tab.cards.tabs.filter(preserved).length;
-    if (count >= 2 && (store.decks.get(key)?.name ?? null) === null) {
-      const n = [...store.decks.values()].reduce((max, d) => {
-        const m = /^deck (\d+)$/.exec(d.name ?? '');
-        return m ? Math.max(max, Number(m[1])) : max;
-      }, 0) + 1;
-      await backend.storeDeckRename!(key, `deck ${n}`);
-    }
   }
+
+  // multi 는 이 자리에서 card 를 더하며 생긴다 (비보존 card 를 더해도) — 보관소 deck 에 올려 다른 자리·창·Sessions 뷰가 같은 상태를 본다
+  const multiPushing = new Set<string>();
+  watch(() => places().filter((p) => p.tab.multi && store.decks.has(p.tab.key!) && !store.decks.get(p.tab.key!)!.multi).map((p) => p.tab.key!).join('\0'), (sig: string) => {
+    if (!backend.storeDeckUpdate || sig === '') return;
+    for (const key of new Set(sig.split('\0'))) {
+      if (multiPushing.has(key)) continue;
+      multiPushing.add(key);
+      void backend.storeDeckUpdate(key, { multi: true })
+        .catch((e: unknown) => console.warn(`storeDeckUpdate 실패: ${errText(e)}`))
+        .finally(() => multiPushing.delete(key));
+    }
+  });
 
   /** tmux 세션이 확정된 터미널 — 이 창이 만든 것이면 그 자리의 deck 에 등록, 아니면(복원·창 이동·attach) 열쇠 없는 덱 탭이 그 card 의
    *  deck 열쇠를 입양한다 */
@@ -421,15 +434,22 @@ export function createDecks(
     return !editorsM.editors.groups.find((g) => g.id === groupId)?.tabs.some((t) => t.id === tabId);
   }
   function stillIn(groupId: number, hostTabId: string, cardId: string): boolean {
-    return editorsM.hostOf(hostTabId, groupId)?.tab.cards?.tabs.some((c) => c.id === cardId) ?? false;
+    const host = editorsM.hostOf(hostTabId, groupId)?.tab;
+    return host !== undefined && cardsOf(host).some((c) => c.id === cardId);
   }
 
   /** card x (카드 목록) — 보존 card 는 확인창 뒤 보관소에서 제거 (데몬이 tmux 세션·owned 서비스를 끝내고 모든 자리에서 빠진다), 비보존은
-   *  확인 없이 이 자리에서 뺀다. 보관소가 없는 백엔드의 터미널은 종전 종료 경로 */
+   *  확인 없이 이 자리에서 뺀다. 보관소가 없는 백엔드의 터미널은 종전 종료 경로. single card 의 card 바(토글로 연 것)의 x 는 그 탭 닫기 */
   async function removeCard(groupId: number, hostTabId: string, cardId: string): Promise<void> {
     const host = editorsM.hostOf(hostTabId, groupId)?.tab;
-    const c = host?.cards?.tabs.find((x) => x.id === cardId);
+    const c = host ? cardsOf(host).find((x) => x.id === cardId) : undefined;
     if (!host || !c) return;
+    if (host.kind !== 'deck') {
+      if (c.kind === 'terminal') return termsM.requestKill(c.term);
+      editorsM.closeTab(groupId, host.id);
+      if (gone(groupId, host.id)) emitLocal(c, host.id, 'close');
+      return;
+    }
     const sid = sidOf(c);
     if (store.live && sid !== undefined && preserved(c) && store.cards.has(sid)) {
       if (!(await confirmKill(c.kind === 'terminal' ? undefined : `'${c.name}' 카드를 정말 제거하시겠습니까?`))) return;
@@ -441,7 +461,7 @@ export function createDecks(
       return;
     }
     if (c.kind === 'terminal') return termsM.requestKill(c.term);
-    const deck = host.kind === 'deck' ? (host.key ?? host.id) : host.id;
+    const deck = host.key ?? host.id;
     editorsM.closeCard(groupId, hostTabId, cardId);
     if (!stillIn(groupId, hostTabId, cardId)) emitLocal(c, deck, 'close');
   }
@@ -451,7 +471,12 @@ export function createDecks(
   async function closeDeck(groupId: number, tabId: string, mode: 'hide' | 'remove'): Promise<void> {
     const tab = editorsM.hostOf(tabId, groupId)?.tab;
     if (!tab) return;
-    if (tab.kind !== 'deck') return editorsM.closeTab(groupId, tabId);
+    if (tab.kind !== 'deck') {
+      // single card 의 탭 — 그 card 하나짜리 덱이라 닫기가 곧 card 제거다 (비보존: x = cleanup, Ctrl+x = deck-close). 고정 탭·옛 터미널 탭은 알리지 않는다
+      editorsM.closeTab(groupId, tabId);
+      if (tab.kind !== 'settings' && tab.kind !== 'downloads' && tab.kind !== 'terminal' && gone(groupId, tabId)) emitLocal(tab, tab.id, mode === 'remove' ? 'deck-close' : 'cleanup');
+      return;
+    }
     const local = tab.cards.tabs.filter((c) => !preserved(c));
     const deck = tab.key ?? tab.id;
     if (mode === 'remove') {
@@ -553,10 +578,80 @@ export function createDecks(
     };
   }
 
-  return { store, load, places, sidOf, preserved, removeCard, closeDeck, pushOrder, openDeck, preservePluginCard, sharedFor };
+  // ---- 이름 (ticket deck-unify-all-tabs, 사용자 결정 2026-10-02) — 덱·card 이름은 표시 이름뿐이고 null 이면 기본 이름을 따른다. single 이고
+  //      연동 중이면 덱 이름을 바꿀 때 첫 card 이름도 따라간다. single 에서 card 이름을 따로 고치면 연동이 깨진다. 보관소 열쇠가 있는 덱은
+  //      보관소가 원본이라 요청만 보내고 알림의 맞추기(syncPlace)가 자리에 반영한다 — 응답을 기다리는 동안도 보이게 자리에 먼저 적는다
+
+  /** 보관소 deck 이 multi 인가 — 보관소 상태, 이 창의 자리가 먼저 multi 가 됐으면 그것도 (올리는 중) */
+  function deckMulti(key: string): boolean {
+    return store.decks.get(key)?.multi === true || places(key).some((p) => p.tab.multi === true);
+  }
+
+  /** 보관소 deck 이름 (Sessions 뷰 deck 행·덱 탭 더블클릭) */
+  async function renameStoreDeck(key: string, name: string | null): Promise<void> {
+    const d = store.decks.get(key);
+    if (!d) return;
+    const v = name?.trim() || null;
+    for (const p of places(key)) editorsM.renameDeck(p.groupId, p.tab.id, v);
+    try {
+      await backend.storeDeckRename!(key, v);
+      const first = d.cards[0];
+      if (!deckMulti(key) && !d.unlinked && first !== undefined) await backend.storeCardUpdate!(first, { name: v });
+    } catch (e) {
+      notify('error', `Rename deck: ${errText(e)}`);
+    }
+  }
+
+  /** 보관소 card 이름 (Sessions 뷰 평탄 보기 card 행) — single deck 이면 연동이 깨진다 */
+  async function renameStoreCard(id: string, name: string | null): Promise<void> {
+    const sc = store.cards.get(id);
+    if (!sc) return;
+    const v = name?.trim() || null;
+    for (const p of places(sc.deck)) {
+      const c = p.tab.cards.tabs.find((x) => sidOf(x) === id);
+      if (c) editorsM.renameCard(p.groupId, p.tab.id, c.id, v);
+    }
+    try {
+      await backend.storeCardUpdate!(id, { name: v });
+      if (!deckMulti(sc.deck) && backend.storeDeckUpdate) await backend.storeDeckUpdate(sc.deck, { unlinked: true });
+    } catch (e) {
+      notify('error', `Rename card: ${errText(e)}`);
+    }
+  }
+
+  /** 덱 이름 (탭 더블클릭) — 보관소 열쇠가 있으면 보관소로, 없으면 이 자리만. 보관소가 없는 백엔드의 터미널 덱은 tmux 세션 환경(종전 덱 이름)에도 */
+  async function renameDeck(groupId: number, tabId: string, name: string | null): Promise<void> {
+    const t = editorsM.hostOf(tabId, groupId)?.tab;
+    if (!t) return;
+    if (t.kind === 'deck' && t.key !== undefined && store.live && store.decks.has(t.key)) return renameStoreDeck(t.key, name);
+    editorsM.renameDeck(groupId, t.id, name);
+    const term = t.kind === 'deck' && !store.live ? t.cards.tabs.find((c) => c.kind === 'terminal') : undefined;
+    const tmux = term?.kind === 'terminal' ? termsM.tmuxIdOf(term.term) : undefined;
+    if (tmux !== undefined && backend.renameDeck) {
+      const info = termsM.state.list.find((x) => x.id === tmux);
+      await termsM.renameDeck(info?.deck ?? tmux, name?.trim() || null).catch((e: unknown) => notify('error', `Rename deck: ${errText(e)}`));
+    }
+  }
+
+  /** card 이름 (card 바 더블클릭·Rename) — 보존 card 는 보관소로 (single 이면 연동 깨짐도), 비보존은 이 자리만 */
+  async function renameCard(groupId: number, hostTabId: string, cardId: string, name: string | null): Promise<void> {
+    const host = editorsM.hostOf(hostTabId, groupId)?.tab;
+    const c = host ? cardsOf(host).find((x) => x.id === cardId) : undefined;
+    if (!host || !c) return;
+    const sid = sidOf(c);
+    if (store.live && sid !== undefined && store.cards.has(sid)) return renameStoreCard(sid, name);
+    editorsM.renameCard(groupId, host.id, cardId, name);
+  }
+
+  return {
+    store, load, places, sidOf, preserved, removeCard, closeDeck, pushOrder, openDeck, preservePluginCard, sharedFor,
+    deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard,
+  };
 }
 
 // ---- 활성 세션 전달 shim
 
 /** 탭 닫기 — 덱 탭이면 deck x(hide)·Ctrl+x(remove) 규칙, 그 밖은 보통 닫기 (Ctrl+W·모바일) */
 export const closeTabOrDeck = (groupId: number, tabId: string, mode: 'hide' | 'remove' = 'hide'): Promise<void> => ctx().decks.closeDeck(groupId, tabId, mode);
+/** card x — 보존 card 는 확인창 뒤 보관소에서, 비보존은 이 자리에서 (모바일 card 줄) */
+export const removeCardAt = (groupId: number, hostTabId: string, cardId: string): Promise<void> => ctx().decks.removeCard(groupId, hostTabId, cardId);

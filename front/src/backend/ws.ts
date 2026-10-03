@@ -720,7 +720,10 @@ export class WsBackend implements ThinBackend {
   async storeCardMove(card: string, deck: string, index: number): Promise<void> {
     await this.call('storeCardMove', { card, deck, index });
   }
-  async storeCardUpdate(card: string, patch: { desc?: Record<string, unknown>; group?: string | null }): Promise<void> {
+  async storeDeckUpdate(deck: string, patch: { multi?: true; unlinked?: true }): Promise<void> {
+    await this.call('storeDeckUpdate', { deck, ...patch });
+  }
+  async storeCardUpdate(card: string, patch: { desc?: Record<string, unknown>; group?: string | null; name?: string | null }): Promise<void> {
     await this.call('storeCardUpdate', { card, ...patch });
   }
   async storeCardRemove(card: string, reason: StoreRemoveReason): Promise<StoreCard | null> {

@@ -32,8 +32,8 @@ pub(crate) const ENV_GROUP: &str = "SUPERLITE_TMUX_GROUP";
 /// credential 요청에 이 값을 동봉만 한다 (전역 스위치는 프론트 settings 라 데몬이 모른다, 사용자 결정 2026-09-24)
 pub(crate) const ENV_GIT_AUTH: &str = "SUPERLITE_GIT_AUTH";
 /// 덱 이름 (와이어 v28·v29, ticket card-hierarchy) — 덱 구성원 전부에 같은 값으로 붙는 환경변수 (덱은 tmux 에 객체가 없어
-/// 이름을 둘 곳이 세션뿐이고, 어느 카드가 먼저 죽어도 남은 카드가 이름을 들고 있어야 한다). 둘째 카드가 생길 때 프론트가
-/// `deck N` 을 붙이고 사용자가 고친다. 카드 하나짜리 덱은 이름이 없어 세션 이름이 그대로 보인다
+/// 이름을 둘 곳이 세션뿐이고, 어느 카드가 먼저 죽어도 남은 카드가 이름을 들고 있어야 한다). 사용자가 붙인 덱 표시 이름이고
+/// 자동 이름은 없다 (ticket deck-unify-all-tabs) — 이름이 없으면 첫 카드 이름이 보인다. 보관소가 있으면 원본은 보관소다
 pub(crate) const ENV_DECK: &str = "SUPERLITE_TMUX_DECK";
 /// 플러그인 앱 세션 표식 (와이어 v30, ticket plugin-apps) — 값은 `<플러그인 id>/<앱 id>`. 이 변수가 있는 세션은 앱 백엔드가
 /// 도는 세션이라 터미널 목록(list)에서 빠지고 앱 목록(list_apps)에만 보인다. 세션 이름은 사용자가 바꿀 수 있으므로 표식은

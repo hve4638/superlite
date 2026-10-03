@@ -88,7 +88,7 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
 
   // 활성 편집기 파일이 바뀌면 그 파일의 저장소를 선택 (VS Code 리포지토리 자동 선택). 세션 수명과
   // 같이 살므로 해제하지 않는다
-  watch(() => editorsM.activeTab()?.path, (path) => {
+  watch(() => editorsM.activeLeaf()?.path, (path) => {
     const repo = path === undefined ? undefined : repoOf(path);
     if (repo) scm.selected = repo.path;
   });

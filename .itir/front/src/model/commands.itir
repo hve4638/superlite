@@ -1,6 +1,6 @@
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench'
 import { openFolderDialog } from './host'
-import { reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard } from './editors'
+import { reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard } from './editors'
 import { createTerminal, toggleTerminal } from './terminal'
 import { openSettingsJson, openSshConfig, openTmuxConf } from './configfiles'
 import { showAllDownloads } from './downloads'

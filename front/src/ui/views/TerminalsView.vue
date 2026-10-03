@@ -103,7 +103,7 @@ function commitAppRename(a: ServiceInfo): void {
 // 이름도 보관소 것이다. 터미널의 실행 정보(명령·attach 수·활동 시각·에이전트)는 tmux 목록에서 붙인다. 보관소가 없으면 종전대로 tmux 목록.
 // 어느 창·탭에도 열려 있지 않은 deck(숨김)은 흐리게 — 다시 꺼내는 곳은 여기뿐이다 (사용자 확정 2026-09-26)
 type CardRow = { id: string; kind: string; name: string; group: string | null; deck: string; info?: TerminalInfo };
-type DeckRow = { deck: string; label: string; cards: CardRow[]; rep?: TerminalInfo; hidden: boolean };
+type DeckRow = { deck: string; label: string; cards: CardRow[]; rep?: TerminalInfo; hidden: boolean; multi: boolean };
 const decks = computed(() => activeCtx.value?.decks ?? null);
 const rows = computed<DeckRow[]>(() => {
   const st = decks.value?.store;
@@ -114,12 +114,15 @@ const rows = computed<DeckRow[]>(() => {
         const c = st.cards.get(id);
         if (!c) return [];
         const info = c.kind === 'terminal' ? terminalState.list.find((t) => t.id === id) : undefined;
-        const name = info?.name ?? (typeof c.desc.title === 'string' ? c.desc.title : c.kind === 'plugin' ? String(c.desc.viewId ?? id) : id);
+        // card 표시 이름 (와이어 v36) — 없으면 기본 이름 (터미널은 tmux 세션 이름)
+        const name = c.name ?? info?.name ?? (typeof c.desc.title === 'string' ? c.desc.title : c.kind === 'plugin' ? String(c.desc.viewId ?? id) : id);
         return [{ id, kind: c.kind, name, group: c.group, deck: d.key, info }];
       });
       if (cards.length === 0) continue;
       const rep = cards.find((c) => c.info)?.info;
-      out.push({ deck: d.key, label: d.name ?? cards[0]!.name, cards, rep, hidden: !st.open.includes(d.key) });
+      // 덱 표시 이름 — 없으면 첫 card 이름, card 가 여럿이면 "(+N)" (탭 제목과 같은 규칙, 사용자 결정 2026-10-02)
+      const label = d.name ?? `${cards[0]!.name}${cards.length > 1 ? ` (+${cards.length - 1})` : ''}`;
+      out.push({ deck: d.key, label, cards, rep, hidden: !st.open.includes(d.key), multi: decks.value!.deckMulti(d.key) });
     }
     // 오래된 deck 이 위 — 대표 터미널의 생성 시각, 터미널이 없는 deck 은 뒤
     return out.sort((a, b) => (a.rep?.created ?? Infinity) - (b.rep?.created ?? Infinity));
@@ -129,7 +132,7 @@ const rows = computed<DeckRow[]>(() => {
   return [...by].map(([deck, members]) => {
     const sorted = [...members].sort((a, b) => a.created - b.created);
     const cards = sorted.map((t): CardRow => ({ id: t.id, kind: 'terminal', name: t.name, group: t.group, deck, info: t }));
-    return { deck, label: sorted[0]!.deckName ?? sorted[0]!.name, cards, rep: sorted[0], hidden: false };
+    return { deck, label: sorted[0]!.deckName ?? sorted[0]!.name, cards, rep: sorted[0], hidden: false, multi: cards.length > 1 };
   });
 });
 /** 평탄 보기의 행 — 존재하는 보존 card 전부 (deck 순서대로) */
@@ -157,13 +160,13 @@ function linesOf(r: DeckRow): Line[] {
   }
   return out;
 }
-/** 행 이름 — 덱 이름(`deck N`, 사용자가 고친 것)이 있으면 그것, 없으면(카드 하나짜리 덱) 그 카드 이름 */
+/** 행 이름 — 덱 표시 이름, 없으면 첫 card 이름 (+N) */
 function labelOf(r: DeckRow): string {
   return r.label;
 }
-/** 카드가 둘 이상이라 덱이 겉으로 드러난 행인가 — 호버 목록·Kill Deck·덱 이름 변경은 이때만 */
+/** multi 덱인가 — card 수가 아니라 상태로 (사용자 결정 2026-10-02: multi 는 card 가 하나로 줄어도 multi). 보관소가 없으면 card 수 */
 function isDeck(r: DeckRow): boolean {
-  return r.cards.length > 1;
+  return r.multi;
 }
 function cardIcon(kind: string): string {
   return kind === 'terminal' ? 'codicon-terminal' : 'codicon-extensions';
@@ -221,7 +224,9 @@ function ago(ms: number): string {
   return `${Math.round(s / 86400)}d`;
 }
 
-// 이름 바꾸기 — 행 자리의 인라인 입력 (Enter 확정, Escape 취소). 덱이 드러난 행이면 덱 이름을, 카드 하나짜리면 그 세션 이름을 고친다
+// 이름 바꾸기 — 행 자리의 인라인 입력 (Enter 확정, Escape 취소, 빈 값은 기본 이름으로). 표시 이름만 바꾼다 (사용자 결정 2026-10-02):
+// deck 행 = 탭 더블클릭과 같다(덱 이름 — single 이고 연동 중이면 card 이름도), 평탄 보기 card 행 = card 바 수정과 같다(single 이면 연동이
+// 깨진다). tmux 세션 이름 자체는 Rename tmux Session 이 고친다. 보관소가 없는 백엔드는 종전대로 tmux 세션 환경의 덱 이름·세션 이름
 const renaming = ref<string | null>(null);
 const renameText = ref('');
 function startRename(r: DeckRow): void {
@@ -231,9 +236,10 @@ function startRename(r: DeckRow): void {
 function commitRename(r: DeckRow): void {
   const name = renameText.value.trim();
   renaming.value = null;
-  if (!name || name === labelOf(r)) return;
-  if (isDeck(r) || !r.rep) void renameDeckTerminal(r.deck, name).catch((e: unknown) => notify('error', `Rename deck: ${errText(e)}`));
-  else void renameListedTerminal(r.rep.id, name);
+  if (name === labelOf(r)) return;
+  const d = decks.value;
+  if (d?.store.live) void d.renameStoreDeck(r.deck, name);
+  else if (name) void renameDeckTerminal(r.deck, name).catch((e: unknown) => notify('error', `Rename deck: ${errText(e)}`));
 }
 
 // 종료는 덱 통째 (사용자 결정 2026-09-22) — 카드는 사이드바에서 따로 지울 수 없다. 카드 하나짜리 덱도 같은 길 (그 하나가 곧 덱)
@@ -245,6 +251,7 @@ function onContextMenu(e: MouseEvent, r: DeckRow): void {
     { label: 'Open to the Side', run: () => openRow(r, undefined, true) },
     { separator: true },
     { label: 'Rename', run: () => startRename(r) },
+    { label: 'Rename tmux Session', enabled: !isDeck(r) && r.cards[0]?.kind === 'terminal', run: () => startTmuxRename(r.cards[0]!) },
     { separator: true },
     { label: isDeck(r) ? 'Remove Deck' : 'Remove', run: () => void removeDeck(r) },
   ]);
@@ -254,7 +261,8 @@ function onCardContextMenu(e: MouseEvent, c: CardRow): void {
   openContextMenu(e.clientX, e.clientY, [
     { label: 'Open', run: () => openCard(c) },
     { separator: true },
-    { label: 'Rename', enabled: c.kind === 'terminal', run: () => { renamingCard.value = c.id; renameText.value = c.name; } },
+    { label: 'Rename', run: () => { renamingCard.value = c.id; renameText.value = c.name; } },
+    { label: 'Rename tmux Session', enabled: c.kind === 'terminal', run: () => startTmuxRename(c) },
     { separator: true },
     { label: 'Remove Card', run: () => void removeCard(c) },
   ]);
@@ -263,7 +271,22 @@ const renamingCard = ref<string | null>(null);
 function commitCardRename(c: CardRow): void {
   const name = renameText.value.trim();
   renamingCard.value = null;
-  if (name && name !== c.name) void renameListedTerminal(c.id, name);
+  if (name === c.name) return;
+  const d = decks.value;
+  if (d?.store.live) void d.renameStoreCard(c.id, name);
+  else if (name) void renameListedTerminal(c.id, name);
+}
+
+// tmux 세션 이름 자체 (사용자 결정 2026-10-03 — 표시 이름과 별개로 남긴다). `tmux ls` 에 보이는 이름이고, card 표시 이름이 없으면 이것이 보인다
+const renamingTmux = ref<string | null>(null);
+function startTmuxRename(c: CardRow): void {
+  renamingTmux.value = c.id;
+  renameText.value = c.info?.name ?? c.name;
+}
+function commitTmuxRename(c: CardRow): void {
+  const name = renameText.value.trim();
+  renamingTmux.value = null;
+  if (name && name !== (c.info?.name ?? c.name)) void renameListedTerminal(c.id, name);
 }
 
 // ---- tmux 프로필 폼
@@ -375,6 +398,17 @@ async function askDelete(name: string): Promise<void> {
           @blur="commitCardRename(c)"
           @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
         />
+        <input
+          v-else-if="renamingTmux === c.id"
+          v-model="renameText"
+          class="rename"
+          title="tmux session name"
+          @click.stop
+          @keydown.enter.prevent="commitTmuxRename(c)"
+          @keydown.escape.prevent="renamingTmux = null"
+          @blur="commitTmuxRename(c)"
+          @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
+        />
         <template v-else>
           <span class="row-name">{{ c.name }}</span>
           <span class="row-desc">{{ isDeck(rows.find((r) => r.deck === c.deck)!) ? labelOf(rows.find((r) => r.deck === c.deck)!) : (c.info?.command ?? '') }}</span>
@@ -410,6 +444,17 @@ async function askDelete(name: string): Promise<void> {
           @keydown.enter.prevent="commitRename(r)"
           @keydown.escape.prevent="renaming = null"
           @blur="commitRename(r)"
+          @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
+        />
+        <input
+          v-else-if="renamingTmux !== null && r.cards[0]?.id === renamingTmux"
+          v-model="renameText"
+          class="rename"
+          title="tmux session name"
+          @click.stop
+          @keydown.enter.prevent="commitTmuxRename(r.cards[0]!)"
+          @keydown.escape.prevent="renamingTmux = null"
+          @blur="commitTmuxRename(r.cards[0]!)"
           @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
         />
         <template v-else>

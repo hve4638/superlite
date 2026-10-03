@@ -2,6 +2,7 @@ import { AppConnection, AppInfo, PluginAppDef, PluginApps, PluginServices } from
 import { ServiceEvent, ServiceInfo, ServiceRef, ThinBackend } from '../backend/types'
 import { registerCommand, unregisterCommands } from './commands'
 import { ctx } from './ctx'
+import { cardsOf } from './editors'
 import { backendApiUrl } from './host'
 import { errText, notify } from './notifications'
 import { plugins, PluginRecord } from './plugin'

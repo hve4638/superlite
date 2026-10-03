@@ -22,6 +22,7 @@ import type { AppConnection, AppInfo, PluginAppDef, PluginApps, PluginServices }
 import type { ServiceEvent, ServiceInfo, ServiceRef, ThinBackend } from '../backend/types';
 import { registerCommand, unregisterCommands } from './commands';
 import { ctx } from './ctx';
+import { cardsOf } from './editors';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
 import { plugins, type PluginRecord } from './plugin';
@@ -149,11 +150,14 @@ const urlKnown = new Map<string, string>();
  *  proxy 는 늘 true — 원격 세션의 앱에서만 작동하고 로컬·웹·https 는 UrlView 가 무시해 원래 주소로 연다 (model/forward) */
 function openUrlApp(session: SessionCtx, key: string, url: string): void {
   const e = session.editors;
+  // 덱 안의 card 로 들어간 URL 탭도 (ticket deck-unify-all-tabs)
   for (const g of e.editors.groups) {
-    const t = g.tabs.find((t) => t.kind === 'url' && t.app === key);
-    if (t) {
+    for (const host of g.tabs) {
+      const t = cardsOf(host).find((c) => c.kind === 'url' && c.app === key);
+      if (!t) continue;
       if (t.kind === 'url' && t.url !== url) e.navigateUrlTab(t.id, url);
-      e.setActiveTab(g.id, t.id);
+      if (host.kind === 'deck') e.setActiveCard(g.id, host.id, t.id);
+      else e.setActiveTab(g.id, t.id);
       return;
     }
   }
@@ -165,7 +169,12 @@ function closeUrlApp(backend: ThinBackend, key: string): void {
   for (const c of allSessionCtxs()) {
     if (c.backend !== backend) continue;
     for (const g of c.editors.editors.groups) {
-      for (const t of g.tabs.filter((t) => t.kind === 'url' && t.app === key)) c.editors.closeTab(g.id, t.id, true);
+      for (const host of [...g.tabs]) {
+        for (const t of cardsOf(host).filter((x) => x.kind === 'url' && x.app === key)) {
+          if (host.kind === 'deck') c.editors.closeCard(g.id, host.id, t.id, true);
+          else c.editors.closeTab(g.id, t.id, true);
+        }
+      }
     }
   }
 }

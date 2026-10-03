@@ -1,7 +1,7 @@
 import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
-import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag } from './editors';
+import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag } from './editors';
 import {
   createScratchTerminal,
   createTerminal,
@@ -265,7 +265,7 @@ export function setupCommands(): void {
     run: () => {
       if (activeSessionEmpty()) return;
       const t = activeTab();
-      if (!t || t.kind === 'folder') return;
+      if (!t || t.kind === 'settings' || t.kind === 'downloads') return;
       createTerminal({ groupId: activeGroup().id, host: t.id });
     },
   });
@@ -471,8 +471,8 @@ export function setupCommands(): void {
     id: 'hexEditor.openFile',
     title: 'Hex Editor: Open Active File in Hex Editor',
     run: () => {
-      const t = activeTab();
-      if (t && t.kind !== 'preview') openHex(t.path);
+      const t = activeLeaf();
+      if (t && t.kind !== 'preview' && t.path !== '') openHex(t.path);
     },
   });
 
@@ -489,7 +489,7 @@ export function setupCommands(): void {
     title: 'HTML: Toggle Preview',
     keybinding: 'Ctrl+Shift+V',
     run: () => {
-      const t = activeTab();
+      const t = activeLeaf();
       if (t && (t.kind === 'preview' || isHtml(t.path))) toggleHtmlPreview(activeGroup().id, t.id);
     },
   }, 'ctrl+shift+v');
@@ -559,13 +559,13 @@ export function setupCommands(): void {
   });
 }
 
-/** 카드 순환 — [탭 자신(null), ...카드 id] 에서 활성 카드 옆으로 (끝에서 돌아온다) */
+/** 카드 순환 — 덱의 카드 id 에서 활성 카드 옆으로 (끝에서 돌아온다). single card 는 순환할 것이 없다 */
 function cycleCard(dir: 1 | -1): void {
   const g = activeGroup();
   const t = activeTab();
-  if (!t?.cards) return;
-  const ids = [...(t.kind === 'deck' ? [] : [null]), ...t.cards.tabs.map((c) => c.id)]; // 덱은 자기 본문이 없다
-  const idx = ids.indexOf(t.cards.activeTabId);
+  if (t?.kind !== 'deck') return;
+  const ids = t.cards.tabs.map((c) => c.id);
+  const idx = ids.indexOf(t.cards.activeTabId ?? '');
   setActiveCard(g.id, t.id, ids[(idx + dir + ids.length) % ids.length]);
 }
 

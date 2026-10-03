@@ -67,7 +67,7 @@ export function createAgentStatus(
     for (const g of editorsM.editors.groups) {
       const t = g.tabs.find((t) => t.id === g.activeTabId);
       if (!t) continue;
-      const leaf = t.cards && t.cards.activeTabId !== null ? t.cards.tabs.find((c) => c.id === t.cards!.activeTabId) ?? t : t;
+      const leaf = t.kind === 'deck' ? t.cards.tabs.find((c) => c.id === t.cards.activeTabId) ?? t : t;
       if (leaf.kind === 'terminal') out.push(leaf.term);
     }
     return out;
@@ -115,7 +115,7 @@ export function createAgentStatus(
   }
   /** 탭의 터미널들 — 탭 자신(터미널 탭이면)과 붙은 터미널 카드 */
   function tmuxOfTab(tab: Tab): string[] {
-    const ids = [...(tab.kind === 'terminal' ? [tab.term] : []), ...(tab.cards?.tabs ?? []).flatMap((c) => (c.kind === 'terminal' ? [c.term] : []))];
+    const ids = [...(tab.kind === 'terminal' ? [tab.term] : []), ...(tab.kind === 'deck' ? tab.cards.tabs : []).flatMap((c) => (c.kind === 'terminal' ? [c.term] : []))];
     return ids.flatMap((id) => { const t = terminals.list.find((t) => t.id === id); return t?.tmux ? [t.tmux.id] : []; });
   }
   function dotOfTab(tab: Tab): DotSpec | null {

@@ -4,7 +4,7 @@ import { ctx, viewOf } from './ctx';
 import { confirm } from './dialog';
 import { errText, notify } from './notifications';
 import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, editorView, loadWindowZoom, saveWindowZoom, setEditorZoom } from './editors';
-import type { CardSet, createEditors } from './editors';
+import { deckMetaOf, type CardSet, type createEditors, type DeckMeta, type Doc } from './editors';
 import { createAgentStatus } from './agent';
 import { emitEvent } from './pluginBus';
 import { tauri } from './tauri';
@@ -44,6 +44,12 @@ export interface TerminalSnapshot {
   hostTerm?: number;
   /** 이 터미널 탭에 붙어 있던 터미널 아닌 카드들 — 탭이 걷혀 함께 잃으므로 여기 싣는다 (터미널 카드는 각자 hostTerm 으로) */
   cards?: CardSet;
+  /** 덱의 첫 터미널 카드에 — 덱 이름·multi·연동·card 바·이 card 의 자리 (ticket deck-unify-all-tabs) */
+  deck?: DeckMeta;
+  /** card 표시 이름 (보관소가 없을 때의 원본 — 있으면 보관소 card 이름이 이긴다) */
+  label?: string | null;
+  /** cards 의 문서 버퍼 (창 이동 — 덱의 미저장 편집을 잃지 않게). 받는 쪽에 같은 문서가 없을 때만 들인다 */
+  docs?: [string, Doc][];
   /** tmux 도 싣는다 — termTmux 는 spawn 때 한 번만 오고 adopt 는 다시 보내지 않아, 받는 창의 인스턴스가
    *  tmux 를 잃으면 워크스페이스 저장이 그 탭을 기록 없이 걷어낸다 (ticket term-restore-missing-again) */
   tmux?: { id: string; name: string };
@@ -201,6 +207,12 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     const inst = register(backend.createTerminal(80, 24, undefined, opts.cwd, deck), 'bash', undefined, at);
     inst.fresh = true;
     if (deck !== undefined && !storeOn()) void inst.ready.then(() => ensureDeck(deck)).catch((e: unknown) => notify('error', `Deck name: ${errText(e)}`));
+    // 보관소가 없는 백엔드 — 이름 붙인 single 탭이 이 터미널로 덱이 됐으면 그 이름을 새 tmux 덱에 편다 (목록 폴링이 null 로 덮지 않게)
+    const named = deck === undefined && at?.host !== undefined ? editorsM.hostOf(at.host)?.tab : undefined;
+    if (named?.kind === 'deck' && named.deckName !== null && !storeOn() && backend.renameDeck) {
+      const name = named.deckName;
+      void inst.ready.then((t) => renameDeck(t.id, name)).catch(() => {});
+    }
     return inst;
   }
 
@@ -235,34 +247,22 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     return state.list.filter((t) => t.deck === deck);
   }
 
-  /** 카드가 둘이 되는 순간 덱이 겉으로 드러난다 (ticket card-hierarchy, 사용자 결정 2026-09-22) — 덱에 이름이 없으면 `deck N` 을
-   *  붙인다. N 은 이 워크스페이스에서 `deck <숫자>` 꼴 이름 중 가장 큰 수 + 1. 이름은 구성원 전부의 세션 환경(와이어 v29)에 남아
-   *  사이드바 행·탭 제목이 세션 이름 대신 이것을 보인다. 이미 이름이 있는데 새 카드에 아직 없으면 같은 이름을 다시 편다.
-   *  카드가 하나뿐이면 아무것도 하지 않는다 — 혼자인 덱은 세션 이름이 그대로 보인다 */
+  /** 보관소가 없는 백엔드 — 덱 이름은 구성원 전부의 세션 환경(와이어 v29)에 남는다. 이미 이름이 있는데 새 카드에 아직 없으면 같은
+   *  이름을 다시 편다. 자동 이름(`deck N`)은 붙이지 않는다 — 이름이 없으면 첫 card 이름을 따른다 (사용자 결정 2026-10-02) */
   async function ensureDeck(deck: string): Promise<void> {
     if (!backend.renameDeck) return;
     await refreshTerminals();
     const members = membersOf(deck);
-    if (members.length < 2) return;
-    let name = members.find((m) => m.deckName !== null)?.deckName;
-    if (name === undefined) {
-      const n = state.list.reduce((max, t) => {
-        const m = /^deck (\d+)$/.exec(t.deckName ?? '');
-        return m ? Math.max(max, Number(m[1])) : max;
-      }, 0) + 1;
-      name = `deck ${n}`;
-    } else if (members.every((m) => m.deckName === name)) {
-      return;
-    }
+    const name = members.find((m) => m.deckName !== null)?.deckName;
+    if (members.length < 2 || name === undefined || members.every((m) => m.deckName === name)) return;
     await backend.renameDeck(deck, name);
     await refreshTerminals();
   }
 
-  /** 덱 이름 바꾸기 (사이드바 행의 Rename) — 세션 이름은 그대로, 탭 제목은 syncTitles 가 따라간다 */
-  async function renameDeck(deck: string, name: string): Promise<void> {
-    if (storeOn()) await backend.storeDeckRename!(deck, name);
-    else if (!backend.renameDeck) throw new Error('이 세션의 백엔드는 덱 이름을 지원하지 않는다');
-    else await backend.renameDeck(deck, name);
+  /** 보관소가 없는 백엔드의 덱 이름 (tmux 세션 환경) — 세션 이름은 그대로, 탭 제목은 syncTitles 가 따라간다. 보관소가 있으면 model/decks */
+  async function renameDeck(deck: string, name: string | null): Promise<void> {
+    if (!backend.renameDeck) throw new Error('이 세션의 백엔드는 덱 이름을 지원하지 않는다');
+    await backend.renameDeck(deck, name);
     await refreshTerminals();
   }
 
@@ -286,6 +286,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
       const t = g.tabs.find((x) => x.id === tabId);
       if (!t) continue;
       if (t.kind === 'terminal') return terminals.list.find((x) => x.id === t.term)?.tmux?.id;
+      // single card 의 탭(파일 등)은 덱이 아직 없다 — 새 카드가 감싸며 덱이 된다
       const first = t.kind === 'deck' ? t.cards.tabs.find((c) => c.kind === 'terminal') : undefined;
       return first?.kind === 'terminal' ? terminals.list.find((x) => x.id === first.term)?.tmux?.id : undefined;
     }
@@ -426,20 +427,23 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   }
 
   function snapshotOf(t: TerminalInstance): TerminalSnapshot {
-    return { term: t.session.id, title: t.title, buffer: serializeBuffer?.(t.id) ?? '', ...placeOf(t.id), ...(t.tmux ? { tmux: t.tmux } : {}) };
+    const label = editorsM.locate(`terminal:${t.id}`)?.tab.label;
+    return {
+      term: t.session.id, title: t.title, buffer: serializeBuffer?.(t.id) ?? '', ...placeOf(t.id), ...(t.tmux ? { tmux: t.tmux } : {}),
+      ...(label != null ? { label } : {}),
+    };
   }
 
   /** 이 인스턴스의 자리 — 덱 탭의 첫 터미널 카드면 자리 없이(받는 쪽이 새 덱을 만든다) 그 덱의 터미널 아닌 카드들을, 그 뒤
    *  카드면 hostTerm(첫 터미널 카드의 데몬 id — 인스턴스 id 는 창마다 다르다), 보통 탭의 카드면 host 탭 id.
    *  스냅샷이 실어 받는 쪽이 같은 자리에 되돌린다 (탭이 이미 떼어졌으면 빈 값 — sessions 가 직접 채운다) */
-  function placeOf(id: number): Pick<TerminalSnapshot, 'host' | 'hostTerm' | 'cards'> {
+  function placeOf(id: number): Pick<TerminalSnapshot, 'host' | 'hostTerm' | 'cards' | 'deck'> {
     for (const g of editorsM.editors.groups) {
       for (const t of g.tabs) {
-        if (t.kind === 'terminal' && t.term === id) return cardsOf(t.cards);
-        if (!t.cards?.tabs.some((c) => c.kind === 'terminal' && c.term === id)) continue;
-        if (t.kind !== 'deck') return { host: t.id };
+        if (t.kind === 'terminal' && t.term === id) return {};
+        if (t.kind !== 'deck' || !t.cards.tabs.some((c) => c.kind === 'terminal' && c.term === id)) continue;
         const first = t.cards.tabs.find((c) => c.kind === 'terminal');
-        if (first?.kind === 'terminal' && first.term === id) return cardsOf(t.cards);
+        if (first?.kind === 'terminal' && first.term === id) return { ...cardsOf(t.cards), deck: deckMetaOf(t, first) };
         const inst = first?.kind === 'terminal' ? terminals.list.find((x) => x.id === first.term) : undefined;
         return inst ? { hostTerm: inst.session.id } : {};
       }
@@ -501,7 +505,13 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
       const inst = register(session, s.title, s.buffer, place, s.tmux);
       const seat = hostTabFor(inst.id)?.tabId ?? `terminal:${inst.id}`; // 덱 탭 id — 카드였던 것이 이 탭으로 온다
       tabIdByTerm.set(s.term, seat);
+      if (s.label != null) {
+        const c = editorsM.locate(`terminal:${inst.id}`)?.tab;
+        if (c) c.label = s.label;
+      }
+      for (const [p, d] of s.docs ?? []) if (!editorsM.editors.docs.has(p)) editorsM.editors.docs.set(p, d);
       if (s.cards) editorsM.attachCards(seat, s.cards);
+      if (s.deck) editorsM.applyDeckMeta(seat, s.deck, `terminal:${inst.id}`);
     };
     for (const s of snaps) if (s.host === undefined && s.hostTerm === undefined) adopt(s, at);
     for (const s of snaps) {
@@ -517,8 +527,8 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     for (const g of editorsM.editors.groups) {
       for (const t of g.tabs) {
         const isSelf = t.kind === 'terminal' && t.term === id;
-        if (isSelf || t.cards?.tabs.some((c) => c.kind === 'terminal' && c.term === id)) {
-          return { groupId: g.id, tabId: t.id, activeCard: t.cards?.activeTabId ?? null };
+        if (isSelf || (t.kind === 'deck' && t.cards.tabs.some((c) => c.kind === 'terminal' && c.term === id))) {
+          return { groupId: g.id, tabId: t.id, activeCard: t.kind === 'deck' ? t.cards.activeTabId : null };
         }
       }
     }

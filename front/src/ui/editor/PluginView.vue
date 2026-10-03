@@ -40,7 +40,11 @@ function ctxFor(): PluginViewCtx {
       if (tab) tab.state = state;
     },
     setTitle(title) {
-      if (tab) tab.name = title;
+      if (!tab) return;
+      tab.name = title;
+      // 덱 안의 card 면 덱 제목(첫 card 이름 (+N))도 다시 잰다
+      const deck = scope?.ctx.editors.locate(tab.id)?.deck;
+      if (deck) scope?.ctx.editors.refreshDeckTitle(deck);
     },
     setIcon(codicon) {
       if (tab) tab.icon = codicon;

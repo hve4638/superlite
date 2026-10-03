@@ -37,8 +37,8 @@ use crate::{err, log_line};
 
 /// 프로토콜 번호 — 하위 호환이 깨질 때만 올린다 (지금까지 없다)
 pub(crate) const PROTO: u64 = 1;
-/// 보관소 구현 버전 — 인계 판정. 보관소의 동작·스키마를 바꾸면 올린다
-pub(crate) const VERSION: u64 = 1;
+/// 보관소 구현 버전 — 인계 판정. 보관소의 동작·스키마를 바꾸면 올린다 (2: card name·deckUpdate — ticket deck-unify-all-tabs)
+pub(crate) const VERSION: u64 = 2;
 /// 파일 스키마 버전
 const SCHEMA: u64 = 1;
 /// 연결 0 으로 버티는 시간 — 본 데몬 교체 사이의 틈은 파일이 잇는다
@@ -58,8 +58,9 @@ pub(crate) async fn connect(sock: &Path) -> std::io::Result<Stream> {
 
 // ---------------------------------------------------------------- 모델
 
-/// 파일 내용 한 벌 — `{schema, cards: {nextId, roots: {<root>: {rev, decks: [{key, name, cards: [id]}], cards: {id: {kind,
-/// desc, deck, group}}, state: {id: {key: value}}}}}}`. deck 열쇠(`d<n>`)와 card id(`c<n>`)는 nextId 하나에서 나와 파일
+/// 파일 내용 한 벌 — `{schema, cards: {nextId, roots: {<root>: {rev, decks: [{key, name, cards: [id], multi?, unlinked?}], cards: {id:
+/// {kind, desc, deck, group, name?}}, state: {id: {key: value}}}}}}`. deck 의 multi·unlinked 와 card 의 name 은 VERSION 2 에서 더한 칸이라
+/// 없으면 false·null 이다 (스키마는 그대로 — 옛 파일을 그대로 읽는다). deck 열쇠(`d<n>`)와 card id(`c<n>`)는 nextId 하나에서 나와 파일
 /// 전체에서 유일하다 (card id 는 서비스 owner 라 root 가 달라도 겹치면 안 된다)
 pub(crate) struct Store {
     path: PathBuf,
@@ -129,7 +130,7 @@ fn fix_root(r: &mut Value) {
 }
 
 fn card_json(id: &str, c: &Value) -> Value {
-    json!({"id": id, "kind": c["kind"], "desc": c["desc"], "deck": c["deck"], "group": c["group"]})
+    json!({"id": id, "kind": c["kind"], "desc": c["desc"], "deck": c["deck"], "group": c["group"], "name": c["name"]})
 }
 
 fn deck_pos(r: &Value, key: &str) -> Option<usize> {
@@ -271,6 +272,20 @@ impl Store {
                 }
                 json!({})
             }
+            // deck 의 표시 상태 — multi(card 를 명시적으로 더한 적이 있다)·unlinked(single 에서 card 이름을 따로 고쳤다). 켜기만 한다 (일방향)
+            "deckUpdate" => {
+                let key = p["deck"].as_str().ok_or("deck 없음")?;
+                let i = deck_pos(r, key).ok_or_else(|| format!("없는 deck: {key}"))?;
+                for k in ["multi", "unlinked"] {
+                    if p[k] == true {
+                        r["decks"][i][k] = json!(true);
+                    }
+                }
+                if r["decks"][i]["cards"].as_array().is_some_and(|c| !c.is_empty()) {
+                    evs.push(deck_ev(root, r, key));
+                }
+                json!({})
+            }
             // 등록 (보존 켜기도 이것). 이미 있는 id 면 고쳐 쓴다 — desc·group 은 준 것만, 자리는 deck 이 다르거나 index 를 줬을 때만
             "cardAdd" => {
                 let deck = p["deck"].as_str().ok_or("deck 없음")?;
@@ -329,6 +344,10 @@ impl Store {
                 }
                 if p.get("group").is_some() {
                     r["cards"][id]["group"] = json!(p["group"].as_str().filter(|g| !g.is_empty()));
+                }
+                // 표시 이름 — null·빈 값은 해제 (기본 이름을 따른다)
+                if p.get("name").is_some() {
+                    r["cards"][id]["name"] = json!(p["name"].as_str().filter(|n| !n.is_empty()));
                 }
                 let card = card_json(id, &r["cards"][id]);
                 evs.push(ev(root, r, json!({"event": "card", "card": card})));
@@ -764,6 +783,28 @@ mod tests {
         // 멱등
         let (r, e) = call(&mut s, "cardRemove", json!({"card": c, "reason": "exited"}));
         assert!(r["removed"].is_null() && e.is_empty());
+    }
+
+    #[test]
+    fn card_name_and_deck_flags() {
+        let mut s = store();
+        call(&mut s, "cardAdd", json!({"deck": "d1", "card": {"id": "$1", "kind": "terminal"}}));
+        let snap = call(&mut s, "snapshot", json!({})).0;
+        assert!(snap["cards"][0]["name"].is_null(), "이름은 기본 null");
+        let (_, e) = call(&mut s, "cardUpdate", json!({"card": "$1", "name": "빌드"}));
+        assert_eq!(e[0]["card"]["name"], "빌드");
+        // name 을 주지 않은 갱신은 이름을 건드리지 않는다, 빈 값은 해제
+        call(&mut s, "cardUpdate", json!({"card": "$1", "group": "g"}));
+        assert_eq!(call(&mut s, "snapshot", json!({})).0["cards"][0]["name"], "빌드");
+        call(&mut s, "cardUpdate", json!({"card": "$1", "name": ""}));
+        assert!(call(&mut s, "snapshot", json!({})).0["cards"][0]["name"].is_null());
+        // deck 표시 상태는 켜기만 한다
+        let (_, e) = call(&mut s, "deckUpdate", json!({"deck": "d1", "multi": true}));
+        assert_eq!((e[0]["deck"]["multi"].as_bool(), e[0]["deck"]["unlinked"].as_bool()), (Some(true), None));
+        call(&mut s, "deckUpdate", json!({"deck": "d1", "multi": false, "unlinked": true}));
+        let d = &call(&mut s, "snapshot", json!({})).0["decks"][0];
+        assert_eq!((d["multi"].as_bool(), d["unlinked"].as_bool()), (Some(true), Some(true)));
+        assert!(s.apply("deckUpdate", &json!({"root": "/ws", "deck": "없음", "multi": true})).is_err());
     }
 
     #[test]

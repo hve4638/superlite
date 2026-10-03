@@ -1,7 +1,7 @@
 import { openFolder, retryActiveConnection } from '../../model/host'
 import { addExtraRoot, createFiles, ExtraRoot, files, mainTree, moveExtraRoot, parentOf, rangeSelect, removeExtraRoot, revealPath, select, selectAll, selectedNodes, toAbsPath, toggleDir, toggleSelect, TreeNode, visibleNodes } from '../../model/files'
 import { clearExplorerClipboard, createDir, createFile, deleteEntry, explorerClipboard, pasteClipboard, renameEntry, saveClipboardImage, setExplorerClipboard, transferEntries, undoFileOp } from '../../model/fileops'
-import { activeTab, baseName, editors, openFile, openFileAt } from '../../model/editors'
+import { activeLeaf, baseName, editors, openFile, openFileAt } from '../../model/editors'
 import { activeRepo, branches, CHANGE_COLOR, CHANGE_LETTER, checkout, commit, commitFiles, decorationFor, openChange, openChangeFile, openCommitFile, refreshScm, requestDiscard, rescanRepos, scm, ScmChange, ScmRepo, selectRepo, stage, sync, unstage } from '../../model/scm'
 import { addCredential, answerPrompt, cancelDeviceFlow, cancelPrompt, gitAuth, refreshCredentials, removeCredential, setGithubClientId, signInGithub } from '../../model/gitauth'
 import { matchCount, search, setQuery, toggleCase, toggleFileCollapsed } from '../../model/search'

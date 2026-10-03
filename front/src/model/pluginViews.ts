@@ -57,8 +57,8 @@ function findTab(id: string): TabLoc | null {
   for (const g of editors.groups) {
     for (const t of g.tabs) {
       if (t.id === id) return { groupId: g.id, holder: g, tab: t };
-      const c = t.cards?.tabs.find((c) => c.id === id);
-      if (c) return { groupId: g.id, holder: t.cards!, hostTabId: t.id, tab: c };
+      const c = t.kind === 'deck' ? t.cards.tabs.find((c) => c.id === id) : undefined;
+      if (c && t.kind === 'deck') return { groupId: g.id, holder: t.cards, hostTabId: t.id, tab: c };
     }
   }
   return null;

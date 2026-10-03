@@ -90,14 +90,21 @@ function onBodyDrop(e: DragEvent) {
 }
 
 const active = computed(() => props.group.tabs.find((t) => t.id === props.group.activeTabId) ?? null);
-// WHY: VS Code 는 diff 에디터에 breadcrumbs 를 표시하지 않는다
+/** 본문에 보이는 것 — 덱이면 그 활성 card */
+const leaf = computed(() => {
+  const t = active.value;
+  return t?.kind === 'deck' ? t.cards.tabs.find((c) => c.id === t.cards.activeTabId) ?? null : t;
+});
+// WHY: VS Code 는 diff 에디터에 breadcrumbs 를 표시하지 않는다. 덱은 그리지 않는다 — card 를 바꿀 때마다 줄이 생겼다 사라지면 card 바가
+//      위아래로 밀려 두 번째 클릭(더블클릭)이 엇나간다
 const crumbs = computed(() =>
   active.value && active.value.kind === 'file' ? active.value.path.split('/') : [],
 );
-// 카드 (ticket terminal-tab-panes): 활성 탭에 카드가 있으면 오른쪽에 CardList, 활성 카드가 있으면 본문은 카드 목록의
-// TabBody 로 바뀐다. 탭 자신의 TabBody 는 v-show 로 남긴다 — 카드로 갔다 와도 monaco 가 리마운트되지 않는다
-const withCards = computed(() => (active.value?.cards ? (active.value as typeof active.value & { cards: NonNullable<typeof active.value.cards> }) : null));
-const cardActive = computed(() => withCards.value !== null && withCards.value.cards.activeTabId !== null);
+// 덱 (ticket terminal-tab-panes·deck-unify-all-tabs): 활성 탭이 덱 탭이면 본문은 그 카드 목록의 TabBody 로 바뀐다. 그룹의 TabBody 는
+// v-show 로 남긴다 — 덱으로 갔다 와도 monaco 가 리마운트되지 않는다. card 바(CardList)는 cardBarShown 일 때 — single card 도 사용자가
+// 토글하면 한 행짜리 card 바가 선다
+const deck = computed(() => (active.value?.kind === 'deck' ? active.value : null));
+const cardActive = computed(() => deck.value !== null);
 // 포커스·커서를 소유하는 그룹 — 활성 세션의 활성 그룹만 (배경 세션의 편집기가 포커스·상태바 커서를 뺏지 않게)
 const groupActive = computed(() => scope.active() && editors.activeGroupId === props.group.id);
 
@@ -127,11 +134,11 @@ const SHORTCUTS = [
     </div>
     <div class="editor-body">
       <!-- 활성 탭의 로드가 800ms 를 넘김 — 제목 영역(탭바·breadcrumbs) 아래 2px 진행선 (VS Code editor progress) -->
-      <ProgressBar v-if="active && editors.slowTabs.has(active.id)" />
+      <ProgressBar v-if="leaf && editors.slowTabs.has(leaf.id)" />
       <div class="body-row">
         <TabBody v-show="!cardActive" :holder="group" :group-id="group.id" :active="groupActive && !cardActive" @focus="focusGroup" />
-        <TabBody v-if="withCards && cardActive" :key="withCards.id" :holder="withCards.cards" :group-id="group.id" :active="groupActive" @focus="focusGroup" />
-        <CardList v-if="withCards && cardBarShown(withCards)" :tab="withCards" :group-id="group.id" />
+        <TabBody v-if="deck" :key="deck.id" :holder="deck.cards" :group-id="group.id" :active="groupActive" @focus="focusGroup" />
+        <CardList v-if="active && cardBarShown(active)" :tab="active" :group-id="group.id" />
       </div>
       <div v-if="!group.tabs.length" class="watermark">
         <div class="watermark-grid">

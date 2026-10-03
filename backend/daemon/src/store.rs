@@ -345,14 +345,15 @@ async fn mirror(method: &str, p: &Value) {
 }
 
 /// 프런트 요청 (와이어 v34) — storeSnapshot·storeDeckNew·storeDeckRename·storeCardAdd·storeCardMove·storeCardUpdate·
-/// storeCardRemove·storeDeckRemove·storeOpenDecks·storeStateGet·storeStateSet. params 는 보관소 요청에서 root 를 뺀 꼴
+/// storeCardRemove·storeDeckRemove·storeOpenDecks·storeStateGet·storeStateSet, storeDeckUpdate(와이어 v36 — deck multi·unlinked, 같은 판에
+/// storeCardUpdate name). params 는 보관소 요청에서 root 를 뺀 꼴
 pub(crate) async fn request(method: &str, p: &Value, s: &Arc<Session>) -> Result<Value, String> {
     let inner = match method.strip_prefix("store") {
         Some(m) if !m.is_empty() => format!("{}{}", m[..1].to_lowercase(), &m[1..]),
         _ => return Err(format!("unknown method: {method}")),
     };
     const ALLOWED: &[&str] =
-        &["snapshot", "deckNew", "deckRename", "cardAdd", "cardMove", "cardUpdate", "cardRemove", "deckRemove", "openDecks", "stateGet", "stateSet"];
+        &["snapshot", "deckNew", "deckRename", "deckUpdate", "cardAdd", "cardMove", "cardUpdate", "cardRemove", "deckRemove", "openDecks", "stateGet", "stateSet"];
     if !ALLOWED.contains(&inner.as_str()) {
         return Err(format!("unknown method: {method}"));
     }

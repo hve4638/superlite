@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { cardBarShown, deckHasTerminal, isHtml, reloadPreview } from '../../model/editors';
+import { cardBarShown, isHtml, reloadPreview, tabTitle } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
 import { DND_EDITOR, deferOpenUntilMirror, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
@@ -10,6 +10,7 @@ import { windowLabel } from '../../model/window';
 import { DETACH_DX, DETACH_DY, insertIndexAt, pointerOutside } from '../dndUtil';
 import { editorDrag, endEditorDrag, isForeignDrag, readForeignDrop, startTabDrag } from './tabDnd';
 import FileIcon from '../widgets/FileIcon.vue';
+import InlineNameInput from '../widgets/InlineNameInput.vue';
 import { configTooltip, isConfigPath } from '../../model/configfiles';
 import ProgressBar from '../widgets/ProgressBar.vue';
 import StripScroll from '../widgets/StripScroll.vue';
@@ -17,9 +18,9 @@ import StripScroll from '../widgets/StripScroll.vue';
 const props = defineProps<{ group: EditorGroup }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
 const scope = useSessionScope();
-const { editors, toggleCardBar, closeEmptyGroup, closeTab, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } = scope.ctx.editors;
+const { editors, toggleCardBar, closeEmptyGroup, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } = scope.ctx.editors;
 const { terminals, createTerminal, requestKill: requestKillTerminal } = scope.ctx.terminals;
-const { closeDeck } = scope.ctx.decks;
+const { closeDeck, renameDeck } = scope.ctx.decks;
 const tabDot = (tab: Tab) => scope.ctx.terminals.agent.dotOfTab(tab);
 
 // 열기 우선순위 (ticket editor-group-open-priority) — 아이콘 클릭은 보통 → high → low → 보통 순환, 빈 영역 우클릭 메뉴는 직접 선택
@@ -47,8 +48,11 @@ function onBarContextMenu(e: MouseEvent): void {
   ]);
 }
 
-// 활성 탭이 HTML 편집기면 그룹 액션에 프리뷰 전환 아이콘, 프리뷰면 소스 복귀·수동 갱신 아이콘
-const activeOf = () => props.group.tabs.find((t) => t.id === props.group.activeTabId);
+// 활성 탭(덱이면 보이는 card)이 HTML 편집기면 그룹 액션에 프리뷰 전환 아이콘, 프리뷰면 소스 복귀·수동 갱신 아이콘
+const activeOf = () => {
+  const t = props.group.tabs.find((x) => x.id === props.group.activeTabId);
+  return t?.kind === 'deck' ? t.cards.tabs.find((c) => c.id === t.cards.activeTabId) : t;
+};
 const htmlActive = computed(() => {
   const t = activeOf();
   return t && t.kind === 'file' && isHtml(t.path) ? t.id : null;
@@ -66,11 +70,20 @@ function iconName(tab: Tab): string {
   // diff 탭 이름은 "x (Working Tree)" 라서 아이콘은 실제 파일명으로 찾는다
   return tab.path.slice(tab.path.lastIndexOf('/') + 1);
 }
+/** 아이콘을 정하는 탭 — 덱은 첫 card (제목이 첫 card 이름을 따르는 것과 같다) */
+function iconTab(tab: Tab): Tab {
+  return tab.kind === 'deck' ? tab.cards.tabs[0] ?? tab : tab;
+}
+/** 탭의 미저장 점 — 덱은 card 중 하나라도 */
+function dirtyOf(tab: Tab): boolean {
+  return tab.kind === 'deck' ? tab.cards.tabs.some((c) => c.dirty) : tab.dirty;
+}
 
-// 같은 이름의 탭이 그룹에 여럿이면 구분용 디렉토리 힌트를 붙인다 (VS Code 동일)
+// 같은 이름의 탭이 그룹에 여럿이면 구분용 디렉토리 힌트를 붙인다 (VS Code 동일). 덱(multi)·이름을 붙인 탭은 경로가 없어 대상 밖
 const descriptions = computed(() => {
   const byName = new Map<string, Tab[]>();
   for (const t of props.group.tabs) {
+    if (t.kind === 'deck' || (t.deckName ?? t.label ?? null) !== null) continue;
     byName.set(t.name, [...(byName.get(t.name) ?? []), t]);
   }
   const out = new Map<string, string>();
@@ -115,18 +128,30 @@ function killable(tab: Tab): boolean {
   if (tab.kind === 'deck') return true;
   return tab.kind === 'terminal' && terminals.list.some((t) => t.id === tab.term && t.tmux !== undefined);
 }
-/** 닫기 (ticket deck-card-model) — 덱 탭의 × 는 숨김(보존 card 는 남고 터미널은 detach, 비보존 card 는 제거), Ctrl+× 는 deck 과 card
- *  전부 제거 (보존 card 가 있으면 확인창). 옛 저장본의 터미널 탭은 종전대로 */
+/** 닫기 (ticket deck-card-model) — 덱의 × 는 숨김(보존 card 는 남고 터미널은 detach, 비보존 card 는 제거), Ctrl+× 는 deck 과 card
+ *  전부 제거 (보존 card 가 있으면 확인창). single card 의 탭도 같은 길 (card 하나짜리 덱, ticket deck-unify-all-tabs). 옛 저장본의 터미널 탭은 종전대로 */
 function onClose(tab: Tab, e?: MouseEvent) {
-  if (tab.kind === 'deck') {
-    void closeDeck(props.group.id, tab.id, e?.ctrlKey ? 'remove' : 'hide');
+  if (tab.kind === 'terminal' && e?.ctrlKey && killable(tab)) {
+    requestKillTerminal(tab.term);
     return;
   }
-  if (e?.ctrlKey && killable(tab)) {
-    if (tab.kind === 'terminal') requestKillTerminal(tab.term);
-    return;
+  void closeDeck(props.group.id, tab.id, e?.ctrlKey ? 'remove' : 'hide');
+}
+
+// 탭 더블클릭 (사용자 결정 2026-10-02) — 임시(preview) 탭은 고정, 그 밖은 덱 이름 변경 (single 이고 연동 중이면 card 이름도). 빈 값은 기본 이름으로
+const renaming = ref<string | null>(null);
+function onTabDblClick(tab: Tab): void {
+  if (tab.preview) pinTab(props.group.id, tab.id);
+  else if (tab.kind !== 'settings' && tab.kind !== 'downloads') {
+    editors.pendingFocus = false; // 탭 클릭이 세운 편집기 포커스 요청 — 남기면 편집기가 입력창의 포커스를 가져간다
+    renaming.value = tab.id;
   }
-  closeTab(props.group.id, tab.id);
+}
+function commitRename(tab: Tab, name: string): void {
+  renaming.value = null;
+  // 그대로 확정(blur 포함)은 무동작 — 보이던 제목("a.txt (+1)")이 덱 이름으로 굳지 않게
+  if (name === tabTitle(tab)) return;
+  void renameDeck(props.group.id, tab.id, name);
 }
 /** 탭 우클릭 (ticket deck-card-model, 사용자 결정 2026-10-01) — 새 창으로 분리(앱의 다중 창에서만), 새 터미널 card, card 바 숨기기·보이기 */
 function onTabContextMenu(e: MouseEvent, tab: Tab): void {
@@ -137,9 +162,15 @@ function onTabContextMenu(e: MouseEvent, tab: Tab): void {
   openContextMenu(e.clientX, e.clientY, [
     { label: 'Move into New Window', enabled: multiWindow(), run: () => detachEditorTab(props.group.id, tab.id, x, y) },
     { separator: true },
-    { label: 'New Terminal Card', enabled: tab.kind !== 'folder', run: () => void createTerminal({ groupId: props.group.id, host: tab.id }) },
-    { label: cardBarShown(tab) ? 'Hide Card Bar' : 'Show Card Bar', keybinding: 'Alt+C', enabled: tab.cards !== undefined, run: () => toggleCardBar(props.group.id, tab.id) },
+    { label: 'Rename', enabled: fixed(tab) === false, run: () => { renaming.value = tab.id; } },
+    { separator: true },
+    { label: 'New Terminal Card', enabled: fixed(tab) === false, run: () => void createTerminal({ groupId: props.group.id, host: tab.id }) },
+    { label: cardBarShown(tab) ? 'Hide Card Bar' : 'Show Card Bar', keybinding: 'Alt+C', enabled: fixed(tab) === false, run: () => toggleCardBar(props.group.id, tab.id) },
   ]);
+}
+/** 고정 탭 (설정·다운로드) — 덱이 아니라 이름 변경·card 가 없다 */
+function fixed(tab: Tab): boolean {
+  return tab.kind === 'settings' || tab.kind === 'downloads';
 }
 /** 덱 탭의 활성 터미널 카드 인스턴스 — 배지의 바닥 신호(벨·활동) */
 function deckInst(tab: Tab) {
@@ -262,34 +293,44 @@ function onForeignDrop(e: DragEvent) {
         class="tab"
         :class="{
           active: tab.id === group.activeTabId,
-          dirty: tab.dirty,
+          dirty: dirtyOf(tab),
           preview: tab.preview,
           orphaned: editors.orphaned.has(tab.path),
           'drop-before': tabDragging && dropIndex === i,
           'drop-after': tabDragging && dropIndex === i + 1 && i === group.tabs.length - 1,
         }"
-        :title="tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads' || tab.kind === 'plugin' ? tab.name : isConfigPath(tab.path) ? configTooltip(tab.path) : tab.path"
-        draggable="true"
+        :title="tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads' || tab.kind === 'plugin' ? tabTitle(tab) : isConfigPath(tab.path) ? configTooltip(tab.path) : tab.path"
+        :draggable="renaming !== tab.id"
         @dragstart="onDragStart($event, tab)"
         @dragend="onDragEnd($event)"
         @dragover="onTabDragOver($event, i)"
         @click="setActiveTab(group.id, tab.id)"
-        @dblclick="pinTab(group.id, tab.id)"
+        @dblclick="onTabDblClick(tab)"
         @mousedown.middle.prevent="onClose(tab, $event)"
         @contextmenu="onTabContextMenu($event, tab)"
       >
         <!-- 워크스페이스 복원으로 문서를 읽는 중 — 탭 아래쪽 진행선 (탐색기 로딩과 같은 위젯) -->
         <ProgressBar v-if="editors.loadingTabs.has(tab.id)" class="tab-progress" />
-        <span v-if="tab.kind === 'terminal' || (tab.kind === 'deck' && deckHasTerminal(tab))" class="codicon codicon-terminal tab-icon" />
-        <!-- 터미널 없는 덱(플러그인 카드만, ticket plugin-views)은 첫 카드의 아이콘 -->
-        <span v-else-if="tab.kind === 'deck'" class="codicon tab-icon" :class="`codicon-${(tab.cards.tabs[0]?.kind === 'plugin' && tab.cards.tabs[0].icon) || 'extensions'}`" />
-        <span v-else-if="tab.kind === 'folder'" class="codicon codicon-folder tab-icon" />
-        <span v-else-if="tab.kind === 'url'" class="codicon codicon-globe tab-icon" />
-        <span v-else-if="tab.kind === 'settings' || isConfigPath(tab.path)" class="codicon codicon-settings-gear tab-icon" />
-        <span v-else-if="tab.kind === 'downloads'" class="codicon codicon-cloud-download tab-icon" />
-        <span v-else-if="tab.kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${tab.icon ?? 'extensions'}`" />
-        <FileIcon v-else :name="iconName(tab)" />
-        <span class="tab-label">{{ tab.name }}</span>
+        <!-- 아이콘 — 덱은 첫 card 의 것 (iconTab) -->
+        <span v-if="iconTab(tab).kind === 'terminal'" class="codicon codicon-terminal tab-icon" />
+        <span v-else-if="iconTab(tab).kind === 'deck'" class="codicon codicon-layers tab-icon" />
+        <span v-else-if="iconTab(tab).kind === 'folder'" class="codicon codicon-folder tab-icon" />
+        <span v-else-if="iconTab(tab).kind === 'url'" class="codicon codicon-globe tab-icon" />
+        <span v-else-if="iconTab(tab).kind === 'settings' || isConfigPath(iconTab(tab).path)" class="codicon codicon-settings-gear tab-icon" />
+        <span v-else-if="iconTab(tab).kind === 'downloads'" class="codicon codicon-cloud-download tab-icon" />
+        <span v-else-if="iconTab(tab).kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).icon ?? 'extensions'}`" />
+        <FileIcon v-else :name="iconName(iconTab(tab))" />
+        <InlineNameInput
+          v-if="renaming === tab.id"
+          class="tab-rename"
+          :initial="tabTitle(tab)"
+          :validate="() => null"
+          @commit="(v: string) => commitRename(tab, v)"
+          @cancel="renaming = null"
+          @click.stop
+          @dblclick.stop
+        />
+        <span v-else class="tab-label">{{ tabTitle(tab) }}</span>
         <!-- 플러그인 뷰의 상태 배지 (ctx.setBadge, ticket plugin-views) -->
         <span v-if="tab.kind === 'plugin' && tab.badge" class="tab-badge">{{ tab.badge }}</span>
         <!-- 상태 점 요약 (ticket agent-hooks-status): 탭 자신 + 카드들의 노랑/초록, 바닥 신호(벨·활동)는 터미널 탭 자신 것만 -->
@@ -303,7 +344,7 @@ function onForeignDrop(e: DragEvent) {
             @click.stop="onClose(tab, $event)"
           >
             <span class="codicon codicon-close" />
-            <span v-if="tab.dirty" class="codicon codicon-circle-filled" />
+            <span v-if="dirtyOf(tab)" class="codicon codicon-circle-filled" />
           </span>
         </span>
       </div>
@@ -425,6 +466,11 @@ function onForeignDrop(e: DragEvent) {
 }
 .tab.preview .tab-label {
   font-style: italic;
+}
+/* 덱 이름 입력 — 탭 라벨 자리 (InlineNameInput 의 기본 폭은 트리 행 기준이라 탭에 맞춘다) */
+.tab-rename {
+  width: 160px;
+  margin-left: 6px;
 }
 /* 이름 중복 구분 힌트 — VS Code label-description 상당 (작고 흐리게) */
 .tab-description {

@@ -109,7 +109,7 @@ function openFilePaths(): Set<string> {
   for (const g of c.editors.editors.groups) {
     for (const t of g.tabs) {
       if (t.kind === 'file') out.add(t.path);
-      for (const card of t.cards?.tabs ?? []) if (card.kind === 'file') out.add(card.path);
+      for (const card of t.kind === 'deck' ? t.cards.tabs : []) if (card.kind === 'file') out.add(card.path);
     }
   }
   return out;

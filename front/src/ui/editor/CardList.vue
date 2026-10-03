@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { Tab } from '../../model/editors';
+import { cardLabel, cardsOf, type Tab } from '../../model/editors';
 import type { GitAuthMode } from '../../backend/types';
 import { openContextMenu } from '../../model/workbench';
 import { useSessionScope } from './sessionScope';
@@ -10,18 +10,18 @@ import FileIcon from '../widgets/FileIcon.vue';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import TerminalBadge from './TerminalBadge.vue';
 
-// 카드가 있는 탭의 오른쪽 세로 목록 (ticket terminal-tab-panes) — 덱 탭(사용자 결정 2026-09-23: 한 탭 = 덱 하나)은 카드만 행이고
-// 전부 동등하다 (끌기·그룹·종료). 보통 탭(파일·폴더 탭의 카드)은 옛 규칙대로 탭 자신이 첫 행이다. 카드 추가 진입점은 팔레트뿐(Tab: New Terminal Card) — 여기엔 선택·종료만
-// 있다. 카드는 덱에 종속돼 (ticket card-hierarchy) 목록에서 빼면 곧 그 tmux 세션 종료다 — detach 로 사이드바에 유령처럼 남지 않는다.
-// 탭 자리의 터미널을 죽이면 남은 카드 하나가 탭이 된다 (editors.promoteCard)
-const props = defineProps<{ tab: Tab & { cards: NonNullable<Tab['cards']> }; groupId: number }>();
+// 덱의 오른쪽 세로 목록 = card 바 (ticket terminal-tab-panes·deck-unify-all-tabs) — 한 탭 = 덱 하나, 행은 덱의 card 이고 전부 동등하다
+// (끌기·그룹·종료). single card(그룹에 바로 선 card)도 사용자가 card 바를 켜면 자기 한 행이 선다. 카드 추가는 빈 곳 우클릭·탭 우클릭·
+// 팔레트(Tab: New Terminal Card) — single 에 더하면 덱 탭으로 감싸져 multi 가 된다. 행 더블클릭·Rename 은 card 표시 이름 (사용자 결정
+// 2026-10-02 — tmux 세션 이름은 그대로, 바꾸는 곳은 Sessions 뷰의 Rename tmux Session)
+const props = defineProps<{ tab: Tab; groupId: number }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
 const scope = useSessionScope();
 const { editors, moveCards, setActiveCard } = scope.ctx.editors;
 const decks = scope.ctx.decks;
 const {
   terminals, state: terminalState, groupListed: groupListedTerminal, groupListedMany: groupListedTerminals, killDeck: killDeckListed,
-  renameListed: renameListedTerminal, requestKill: requestKillTerminal, gitAuthListed: gitAuthListedTerminal,
+  requestKill: requestKillTerminal, gitAuthListed: gitAuthListedTerminal,
 } = scope.ctx.terminals;
 const instanceDot = (id: number) => scope.ctx.terminals.agent.dotOfInstance(id);
 
@@ -85,9 +85,13 @@ const drag = ref<{ kind: 'card'; id: string } | { kind: 'group'; name: string } 
 const sim = ref<Sim | null>(null);
 const pendingGroup = ref<{ id: string; group: string | null } | null>(null);
 
-/** 행이 되는 것들 — 덱 탭은 카드뿐(탭 자신은 본문이 없다), 보통 탭(파일·폴더 탭의 카드)은 탭 자신이 첫 행 */
+/** 행이 되는 것들 — 덱의 card (single card 는 자기 하나) */
 function allRows(): Tab[] {
-  return props.tab.kind === 'deck' ? props.tab.cards.tabs : [props.tab, ...props.tab.cards.tabs];
+  return cardsOf(props.tab);
+}
+/** 보이는 card 인가 — single card 는 늘 */
+function isActive(c: Tab): boolean {
+  return props.tab.kind === 'deck' ? c.id === props.tab.cards.activeTabId : true;
 }
 function simFromProps(): Sim {
   const all = allRows();
@@ -130,19 +134,18 @@ function onDragOver(e: DragEvent): void {
 function sameSim(a: Sim, b: Sim): boolean {
   return a.order.join('\0') === b.order.join('\0') && a.order.every((id) => a.group.get(id) === b.group.get(id));
 }
-/** 카드 하나를 놓일 자리로 — 탭 자신(order[0])은 늘 첫 행이라 그 앞에는 못 간다 */
+/** 카드 하나를 놓일 자리로 */
 function simCard(cur: Sim, id: string, h: ReturnType<typeof hit>): Sim | null {
   if (h?.card === id) return null;
   const order = cur.order.filter((x) => x !== id);
   const group = new Map(cur.group);
-  const selfId = props.tab.id;
   let at: number;
   let g: string | null;
   if (h?.card !== undefined) {
     const i = order.indexOf(h.card);
     if (i < 0) return null;
     g = group.get(h.card) ?? null;
-    at = h.card === selfId ? 1 : i + (h.after ? 1 : 0);
+    at = i + (h.after ? 1 : 0);
   } else if (h?.head !== undefined) {
     // 헤더 아래 절반은 그 그룹 맨 앞, 위 절반은 헤더 윗선 너머 — 앞 구역의 끝(첫 그룹이면 그룹 밖). 그룹 밖 카드가 없을 때
     // 드래그로 그룹을 빠져나오는 길이다 (사용자 결정 2026-09-23: 별도 놓을 자리 없이 위로 끌어 뺀다)
@@ -179,7 +182,6 @@ function targetFor(next: Sim, ids: string[]): { id: string; after: boolean } | n
   for (let k = i - 1; k >= 0; k--) {
     const x = next.order[k]!;
     if (ids.includes(x)) continue;
-    if (x === props.tab.id) break;
     if ((next.group.get(x) ?? null) === g) return { id: x, after: true };
   }
   for (let k = i + ids.length; k < next.order.length; k++) {
@@ -194,11 +196,11 @@ async function onDrop(): Promise<void> {
   onDragEnd();
   if (!d || !next) return;
   if (d.kind === 'group') {
-    moveCards(props.groupId, props.tab.id, next.order.filter((x) => next.group.get(x) === d.name && x !== props.tab.id), targetFor(next, next.order.filter((x) => next.group.get(x) === d.name)));
+    moveCards(props.groupId, props.tab.id, next.order.filter((x) => next.group.get(x) === d.name), targetFor(next, next.order.filter((x) => next.group.get(x) === d.name)));
     void decks.pushOrder(props.groupId, props.tab.id);
     return;
   }
-  const card = props.tab.cards.tabs.find((c) => c.id === d.id);
+  const card = allRows().find((c) => c.id === d.id);
   if (!card) return;
   const from = groupOf(card);
   const to = next.group.get(d.id) ?? null;
@@ -221,8 +223,8 @@ async function onDrop(): Promise<void> {
 }
 
 // 우클릭 메뉴 (ticket card-hierarchy) — 이름 변경과 종료. 그룹 넣기·빼기는 드래그가 맡는다 (사용자 결정 2026-09-21).
-// 터미널 아닌 카드는 tmux 세션이 없어 둘 다 비활성. 탭 자신의 행도 같은 메뉴를 받는다 — 빠뜨리면 웹에서 브라우저
-// 기본 메뉴가 뜬다 (앱은 전역 억제, 사용자 지적 2026-09-21). Kill Terminal 은 그 세션 하나, Kill Deck 은 덱 통째 (카드가 둘 이상일 때만)
+// Rename 은 card 표시 이름이라 모든 card 가 받는다. 터미널 아닌 카드는 tmux 세션이 없어 git 인증·종료가 비활성. 메뉴를 빠뜨리면 웹에서
+// 브라우저 기본 메뉴가 뜬다 (앱은 전역 억제, 사용자 지적 2026-09-21). Kill Terminal 은 그 세션 하나, Kill Deck 은 덱 통째 (카드가 둘 이상일 때만)
 const renaming = ref<string | null>(null);
 function onCardMenu(e: MouseEvent, card: Tab): void {
   e.preventDefault();
@@ -238,7 +240,7 @@ function onCardMenu(e: MouseEvent, card: Tab): void {
     run: () => tmux !== null && void gitAuthListedTerminal(tmux, mode).catch(onGroupError),
   });
   openContextMenu(e.clientX, e.clientY, [
-    { label: 'Rename', enabled: tmuxOf(card) !== null, run: () => { renaming.value = card.id; } },
+    { label: 'Rename', run: () => { renaming.value = card.id; } },
     { separator: true },
     gitAuthItem('allow', 'Allow'), gitAuthItem('deny', 'Deny'), gitAuthItem('ask', 'Ask'),
     { separator: true },
@@ -249,7 +251,7 @@ function onCardMenu(e: MouseEvent, card: Tab): void {
 /** 이 탭의 덱 id — 보관소 덱 열쇠, 없으면 탭 자신이나 카드 중 tmux 세션이 있는 첫 것으로 (목록이 모르면 null) */
 function deckOf(): string | null {
   if (props.tab.kind === 'deck' && props.tab.key !== undefined) return props.tab.key;
-  for (const c of [props.tab, ...props.tab.cards.tabs]) {
+  for (const c of allRows()) {
     const id = tmuxOf(c);
     const info = id === null ? undefined : terminalState.list.find((t) => t.id === id);
     if (info) return info.deck;
@@ -275,7 +277,7 @@ function onListMenu(e: MouseEvent): void {
 // 그룹 헤더의 메뉴 — 그룹 자체를 다룬다 (이름 변경·통째 해제). 구성원은 tmux 세션이라 한 번에 고쳐 목록 갱신은 한 번
 const renamingGroup = ref<string | null>(null);
 function membersOf(group: string): string[] {
-  return props.tab.cards.tabs.filter((c) => groupOf(c) === group).map(gidOf).filter((id): id is string => id !== null);
+  return allRows().filter((c) => groupOf(c) === group).map(gidOf).filter((id): id is string => id !== null);
 }
 function onGroupMenu(e: MouseEvent, group: string): void {
   e.preventDefault();
@@ -293,29 +295,26 @@ function commitGroupRename(group: string, name: string): void {
 function onGroupError(e: unknown): void {
   notify('error', `Group card: ${errText(e)}`);
 }
-/** 이름 변경 — 늘 그 터미널의 세션 이름이다. 덱 이름은 별개의 값이라(탭 제목·사이드바 행) 사이드바의 Rename 이 고친다 (사용자 결정 2026-09-22) */
+/** 이름 입력 시작 — 행 클릭이 세운 편집기 포커스 요청을 거둔다 (안 거두면 편집기가 입력창의 포커스를 가져가 blur 로 닫힌다) */
+function startRename(card: Tab): void {
+  editors.pendingFocus = false;
+  renaming.value = card.id;
+}
+/** card 이름 변경 (행 더블클릭·Rename) — 표시 이름만, 빈 값은 기본 이름으로. single 에서 고치면 덱 이름과의 연동이 깨진다 (model/decks) */
 function commitRename(card: Tab, name: string): void {
   renaming.value = null;
-  const tmuxId = tmuxOf(card);
-  if (tmuxId !== null) void renameListedTerminal(tmuxId, name.trim());
+  if (name === cardLabel(card)) return; // 그대로 확정은 무동작 — 기본 이름이 표시 이름으로 굳지 않게
+  void decks.renameCard(props.groupId, props.tab.id, card.id, name);
 }
-/** 행에 보이는 이름 — 터미널 카드는 세션 이름(탭 자신의 행도 — 탭 제목은 덱 이름이지만 어느 카드의 이름도 덱 이름이 아니다,
- *  사용자 결정 2026-09-22). 터미널 아닌 카드는 탭 이름 */
+/** 행에 보이는 이름 — card 표시 이름 (없으면 기본 이름: 터미널은 tmux 세션 이름) */
 function labelOf(c: Tab): string {
-  if (c.kind !== 'terminal') return c.name;
-  return terminals.list.find((i) => i.id === c.term)?.tmux?.name ?? c.name;
+  return cardLabel(c);
 }
 
-// 카드 목록의 × (ticket card-hierarchy, 사용자 결정 2026-09-22) — 터미널 카드는 tmux 세션 종료다 (확인창은 requestKill 의 규칙:
-// "다시 묻지 않기" 를 골랐으면 바로). 탭 자신의 행도 같다 — 죽으면 남은 카드가 탭을 잇는다. 덱에서 뺀 카드가 사이드바에 살아남지
-// 않는다. 터미널 아닌 카드(파일 등)는 종전대로 닫기만 (탭 자신인 파일 탭은 × 가 없다 — 탭 × 로)
+// 카드 목록의 × (ticket card-hierarchy, 사용자 결정 2026-09-22) — 보존 card 는 확인창 뒤 보관소에서 제거(모든 자리에서 빠진다, 터미널은
+// tmux 세션 종료), 비보존은 이 자리에서 바로 닫기 (ticket deck-card-model). single card 의 한 행은 그 탭 닫기
 function onClose(card: Tab) {
-  // 보존 card 는 확인창 뒤 보관소에서 제거(모든 자리에서 빠진다), 비보존은 이 자리에서 바로 (ticket deck-card-model). 보통 탭(파일 탭의
-  // 카드)은 덱이 아니라 같은 길 — 터미널이면 종료, 그 밖은 닫기
   void decks.removeCard(props.groupId, props.tab.id, card.id);
-}
-function closable(row: { item: Tab; self: boolean }): boolean {
-  return row.item.kind === 'terminal' || !row.self;
 }
 </script>
 
@@ -346,12 +345,13 @@ function closable(row: { item: Tab; self: boolean }): boolean {
       <div
         v-else
         class="card"
-        :class="{ active: row.self ? tab.cards.activeTabId === null : row.item.id === tab.cards.activeTabId, dirty: row.item.dirty, orphaned: editors.orphaned.has(row.item.path), grouped: row.group !== null, last: row.last === true, placeholder: row.placeholder === true, lifted: row.lifted === true }"
+        :class="{ active: isActive(row.item), dirty: row.item.dirty, orphaned: editors.orphaned.has(row.item.path), grouped: row.group !== null, last: row.last === true, placeholder: row.placeholder === true, lifted: row.lifted === true }"
         :title="row.item.path || row.item.name"
         :data-card="row.item.id"
         :draggable="!row.self && renaming !== row.item.id"
-        @click="setActiveCard(groupId, tab.id, row.self ? null : row.item.id)"
-        @mousedown.middle.prevent="closable(row) && onClose(row.item)"
+        @click="setActiveCard(groupId, tab.id, row.item.id)"
+        @dblclick="startRename(row.item)"
+        @mousedown.middle.prevent="onClose(row.item)"
         @contextmenu="onCardMenu($event, row.item)"
         @dragstart="onDragStart($event, { kind: 'card', id: row.item.id })"
         @dragend="onDragEnd"
@@ -363,14 +363,14 @@ function closable(row: { item: Tab; self: boolean }): boolean {
         <InlineNameInput
           v-if="renaming === row.item.id"
           :initial="labelOf(row.item)"
-          :validate="(v: string) => (v.trim() === '' ? 'A name must be provided.' : null)"
+          :validate="() => null"
           @commit="(v: string) => commitRename(row.item, v)"
           @cancel="renaming = null"
         />
         <span v-else class="card-label">{{ labelOf(row.item) }}</span>
         <span v-if="row.item.kind === 'plugin' && row.item.badge" class="card-badge">{{ row.item.badge }}</span>
         <TerminalBadge v-if="row.term !== undefined" :inst="terminals.list.find((t) => t.id === row.term)" :dot="instanceDot(row.term)" />
-        <span v-if="closable(row)" class="card-close" :title="row.item.kind === 'terminal' ? 'Kill Terminal' : 'Close'" @click.stop="onClose(row.item)">
+        <span class="card-close" :title="row.item.kind === 'terminal' ? 'Kill Terminal' : 'Close'" @click.stop="onClose(row.item)">
           <span class="codicon" :class="row.item.dirty ? 'codicon-circle-filled' : 'codicon-close'" />
         </span>
       </div>

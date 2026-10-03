@@ -16,7 +16,7 @@ import { reactive, watch } from '@vue/reactivity';
 import { Encoder, ExtensionCodec, decode, decodeMultiStream } from '@msgpack/msgpack';
 import { notify } from './notifications';
 import { setIme } from './window';
-import { activeGroup, activeTab, closeTab, saveActive } from './editors';
+import { activeGroup, activeLeaf, activeTab, closeCard, closeTab, saveActive } from './editors';
 import { refreshScm } from './scm';
 
 export interface CmdlineState {
@@ -266,8 +266,11 @@ export async function runEx(cmd: string): Promise<void> {
   if (write) await saveActive().then(refreshScm);
   if (quit) {
     const g = activeGroup();
+    // 덱이면 보이는 card 만 닫는다 (vim 명령은 활성 탭에만 — 덱 안에서는 그 card)
     const t = activeTab();
-    if (t) closeTab(g.id, t.id, force);
+    const leaf = activeLeaf();
+    if (t?.kind === 'deck' && leaf && leaf !== t) closeCard(g.id, t.id, leaf.id, force);
+    else if (t) closeTab(g.id, t.id, force);
   }
 }
 

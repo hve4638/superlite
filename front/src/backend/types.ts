@@ -157,8 +157,8 @@ export interface TerminalInfo {
    *  세션은 카드다). 덱 id 가 같은 세션이 한 덱 — 탭 하나에 함께 붙고, 사이드바엔 덱이 한 행으로 선다. 값은 그 덱을 처음 연
    *  세션의 id 지만 불투명한 열쇠일 뿐이라 그 세션이 죽어도 덱은 남는다. 혼자인 세션은 자기 id. 늘 있다 */
   deck: string;
-  /** 덱 이름 (와이어 v29, 세션 환경 SUPERLITE_TMUX_DECK — 구성원 전부에 같은 값) — 둘째 카드가 생길 때 `deck N` 이 붙고 사용자가
-   *  고친다. 사이드바 행·탭 제목이 세션 이름 대신 이것을 보인다. 카드 하나짜리 덱은 없어(null) 세션 이름이 그대로 보인다 */
+  /** 덱 이름 (와이어 v29, 세션 환경 SUPERLITE_TMUX_DECK — 구성원 전부에 같은 값) — 사용자가 붙인 덱 표시 이름 (자동 이름 없음,
+   *  ticket deck-unify-all-tabs). 사이드바 행·탭 제목이 이것을 보이고, 없으면(null) 첫 카드 이름이 보인다 */
   deckName: string | null;
   /** 카드 그룹 이름 (와이어 v28, 세션 환경 SUPERLITE_TMUX_GROUP, ticket card-hierarchy) — `superlite group` 이 붙인다.
    *  뜻이 있는 범위는 한 덱(deck 이 같은 카드 묶음)뿐이다 — 같은 이름이라도 덱이 다르면 다른 그룹이다 (사용자 결정 2026-09-22).
@@ -287,6 +287,10 @@ export interface StoreDeck {
   key: string;
   name: string | null;
   cards: string[];
+  /** multi deck (와이어 v36, ticket deck-unify-all-tabs) — card 를 명시적으로 더한 적이 있다. 되돌아가지 않는다. 옛 보관소는 싣지 않는다 */
+  multi?: boolean;
+  /** single 에서 card 이름을 따로 고쳐 deck 이름과의 연동이 깨졌다 (와이어 v36) */
+  unlinked?: boolean;
 }
 
 /** 상태 보관소의 보존 card — id 는 터미널이면 tmux 세션 id, 그 밖은 데몬 발급(불투명한 문자열 — 지금은 `c<16진>`, 서비스 owner 로도 쓰인다). kind 는
@@ -298,6 +302,8 @@ export interface StoreCard {
   desc: Record<string, unknown>;
   deck: string;
   group: string | null;
+  /** card 표시 이름 (와이어 v36, ticket deck-unify-all-tabs) — null·없음이면 기본 이름(터미널은 tmux 세션 이름). 바꿔도 세션 이름은 그대로 */
+  name?: string | null;
 }
 
 /** storeSnapshot 결과 — rev 는 이 root 의 변경 번호, open 은 어느 프런트든 연 deck 열쇠 */
@@ -520,8 +526,10 @@ export interface ThinBackend {
   storeCardAdd?(deck: string, card: { id?: string; kind: string; desc?: Record<string, unknown>; group?: string | null }, index?: number): Promise<string>;
   /** card 자리 옮기기 — 다른 deck 으로도. 비게 된 deck 은 사라진다 */
   storeCardMove?(card: string, deck: string, index: number): Promise<void>;
-  /** card 의 desc·group 고치기 — 주지 않은 것은 그대로, group null 은 해제 */
-  storeCardUpdate?(card: string, patch: { desc?: Record<string, unknown>; group?: string | null }): Promise<void>;
+  /** deck 의 표시 상태 (와이어 v36) — multi·unlinked 는 켜기만 한다 (일방향) */
+  storeDeckUpdate?(deck: string, patch: { multi?: true; unlinked?: true }): Promise<void>;
+  /** card 의 desc·group·name 고치기 — 주지 않은 것은 그대로, group·name null 은 해제 (name 은 와이어 v36) */
+  storeCardUpdate?(card: string, patch: { desc?: Record<string, unknown>; group?: string | null; name?: string | null }): Promise<void>;
   /** card 제거 — 멱등 (없던 card 면 null). 터미널 card 는 데몬이 tmux 세션도 끝낸다 (unpreserve 제외) */
   storeCardRemove?(card: string, reason: StoreRemoveReason): Promise<StoreCard | null>;
   /** deck 통째 제거 (Ctrl+x) — 제거된 card 들 */

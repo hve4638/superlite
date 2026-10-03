@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { closeQuickInput, workbench } from '../model/workbench';
 import { quickOpen } from '../model/files';
 import { commandList, isWorkbenchChord, recentCommands, runCommandFromPalette, type Command } from '../model/commands';
-import { editors, openFile } from '../model/editors';
+import { cardsOf, editors, openFile } from '../model/editors';
 import { openFolder, openFolderDialog, openRootDefault } from '../model/host';
 import { inApp } from '../model/window';
 import { browseBackend, remoteHost, sessions } from '../model/sessions';
@@ -126,12 +126,13 @@ function matchSubsequence(target: string, q: string): number[] | null {
 function openTabPaths(): string[] {
   const out: string[] = [];
   for (const g of editors.groups) {
-    for (const t of g.tabs) if (t.kind === 'file' && !out.includes(t.path)) out.push(t.path);
+    for (const t of g.tabs.flatMap(cardsOf)) if (t.kind === 'file' && !out.includes(t.path)) out.push(t.path);
   }
   // WHY: VS Code 빈 Ctrl+P 의 첫 항목은 "직전" 에디터라 Enter 가 에디터 전환이 된다 —
   //      현재 활성 파일을 맨 뒤로 보내 같은 체감을 만든다.
   const g = editors.groups.find((x) => x.id === editors.activeGroupId);
-  const activePath = g?.tabs.find((t) => t.id === g.activeTabId)?.path;
+  const act = g?.tabs.find((t) => t.id === g.activeTabId);
+  const activePath = act?.kind === 'deck' ? act.cards.tabs.find((c) => c.id === act.cards.activeTabId)?.path : act?.path;
   if (activePath && out.length > 1) {
     out.splice(out.indexOf(activePath), 1);
     out.push(activePath);

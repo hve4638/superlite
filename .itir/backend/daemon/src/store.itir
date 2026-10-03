@@ -47,5 +47,5 @@ fn fresh_id(prefix) -> id {
   role: 본 데몬이 만드는 열쇠·card id `<접두><16진>` — deckNew 의 key 와 id 없는 cardAdd 의 card.id 를 여기서 채워, 응답이 유실돼 다시 보내도 보관소가 멱등으로 받는다 (중복 card 방지)
 }
 export fn request(method, p, session) -> result {
-  role: 프런트 요청 (와이어 v34) storeSnapshot(reconcile 먼저)·storeDeckNew·storeDeckRename·storeCardAdd(id 가 없으면 fresh_id, 터미널이면 desc.created 채움 — tmux 를 쓰지 않는 데몬은 터미널 등록을 거부)·storeCardMove·storeCardUpdate·storeCardRemove·storeDeckRemove(제거된 터미널 card 의 tmux 세션 종료 — unpreserve 제외)·storeOpenDecks(front = 세션 id)·storeStateGet·storeStateSet
+  role: 프런트 요청 (와이어 v34) storeSnapshot(reconcile 먼저)·storeDeckNew·storeDeckRename·storeDeckUpdate(와이어 v36)·storeCardAdd(id 가 없으면 fresh_id, 터미널이면 desc.created 채움 — tmux 를 쓰지 않는 데몬은 터미널 등록을 거부)·storeCardMove·storeCardUpdate·storeCardRemove·storeDeckRemove(제거된 터미널 card 의 tmux 세션 종료 — unpreserve 제외)·storeOpenDecks(front = 세션 id)·storeStateGet·storeStateSet
 }

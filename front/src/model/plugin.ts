@@ -14,7 +14,7 @@ import { createAppsApi, createServicesApi } from './pluginApps';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
 import { ctx } from './ctx';
-import { activeTab, openFile, openFileAt } from './editors';
+import { activeLeaf, openFile, openFileAt } from './editors';
 import { showViewlet } from './workbench';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
@@ -345,7 +345,7 @@ const editor: PluginEditor = {
     else await openFile(path);
   },
   active() {
-    const t = activeTab();
+    const t = activeLeaf();
     return t !== null && t.kind === 'file' ? t.path : null;
   },
   text(path) {
