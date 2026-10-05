@@ -10,7 +10,7 @@
 import { reactive } from '@vue/reactivity';
 import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api';
 import { createVerbsApi } from './verbs';
-import { createAppsApi, createServicesApi } from './pluginApps';
+import { createAppsApi, createFolderApi, createServicesApi, platform } from './pluginApps';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
 import { ctx } from './ctx';
@@ -406,6 +406,8 @@ function createApi(rec: PluginRecord): PluginApi {
     services: createServicesApi(rec),
     proc,
     commands: createCommandsApi(id),
+    folder: createFolderApi(rec),
+    platform,
   };
 }
 

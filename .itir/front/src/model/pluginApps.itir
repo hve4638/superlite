@@ -1,4 +1,4 @@
-import { AppConnection, AppInfo, PluginAppDef, PluginApps, PluginServices } from '../../../plugin-api'
+import { AppConnection, AppInfo, FetchProgress, PluginAppDef, PluginApps, PluginFolder, PluginPlatform, PluginServices } from '../../../plugin-api'
 import { ServiceEvent, ServiceInfo, ServiceRef, ThinBackend } from '../backend/types'
 import { registerCommand, unregisterCommands } from './commands'
 import { ctx } from './ctx'
@@ -22,8 +22,17 @@ export fn appDefs() -> AppDef[] {
 export fn resolveApp(ref) -> AppDef {
   role: `<plugin>/<app>` 또는 앱 id 만(하나에만 맞을 때) → 정의. 없거나 여럿이면 에러 (후보를 나열)
 }
-fn backendCwd(d) -> cwd {
-  role: 원격 세션이면 relay /plugins/deploy 로 backend/ 를 올리고 원격 절대 경로를, 로컬이면 `<dir>/backend`
+fn backendCwd(d, sub?) -> cwd {
+  role: 원격 세션이면 relay /plugins/deploy 로 sub(기본 backend/)를 올리고 원격 절대 경로를, 로컬이면 `<dir>/<sub>`. api.folder.deploy 도 이것
+}
+fn runFetch(dir, url, sub, progress) -> result {
+  role: relay POST /plugins/fetch 의 NDJSON 응답을 읽는다 — 진행 줄({phase})은 progress 로, 마지막 줄 {ok, manifest} 가 결과·{error} 는 reject. 시작 전 거부(400·409)는 응답 본문이 사유. 마지막 줄 없이 끝나면 끊김으로 reject
+}
+export fn createFolderApi(rec) -> PluginFolder {
+  role: api.folder (ticket plugin-fetch-deploy) — 레코드의 폴더(relay 머신 = 호스트). path 는 rec.dir, read 는 relay /plugins/file(404 → null), fetch 는 runFetch — 같은 페이지 안 같은 `<dir>\n<sub>` 는 진행 중인 것에 합친다(fetching 맵, 진행 구독자 집합) — 개발 폴더 플러그인이 받는 도중 재로드돼 다시 불러도 relay 409 를 보지 않게. deploy 는 backendCwd(sub)
+}
+export fn platform() -> PluginPlatform {
+  role: api.platform (ticket plugin-fetch-deploy) — 활성 세션의 데몬 머신 {os, arch} (Rust std 표기). relay GET /plugins/platform — 로컬 세션은 host 없이(relay 머신), 원격은 ?host=
 }
 fn appRef(plugin, app) -> ServiceRef {
   role: 앱의 서비스 좌표 — workspace 단위

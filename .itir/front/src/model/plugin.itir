@@ -1,7 +1,7 @@
 import { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api'
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews'
 import { createVerbsApi } from './verbs'
-import { createAppsApi, createServicesApi } from './pluginApps'
+import { createAppsApi, createFolderApi, createServicesApi, platform } from './pluginApps'
 import { bindLoader, createEvents, emitEvent } from './pluginBus'
 import { ctx } from './ctx'
 import { activeLeaf, openFile, openFileAt } from './editors'

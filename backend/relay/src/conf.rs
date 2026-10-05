@@ -258,11 +258,15 @@ fn mtime_ms(p: &std::path::Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// 폴더 안 파일들의 최신 mtime — 직계 + 한 단계 하위 (번들 산출물이 dist/ 에 놓이는 경우)
+/// 폴더 안 파일들의 최신 mtime — 직계 + 한 단계 하위 (번들 산출물이 dist/ 에 놓이는 경우). `.fetch` 는 받기(fetch.rs)의
+/// 임시 폴더라 건너뛴다 — 받는 동안 바뀌는 mtime 으로 개발 폴더 플러그인이 거듭 재로드되지 않게
 fn newest_mtime(dir: &std::path::Path) -> u64 {
     let mut best = mtime_ms(dir);
     let Ok(rd) = std::fs::read_dir(dir) else { return best };
     for e in rd.flatten() {
+        if e.file_name() == ".fetch" {
+            continue;
+        }
         let p = e.path();
         best = best.max(mtime_ms(&p));
         if p.is_dir() && p.file_name().is_some_and(|n| n != "node_modules") {
@@ -401,10 +405,11 @@ pub fn uninstall_bundled(name: &str) -> Result<(), String> {
     std::fs::remove_dir_all(&dst).map_err(|e| format!("{}: {e}", dst.display()))
 }
 
-/// GET /plugins/file — dir(절대 경로) 아래의 상대 path. `..` 와 절대 상대경로는 거부
+/// GET /plugins/file — dir(절대 경로) 아래의 상대 path. `..` 와 절대 상대경로·빈 값(dir 자신)은 거부. /plugins/fetch·deploy 의
+/// sub 도 같은 규칙
 pub fn plugin_file_path(dir: &str, rel: &str) -> Result<PathBuf, String> {
     let rel_p = std::path::Path::new(rel);
-    if rel_p.is_absolute() || rel_p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+    if rel.is_empty() || rel_p.is_absolute() || rel_p.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
         return Err(format!("잘못된 경로: {rel}"));
     }
     Ok(PathBuf::from(dir).join(rel_p))

@@ -822,10 +822,12 @@ pub async fn clean_remote(host: &str) -> Result<String, String> {
 
 // ---------------------------------------------------------------- 플러그인 backend/ 배치 (와이어 v30, ticket plugin-apps)
 
-/// 플러그인 `backend/` 폴더를 원격에 올린다 (ws decision/plugin-architecture "원격 배치") — 헬퍼(ensure_remote_bin)와 같은
+/// 플러그인 폴더의 하위 폴더(기본 `backend/`, ticket plugin-fetch-deploy 부터 /plugins/deploy 의 sub)를 원격에 올린다 (ws
+/// decision/plugin-architecture "원격 배치") — 헬퍼(ensure_remote_bin)와 같은
 /// 내용 해시 폴더 방식: `$HOME/.cache/<SLUG>/plugins/<플러그인 id>/<해시>/`. 해시는 상대 경로·모드·내용의 sha256 앞 16자라
 /// 파일이 하나라도 바뀌면 새 폴더가 생기고, 같은 내용은 두 번 올리지 않는다. 존재 검사(exec 하나 — 있으면 절대 경로를
 /// 찍는다)와 업로드(tar 스트림을 stdin 으로, 임시 폴더에 풀고 mv — 동시 접속 둘이 반쯤 풀린 폴더를 보지 않게)를 나눈다.
+/// tar 는 원격에 없을 때만 만든다 — 받은 바이너리 폴더는 200MB 를 넘는다. 해시는 dir_hash 가 캐시한다.
 /// 런타임(node·python)은 원격에 있어야 한다. 반환은 원격의 절대 경로 — 데몬 serviceStart(와이어 v33) 의 cwd. 앱 start 때마다 부른다
 /// (사용자 결정 2026-09-24 권장안: 로드 때 전부가 아니라 쓰는 앱만, 코드 변경은 다음 start 에 반영)
 pub async fn ensure_remote_backend(host: &str, plugin_id: &str, local: &std::path::Path) -> Result<String, String> {
@@ -836,11 +838,11 @@ pub async fn ensure_remote_backend(host: &str, plugin_id: &str, local: &std::pat
         return Err(format!("잘못된 플러그인 id: {plugin_id}"));
     }
     if !local.is_dir() {
-        return Err(format!("backend 폴더 없음: {}", local.display()));
+        return Err(format!("올릴 폴더가 없다: {}", local.display()));
     }
-    let (tar, hash) = tokio::task::spawn_blocking({
+    let (entries, hash) = tokio::task::spawn_blocking({
         let local = local.to_path_buf();
-        move || tar_dir(&local)
+        move || dir_hash(&local)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -858,24 +860,38 @@ pub async fn ensure_remote_backend(host: &str, plugin_id: &str, local: &std::pat
     let cmd = format!(
         r#"rm -rf "{dir}.$$" && mkdir -p "{dir}.$$" && tar xf - -C "{dir}.$$" && rm -rf "{dir}" && mv "{dir}.$$" "{dir}" && cd "{dir}" && pwd -P"#
     );
-    let out = run_ssh(host, &opts, &cmd, &tar).await?;
-    if !out.status.success() {
-        return Err(format!("backend 업로드 실패: {}", ssh_err(&out)));
-    }
-    eprintln!("backend: ssh {host} — 플러그인 {plugin_id} backend/ 업로드 완료 ({} bytes, {hash})", tar.len());
+    // run_ssh 와 같은 꼴이되 stdin 은 write_tar 가 흘린다 (tar 를 메모리에 만들지 않는다)
+    let mut child = ssh_cmd(host, &opts).arg(&cmd).spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
+    let mut si = child.stdin.take().unwrap();
+    let sent = write_tar(&mut si, &entries).await;
+    let _ = si.shutdown().await;
+    drop(si);
+    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
+    let sent = match (sent, out.status.success()) {
+        (Ok(n), true) => n,
+        (Err(e), true) => return Err(format!("원격 업로드 실패: {e}")),
+        (Ok(_), false) => return Err(format!("원격 업로드 실패: {}", ssh_err(&out))),
+        (Err(e), false) => return Err(format!("원격 업로드 실패: {e} — {}", ssh_err(&out))),
+    };
+    eprintln!("backend: ssh {host} — 플러그인 {plugin_id} {} 업로드 완료 ({sent} bytes, {hash})", local.display());
     let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
     if path.is_empty() {
-        return Err("backend 업로드 뒤 경로를 못 받았다".into());
+        return Err("원격 업로드 뒤 경로를 못 받았다".into());
     }
     Ok(path)
 }
 
-/// 폴더를 ustar 스트림으로 (외부 tar 없이 — Windows relay 도 같은 코드) + 내용 해시. 파일·폴더만, 심링크는 따라간다(대상이
-/// 폴더면 안으로 — node_modules/.bin 류), .git 은 건너뛴다. 순서는 경로순이라 같은 내용은 같은 바이트·같은 해시
-fn tar_dir(root: &std::path::Path) -> Result<(Vec<u8>, String), String> {
-    use sha2::Digest;
-    let mut entries: Vec<(String, PathBuf, bool)> = Vec::new(); // (상대 경로, 실제 경로, 폴더?)
-    fn walk(dir: &std::path::Path, rel: &str, depth: usize, out: &mut Vec<(String, PathBuf, bool)>) -> Result<(), String> {
+/// 올릴 항목 하나 — 상대 경로, 실제 경로, 메타데이터(심링크는 대상의 것)
+struct Entry {
+    rel: String,
+    path: PathBuf,
+    md: std::fs::Metadata,
+}
+
+/// 폴더 아래 파일·폴더를 경로순으로 (같은 내용은 같은 바이트·같은 해시). 심링크는 따라간다(대상이 폴더면 안으로 —
+/// node_modules/.bin 류), .git 은 건너뛴다
+fn walk_dir(root: &std::path::Path) -> Result<Vec<Entry>, String> {
+    fn walk(dir: &std::path::Path, rel: &str, depth: usize, out: &mut Vec<Entry>) -> Result<(), String> {
         if depth > 32 {
             return Err(format!("폴더가 너무 깊다(심링크 순환?): {rel}"));
         }
@@ -886,46 +902,112 @@ fn tar_dir(root: &std::path::Path) -> Result<(Vec<u8>, String), String> {
             if name == ".git" {
                 continue;
             }
-            let p = e.path();
+            let path = e.path();
             let r = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
-            let md = std::fs::metadata(&p).map_err(|e| format!("{}: {e}", p.display()))?; // 심링크는 대상으로
+            let md = std::fs::metadata(&path).map_err(|e| format!("{}: {e}", path.display()))?; // 심링크는 대상으로
             if md.is_dir() {
-                out.push((r.clone(), p.clone(), true));
-                walk(&p, &r, depth + 1, out)?;
+                out.push(Entry { rel: r.clone(), path: path.clone(), md });
+                walk(&path, &r, depth + 1, out)?;
             } else if md.is_file() {
-                out.push((r, p, false));
+                out.push(Entry { rel: r, path, md });
             }
         }
         Ok(())
     }
-    walk(root, "", 0, &mut entries)?;
-    let mut tar = Vec::new();
-    let mut hasher = sha2::Sha256::new();
-    for (rel, path, is_dir) in &entries {
-        #[cfg(unix)]
-        let mode: u32 = {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?.permissions().mode() & 0o777
-        };
-        // Windows relay 는 실행 비트가 없다 — 폴더 755·파일 644 고정 (원격에서 `node server.js` 처럼 런타임이 읽기만 한다)
-        #[cfg(not(unix))]
-        let mode: u32 = if *is_dir { 0o755 } else { 0o644 };
-        let data = if *is_dir { Vec::new() } else { std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))? };
-        hasher.update(rel.as_bytes());
-        hasher.update([0u8]);
-        hasher.update(mode.to_le_bytes());
-        hasher.update((data.len() as u64).to_le_bytes());
-        hasher.update(&data);
-        tar_entry(&mut tar, rel, mode, *is_dir, &data)?;
-    }
-    tar.extend_from_slice(&[0u8; 1024]); // 끝 표식 — 빈 블록 둘
-    let digest = hasher.finalize();
-    let hash: String = digest.iter().take(8).map(|b| format!("{b:02x}")).collect();
-    Ok((tar, hash))
+    let mut out = Vec::new();
+    walk(root, "", 0, &mut out)?;
+    Ok(out)
 }
 
-/// ustar 항목 하나 — 512B 헤더 + 512 배수로 채운 내용. 긴 이름은 prefix(155)/name(100) 로 가른다
-fn tar_entry(out: &mut Vec<u8>, rel: &str, mode: u32, is_dir: bool, data: &[u8]) -> Result<(), String> {
+/// tar 에 실을 모드. unix 는 파일 시스템 권한 그대로. Windows relay 는 실행 비트가 없어 폴더 755, 파일은 내용이 ELF(\x7fELF)나
+/// `#!` 로 시작하면 755 그 밖은 644 — 호스트 Windows 가 받아 둔 Linux 바이너리·스크립트(ticket plugin-fetch-deploy, slcode
+/// zip 대조: 실행 비트 5개 전부 맞음, #! 달린 .js 등 14개가 더 755)를 원격에서 바로 실행할 수 있게
+fn mode_of(e: &Entry) -> Result<u32, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Ok(e.md.permissions().mode() & 0o777)
+    }
+    #[cfg(not(unix))]
+    {
+        if e.md.is_dir() {
+            return Ok(0o755);
+        }
+        let mut head = [0u8; 4];
+        let n = std::io::Read::read(&mut std::fs::File::open(&e.path).map_err(|x| format!("{}: {x}", e.path.display()))?, &mut head)
+            .map_err(|x| format!("{}: {x}", e.path.display()))?;
+        Ok(if head[..n].starts_with(b"\x7fELF") || head[..n].starts_with(b"#!") { 0o755 } else { 0o644 })
+    }
+}
+
+/// 폴더 → 내용 해시 캐시 (메타데이터 서명, 해시). 카드를 열 때마다 deploy 가 불리는데 받은 바이너리 폴더는 200MB 를 넘어
+/// 매번 다 읽을 수 없다 (ticket plugin-fetch-deploy). 서명(상대 경로·크기·mtime·unix 모드)이 같으면 해시를 다시 쓴다 —
+/// 받기(fetch.rs)가 폴더를 맞바꾸거나 앱 backend/ 를 고치면 mtime 이 바뀌어 저절로 무효가 된다
+static HASHES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (String, String)>>> = std::sync::Mutex::new(None);
+
+/// 폴더의 항목들과 내용 해시 (상대 경로·모드·내용의 sha256 앞 16자)
+fn dir_hash(root: &std::path::Path) -> Result<(Vec<Entry>, String), String> {
+    use sha2::Digest;
+    let entries = walk_dir(root)?;
+    let mut sig = sha2::Sha256::new();
+    for e in &entries {
+        sig.update(e.rel.as_bytes());
+        sig.update([0u8, e.md.is_dir() as u8]);
+        sig.update(e.md.len().to_le_bytes());
+        let mtime = e.md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
+        sig.update(mtime.to_le_bytes());
+        #[cfg(unix)]
+        sig.update(mode_of(e)?.to_le_bytes());
+    }
+    let sig: String = sig.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if let Some((s, h)) = HASHES.lock().unwrap().get_or_insert_with(Default::default).get(root) {
+        if *s == sig {
+            return Ok((entries, h.clone()));
+        }
+    }
+    let mut hasher = sha2::Sha256::new();
+    for e in &entries {
+        let is_dir = e.md.is_dir();
+        hasher.update(e.rel.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(mode_of(e)?.to_le_bytes());
+        hasher.update((if is_dir { 0 } else { e.md.len() }).to_le_bytes());
+        if !is_dir {
+            let mut f = std::fs::File::open(&e.path).map_err(|x| format!("{}: {x}", e.path.display()))?;
+            std::io::copy(&mut f, &mut hasher).map_err(|x| format!("{}: {x}", e.path.display()))?;
+        }
+    }
+    let hash: String = hasher.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
+    HASHES.lock().unwrap().get_or_insert_with(Default::default).insert(root.to_path_buf(), (sig, hash.clone()));
+    Ok((entries, hash))
+}
+
+/// 항목들을 ustar 스트림으로 w 에 흘린다 (외부 tar 없이 — Windows relay 도 같은 코드). 파일은 조각으로 복사해 메모리에 올리지
+/// 않는다 — 받은 바이너리 폴더는 400MB 다 (ticket plugin-fetch-deploy). 반환은 보낸 바이트 수
+async fn write_tar(w: &mut (impl tokio::io::AsyncWrite + Unpin), entries: &[Entry]) -> Result<u64, String> {
+    use tokio::io::AsyncReadExt;
+    let pipe = |e: std::io::Error| format!("업로드 스트림: {e}");
+    let mut sent = 0u64;
+    for e in entries {
+        let is_dir = e.md.is_dir();
+        let size = if is_dir { 0 } else { e.md.len() };
+        w.write_all(&tar_header(&e.rel, mode_of(e)?, is_dir, size)?).await.map_err(pipe)?;
+        if !is_dir {
+            let f = tokio::fs::File::open(&e.path).await.map_err(|x| format!("{}: {x}", e.path.display()))?;
+            let n = tokio::io::copy(&mut f.take(size), w).await.map_err(|x| format!("{}: {x}", e.path.display()))?;
+            if n != size {
+                return Err(format!("{}: 올리는 중에 파일 크기가 바뀌었다", e.path.display()));
+            }
+            w.write_all(&[0u8; 512][..((512 - size % 512) % 512) as usize]).await.map_err(pipe)?;
+        }
+        sent += 512 + size.div_ceil(512) * 512;
+    }
+    w.write_all(&[0u8; 1024]).await.map_err(pipe)?; // 끝 표식 — 빈 블록 둘
+    Ok(sent + 1024)
+}
+
+/// ustar 헤더 하나 (내용은 뒤에 512 배수로 채워 붙인다). 긴 이름은 prefix(155)/name(100) 로 가른다
+fn tar_header(rel: &str, mode: u32, is_dir: bool, size: u64) -> Result<[u8; 512], String> {
     let name = if is_dir { format!("{rel}/") } else { rel.to_string() };
     let (prefix, base) = if name.len() <= 100 {
         ("", name.as_str())
@@ -944,7 +1026,7 @@ fn tar_entry(out: &mut Vec<u8>, rel: &str, mode: u32, is_dir: bool, data: &[u8])
     put(&mut h, 100, format!("{mode:07o}\0").as_bytes());
     put(&mut h, 108, b"0000000\0");
     put(&mut h, 116, b"0000000\0");
-    put(&mut h, 124, format!("{:011o}\0", data.len()).as_bytes());
+    put(&mut h, 124, format!("{size:011o}\0").as_bytes());
     put(&mut h, 136, b"00000000000\0"); // mtime 0 — 내용 해시 폴더라 시각은 의미 없다 (재현 가능한 바이트)
     put(&mut h, 156, if is_dir { b"5" } else { b"0" });
     put(&mut h, 257, b"ustar\0");
@@ -953,11 +1035,7 @@ fn tar_entry(out: &mut Vec<u8>, rel: &str, mode: u32, is_dir: bool, data: &[u8])
     put(&mut h, 148, b"        ");
     let sum: u32 = h.iter().map(|b| *b as u32).sum();
     put(&mut h, 148, format!("{sum:06o}\0 ").as_bytes());
-    out.extend_from_slice(&h);
-    out.extend_from_slice(data);
-    let pad = (512 - data.len() % 512) % 512;
-    out.extend(std::iter::repeat_n(0u8, pad));
-    Ok(())
+    Ok(h)
 }
 
 #[cfg(test)]
@@ -975,8 +1053,15 @@ mod backend_tests {
         std::fs::write(src.join("lib/deep/a.txt"), vec![b'x'; 1000]).unwrap();
         std::fs::create_dir_all(src.join(".git")).unwrap();
         std::fs::write(src.join(".git/HEAD"), "ref").unwrap();
-        let (tar, h1) = tar_dir(&src).unwrap();
-        let (_, h1b) = tar_dir(&src).unwrap();
+        let tar_dir = |p: &std::path::Path| {
+            HASHES.lock().unwrap().take(); // 내용 해시 자체를 본다 — 캐시는 따로
+            let (e, h) = dir_hash(p).unwrap();
+            let mut tar = Vec::new();
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(write_tar(&mut tar, &e)).unwrap();
+            (tar, h)
+        };
+        let (tar, h1) = tar_dir(&src);
+        let (_, h1b) = tar_dir(&src);
         assert_eq!(h1, h1b, "같은 내용은 같은 해시");
         assert_eq!(h1.len(), 16);
         let dst = base.join("dst");
@@ -994,8 +1079,10 @@ mod backend_tests {
         assert_eq!(std::fs::read(dst.join("lib/deep/a.txt")).unwrap().len(), 1000);
         assert!(!dst.join(".git").exists(), ".git 은 올리지 않는다");
         std::fs::write(src.join("server.js"), "console.log(2)\n").unwrap();
-        let (_, h2) = tar_dir(&src).unwrap();
+        let (_, h2) = tar_dir(&src);
         assert_ne!(h1, h2, "내용이 바뀌면 해시가 바뀐다");
+        std::fs::write(src.join("server.js"), "console.log(333)\n").unwrap();
+        assert_ne!(dir_hash(&src).unwrap().1, h2, "캐시는 크기·mtime 이 바뀌면 무효");
         std::fs::remove_dir_all(&base).ok();
     }
 }

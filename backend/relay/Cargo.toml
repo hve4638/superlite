@@ -7,7 +7,7 @@ edition = "2021"
 superlite-common = { path = "../common" }
 axum = { version = "0.8", features = ["ws"] }
 tower-http = { version = "0.6", features = ["fs", "compression-gzip"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "process", "fs"] }
 serde_json = "1"
 # /svc 입구의 서비스 웹 프록시 (ticket plugin-service-web) — 이미 axum·reqwest 가 쓰는 버전
 hyper = { version = "1", features = ["client", "http1"] }
@@ -19,7 +19,6 @@ futures-util = "0.3"
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 sha2 = "0.10"
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
-
-[target.'cfg(windows)'.dependencies]
-# nvim-win64.zip 압축 해제 (nvim.rs ensure_nvim) — 외부 도구 없이. deflate 만, zlib-rs(순수 rust) 백엔드
+# zip 압축 해제 — 외부 도구 없이. nvim-win64.zip(nvim.rs ensure_nvim, Windows)·플러그인 받기(fetch.rs, 전 플랫폼).
+# deflate 만, zlib-rs(순수 rust) 백엔드
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }

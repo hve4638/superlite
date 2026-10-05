@@ -429,6 +429,35 @@ export interface PluginProc {
   run(command: string, opts?: { cwd?: string }): Promise<ProcResult>;
 }
 
+// ---- 플러그인 폴더 (ticket plugin-fetch-deploy, 사용자 확정 2026-10-04 slcode 배포 구조). 플러그인 파일은 자기 폴더에 둔다는
+//      규약과 그 경로까지만 — 경계 강제는 없다 (신뢰 기반). 폴더는 호스트(relay 가 도는 사용자 PC)에 있고, 원격 세션에서 쓸 것은
+//      deploy 로 원격에 올린 사본을 쓴다
+
+/** fetch 진행 — download 는 받은 바이트(total 은 Content-Length, 모르면 null), extract 는 푼 zip 항목 수 */
+export type FetchProgress =
+  | { phase: 'download'; done: number; total: number | null }
+  | { phase: 'extract'; done: number; total: number };
+
+export interface PluginFolder {
+  /** 호스트의 이 플러그인 폴더 절대 경로 — 로더가 읽은 폴더 (설치 폴더 또는 개발 폴더) */
+  readonly path: string;
+  /** 폴더 안 파일 하나 (텍스트, path 기준 상대 경로). 없으면 null */
+  read(rel: string): Promise<string | null>;
+  /** url(http·https, 리다이렉트를 따라간다)의 zip 을 받아 path/sub 에 푼다. 기존 sub 는 다 푼 뒤에 통째로 교체된다 (실패하면 그대로).
+   *  유닉스 모드(실행 비트)는 유지되고, sub 밖을 가리키는 항목·심링크 항목이 있으면 거부한다. 같은 창에서 같은 sub 를 받는 중이면
+   *  그것에 합친다. 다른 창이 받는 중이면 거부. 완료 값은 풀린 폴더 최상위 manifest.json (없거나 JSON 이 아니면 null) */
+  fetch(url: string, sub: string, opts?: { onProgress?(p: FetchProgress): void }): Promise<{ manifest: unknown }>;
+  /** 활성 세션의 데몬 머신에서 쓸 path/sub 의 절대 경로 — 로컬 세션은 path/sub 그대로, 원격은 올린 사본
+   *  `$HOME/.cache/<SLUG>/plugins/<id>/<내용 해시>/` (원격 하나당 내용이 바뀔 때만 올라간다) */
+  deploy(sub: string): Promise<string>;
+}
+
+/** 데몬 머신의 OS·아키텍처 — Rust std::env::consts 표기 (os: linux·macos·windows, arch: x86_64·aarch64) */
+export interface PluginPlatform {
+  os: string;
+  arch: string;
+}
+
 /** 파일시스템 변경 하나 — 경로는 워크스페이스 루트 기준 상대 */
 export interface FileChange {
   path: string;
@@ -511,6 +540,10 @@ export interface PluginApi {
   /** 한 번 실행하고 끝나는 셸 명령 (와이어 v31, ticket orchestration-plugin) */
   proc: PluginProc;
   commands: PluginCommands;
+  /** 플러그인 폴더 — 경로·읽기·URL 받기·데몬 머신으로 deploy (ticket plugin-fetch-deploy) */
+  folder: PluginFolder;
+  /** 활성 세션의 데몬 머신(원격이면 원격) OS·아키텍처 (ticket plugin-fetch-deploy) */
+  platform(): Promise<PluginPlatform>;
 }
 
 /** main.js 의 계약 — activate 는 필수, 반환값은 plugins.get 으로 다른 플러그인에 노출된다.

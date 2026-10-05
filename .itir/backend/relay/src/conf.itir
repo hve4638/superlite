@@ -72,7 +72,7 @@ fn uninstall_bundled(name) {
   role: 설치본 폴더 삭제 — 동봉 원본에 같은 이름이 있을 때만 (사용자가 직접 둔 플러그인은 못 지운다)
 }
 fn plugin_file_path(dir, rel) -> path {
-  role: dir 아래 상대 path — `..`·절대 경로는 거부
+  role: dir 아래 상대 path — `..`·절대 경로·빈 값(dir 자신)은 거부. /plugins/fetch·deploy 의 sub 도 같은 규칙
 }
 fn read_plugin_storage(id) -> content {
   role: `config_dir()/plugin-storage/<id>.json` (api.storage 원장, 창·브라우저 무관) — 없으면 `{}`. id 는 영숫자·-·_·. 만

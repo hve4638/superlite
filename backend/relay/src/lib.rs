@@ -36,6 +36,8 @@ mod svc;
 mod gitcred;
 // 클라이언트 설정 파일(tmux 프로필·~/.ssh/config) — 편집기 탭이 HTTP 로 읽고 쓴다 (ticket config-editors)
 mod conf;
+// 플러그인 받기 (/plugins/fetch) — URL 의 zip 을 플러그인 폴더의 하위 폴더에 푼다 (ticket plugin-fetch-deploy)
+mod fetch;
 
 #[cfg(unix)]
 type DaemonStream = tokio::net::UnixStream;
@@ -138,6 +140,8 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/plugins/uninstall", axum::routing::post(plugin_uninstall_post))
         .route("/plugin-storage", get(plugin_storage_get).put(plugin_storage_put).options(conf_options))
         .route("/plugins/deploy", axum::routing::post(plugin_deploy_post))
+        .route("/plugins/fetch", axum::routing::post(plugin_fetch_post))
+        .route("/plugins/platform", get(plugin_platform_get))
         .route("/forward", axum::routing::post(forward_post))
         .route("/forward/close", axum::routing::post(forward_close_post))
         .route("/svc/open", axum::routing::post(svc_open_post))
@@ -473,8 +477,9 @@ async fn plugin_uninstall_post(
     })
 }
 
-/// POST /plugins/deploy?host=<ssh host>&id=<플러그인 id>&dir=<플러그인 폴더 절대 경로> — 그 플러그인의 backend/ 를 원격에 올리고
-/// (이미 있으면 올리지 않고) 원격 절대 경로를 text 로 답한다 (와이어 v30, ticket plugin-apps — 원격 세션의 serviceStart cwd, 와이어 v33).
+/// POST /plugins/deploy?host=<ssh host>&id=<플러그인 id>&dir=<플러그인 폴더 절대 경로>(&sub=<하위 폴더>) — 그 플러그인의 sub(기본
+/// backend)를 원격에 올리고 (이미 있으면 올리지 않고) 원격 절대 경로를 text 로 답한다 (와이어 v30, ticket plugin-apps — 원격 세션의
+/// serviceStart cwd, 와이어 v33; sub 는 ticket plugin-fetch-deploy — api.folder.deploy, 받은 플랫폼별 바이너리 폴더 하나만 올린다).
 /// 프론트가 원격 세션에서 앱을 start 할 때마다 부른다. 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
 async fn plugin_deploy_post(
     State(app): State<App>,
@@ -487,10 +492,70 @@ async fn plugin_deploy_post(
     let (Some(host), Some(id), Some(dir)) = (query.get("host"), query.get("id"), query.get("dir")) else {
         return cors((StatusCode::BAD_REQUEST, "host·id·dir 필요").into_response());
     };
-    let local = PathBuf::from(dir).join("backend");
+    let local = match conf::plugin_file_path(dir, query.get("sub").map_or("backend", String::as_str)) {
+        Ok(p) => p,
+        Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+    };
     cors(match ssh::ensure_remote_backend(host, id, &local).await {
         Ok(path) => path.into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    })
+}
+
+/// POST /plugins/fetch?dir=<플러그인 폴더 절대 경로>&sub=<하위 폴더>&url=<http(s)> — url 의 zip 을 받아 dir/sub 에 푼다 (ticket
+/// plugin-fetch-deploy, api.folder.fetch — fetch.rs). 응답은 application/x-ndjson 스트림: 진행 줄 {"phase":"download"|"extract",
+/// "done","total"} 들 뒤 마지막 줄 {"ok":true,"manifest"} 또는 {"error"}. 시작 전 거부는 400(인자·sub 형식·plugin.json 없는 dir)과
+/// 409(같은 dir/sub 를 받는 중). 요청이 끊기면 받기도 멈춘다. 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
+async fn plugin_fetch_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let (Some(dir), Some(sub), Some(url)) = (query.get("dir"), query.get("sub"), query.get("url")) else {
+        return cors((StatusCode::BAD_REQUEST, "dir·sub·url 필요").into_response());
+    };
+    if !url.starts_with("https://") && !url.starts_with("http://") {
+        return cors((StatusCode::BAD_REQUEST, format!("http(s) 주소가 아니다: {url}")).into_response());
+    }
+    let job = match fetch::begin(dir, sub) {
+        Ok(j) => j,
+        Err(fetch::Refuse::Bad(e)) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+        Err(fetch::Refuse::Busy) => {
+            return cors((StatusCode::CONFLICT, format!("{sub} 를 다른 창에서 이미 받는 중입니다. 끝난 뒤 다시 시도하세요")).into_response())
+        }
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
+    tokio::spawn(fetch::run(job, url.clone(), tx));
+    let lines = futures_util::stream::unfold(rx, |mut rx| async move {
+        rx.recv().await.map(|l| (Ok::<_, std::convert::Infallible>(l), rx))
+    });
+    let mut resp = cors(axum::body::Body::from_stream(lines).into_response());
+    let h = resp.headers_mut();
+    h.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/x-ndjson"));
+    h.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache"));
+    resp
+}
+
+/// GET /plugins/platform(?host=<ssh host>) → {"os","arch"} — 데몬 머신의 OS·아키텍처 (ticket plugin-fetch-deploy, api.platform).
+/// host 가 없으면 이 relay 머신(로컬 세션의 데몬 머신), 있으면 원격 uname (ssh::probe_remote — 데몬 바이너리 선택과 같은 정규화,
+/// std::env::consts 표기). ssh 실패는 502. 인증·CORS 는 /ssh/* 와 같다
+async fn plugin_platform_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    cors(match query.get("host").filter(|h| !h.is_empty()) {
+        None => Json(json!({ "os": std::env::consts::OS, "arch": std::env::consts::ARCH })).into_response(),
+        Some(host) => match ssh::probe_remote(host, &ssh::ssh_opts(host), None).await {
+            Ok(i) => Json(json!({ "os": i.os, "arch": i.arch })).into_response(),
+            Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+        },
     })
 }
 

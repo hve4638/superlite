@@ -17,8 +17,11 @@
 // 이벤트는 같은 root 의 세션 전부에 방송되므로 pending 으로 시작한 쪽을 기억한다). 탭은 UrlTab.app 에 `<plugin>/<app>` 을
 // 싣고, 앱 stopped 이벤트가 그 백엔드의 세션들에서 같은 키의 탭을 닫는다 (사용자 확정 2026-09-25: 탭은 URL 을 알게 된 뒤
 // 열고, stop 때 닫는다). 포워드 수명은 탭이 쥔다 — 여기서 forward 를 직접 부르지 않는다
+//
+// api.folder·api.platform (ticket plugin-fetch-deploy): 플러그인 폴더(호스트) 경로·파일 읽기, relay POST /plugins/fetch 로 URL 의
+// zip 을 폴더의 하위 폴더에 받기, 하위 폴더를 활성 세션의 데몬 머신으로 deploy(앱 backend/ 와 같은 길), 데몬 머신의 OS·아키텍처
 import { watch } from '@vue/reactivity';
-import type { AppConnection, AppInfo, PluginAppDef, PluginApps, PluginServices } from '../../../plugin-api';
+import type { AppConnection, AppInfo, FetchProgress, PluginAppDef, PluginApps, PluginFolder, PluginPlatform, PluginServices } from '../../../plugin-api';
 import type { ServiceEvent, ServiceInfo, ServiceRef, ThinBackend } from '../backend/types';
 import { registerCommand, unregisterCommands } from './commands';
 import { ctx } from './ctx';
@@ -83,15 +86,88 @@ function activeRoot(): string {
   return sessions.list.find((t) => t.id === sessions.activeId)?.root ?? '';
 }
 
-/** 원격 세션이면 backend/ 를 원격에 올리고(relay, 내용 해시 폴더) 그 절대 경로를, 로컬이면 플러그인 폴더의 backend/ 를 */
-async function backendCwd(d: { plugin: string; dir: string }): Promise<string> {
+/** 원격 세션이면 플러그인 폴더의 sub(기본 backend/)를 원격에 올리고(relay, 내용 해시 폴더) 그 절대 경로를, 로컬이면 플러그인
+ *  폴더의 sub 를 */
+async function backendCwd(d: { plugin: string; dir: string }, sub = 'backend'): Promise<string> {
   const host = remoteHost(activeRoot());
-  if (host === null) return `${d.dir}/backend`;
-  const url = backendApiUrl('/plugins/deploy', { host, id: d.plugin, dir: d.dir });
+  if (host === null) return `${d.dir}/${sub}`;
+  const url = backendApiUrl('/plugins/deploy', { host, id: d.plugin, dir: d.dir, sub });
   if (url === null) throw new Error('relay is not reachable — cannot upload the app backend');
   const res = await fetch(url, { method: 'POST' });
-  if (!res.ok) throw new Error(`backend upload failed: ${await res.text()}`);
+  if (!res.ok) throw new Error(`${sub} upload failed: ${await res.text()}`);
   return (await res.text()).trim();
+}
+
+/** 같은 페이지 안에서 받는 중인 `<dir>\n<sub>` — 두 번째 호출은 진행 중인 것에 합친다. 개발 폴더 플러그인은 받는 도중
+ *  재로드될 수 있는데(mtime 폴링), 새 인스턴스가 다시 불러도 relay 의 409(같은 자리 동시 받기 거부)를 보지 않게 */
+const fetching = new Map<string, { listeners: Set<(p: FetchProgress) => void>; done: Promise<{ manifest: unknown }> }>();
+
+/** relay POST /plugins/fetch 의 NDJSON 응답을 읽는다 — 진행 줄은 progress 로, 마지막 줄이 결과 또는 사유 */
+async function runFetch(dir: string, url: string, sub: string, progress: (p: FetchProgress) => void): Promise<{ manifest: unknown }> {
+  const u = backendApiUrl('/plugins/fetch', { dir, sub, url });
+  if (u === null) throw new Error('relay 에 닿을 수 없어 받을 수 없습니다');
+  const res = await fetch(u, { method: 'POST' });
+  if (!res.ok || !res.body) throw new Error((await res.text()) || `받기 실패 (HTTP ${res.status})`);
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    for (let nl = buf.indexOf('\n'); nl >= 0; nl = buf.indexOf('\n')) {
+      const line = buf.slice(0, nl);
+      buf = buf.slice(nl + 1);
+      if (!line) continue;
+      const m = JSON.parse(line) as FetchProgress | { ok: true; manifest: unknown } | { error: string };
+      if ('phase' in m) progress(m);
+      else if ('ok' in m) return { manifest: m.manifest ?? null };
+      else throw new Error(m.error);
+    }
+  }
+  throw new Error('받기가 끝나기 전에 relay 연결이 끊겼습니다');
+}
+
+/** api.folder (ticket plugin-fetch-deploy) — 플러그인 레코드의 폴더(relay 머신 = 호스트) */
+export function createFolderApi(rec: PluginRecord): PluginFolder {
+  return {
+    path: rec.dir,
+    async read(rel) {
+      const u = backendApiUrl('/plugins/file', { dir: rec.dir, path: rel });
+      if (u === null) throw new Error('relay 에 닿을 수 없어 읽을 수 없습니다');
+      const res = await fetch(u);
+      if (res.status === 404) return null;
+      if (!res.ok) throw new Error(`${rel}: ${await res.text()}`);
+      return await res.text();
+    },
+    async fetch(url, sub, opts) {
+      const key = `${rec.dir}\n${sub}`;
+      let job = fetching.get(key);
+      if (!job) {
+        const listeners = new Set<(p: FetchProgress) => void>();
+        const done = runFetch(rec.dir, url, sub, (p) => listeners.forEach((l) => l(p))).finally(() => fetching.delete(key));
+        job = { listeners, done };
+        fetching.set(key, job);
+      }
+      const l = opts?.onProgress;
+      if (l) job.listeners.add(l);
+      try {
+        return await job.done;
+      } finally {
+        if (l) job.listeners.delete(l);
+      }
+    },
+    deploy: (sub) => backendCwd({ plugin: rec.id, dir: rec.dir }, sub),
+  };
+}
+
+/** api.platform (ticket plugin-fetch-deploy) — 활성 세션의 데몬 머신. 로컬 세션은 relay 머신 그 자체, 원격은 relay 가 ssh 로 uname */
+export async function platform(): Promise<PluginPlatform> {
+  const host = remoteHost(activeRoot());
+  const u = backendApiUrl('/plugins/platform', host === null ? {} : { host });
+  if (u === null) throw new Error('relay 에 닿을 수 없어 플랫폼을 알 수 없습니다');
+  const res = await fetch(u);
+  if (!res.ok) throw new Error(`플랫폼 확인 실패: ${await res.text()}`);
+  return (await res.json()) as PluginPlatform;
 }
 
 /** 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수를 부른다. 데몬이 이미 돌고 있으면 거부한다 (serviceStart 는 attach-or-start 라
