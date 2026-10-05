@@ -292,9 +292,9 @@ export type ServiceLifetime
 export type ServiceChannel
 // 서비스 좌표 {plugin, service, unit?, owner?}
 export type ServiceRef
-// serviceStart 선언 — ServiceRef + command·cwd?(없으면 세션 root)·lifetime?·channel?·address?·kind?(app|service)·url?
+// serviceStart 선언 — ServiceRef + command·cwd?(없으면 세션 root)·lifetime?·channel?·address?·kind?(app|service)·url?·web?(와이어 v37 — 데몬이 웹 소켓 주소를 정해 SUPERLITE_SERVICE_WEB 로)
 export type ServiceSpec
-// serviceList 항목 — 좌표·선언(해석된 address)·tmux 세션 id(폴백 "pid:N")·name·root·url·connected(헬퍼 링크)·created
+// serviceList 항목 — 좌표·선언(해석된 address)·tmux 세션 id(폴백 "pid:N")·name·root·url·connected(헬퍼 링크)·created·web(와이어 v37)
 export type ServiceInfo
 // procRun 결과 (와이어 v31) — code(시그널 종료면 null)·stdout·stderr(각 1MiB 에서 잘림)·truncated
 export type ProcResult

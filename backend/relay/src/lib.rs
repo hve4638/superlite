@@ -30,6 +30,9 @@ use tower_http::services::{ServeDir, ServeFile};
 mod ssh;
 // 원격 포트 포워드 레지스트리 (/forward·/forward/close) — 데몬 와이어 밖 relay 자체 자원 (ticket remote-port-forward)
 mod forward;
+// 서비스 웹 입구 (/svc/open·/svc/close·/svc/<토큰>/…) — 세션 /ws 의 데몬 연결에 relay 요청을 끼워 서비스 웹 소켓을 iframe 에 잇는다
+// (ticket plugin-service-web, 와이어 v37)
+mod svc;
 mod gitcred;
 // 클라이언트 설정 파일(tmux 프로필·~/.ssh/config) — 편집기 탭이 HTTP 로 읽고 쓴다 (ticket config-editors)
 mod conf;
@@ -103,6 +106,8 @@ struct App {
     spares: Arc<ssh::Spares>,
     /// 원격 포트 포워드 레지스트리 — (세션, host, port) → ssh -L child, /ws 수명에 묶인다 (ticket remote-port-forward)
     forwards: Arc<forward::Forwards>,
+    /// 서비스 웹 입구 — 세션별 /ws Link 와 토큰, 세션의 마지막 /ws 종료에 그 세션 토큰을 거둔다 (ticket plugin-service-web)
+    svc: Arc<svc::Svc>,
 }
 
 /// 서버 기동 단일 진입점 — 제어 연결을 spawn 하고 /ws(+옵션 dist) 라우터를 listener 위에 serve.
@@ -114,7 +119,7 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
     let grace = matches!(roots, SessionRoots::Fixed(_)).then(|| {
         std::env::var("SUPERLITE_SESSION_GRACE_SECS").ok().and_then(|s| s.parse().ok()).unwrap_or(12 * 3600)
     });
-    let state = App { roots, password, cookie, grace, spares: Arc::default(), forwards: Arc::default() };
+    let state = App { roots, password, cookie, grace, spares: Arc::default(), forwards: Arc::default(), svc: Arc::default() };
     let mut app = Router::new()
         .route("/ws", get(ws_handler))
         .route("/auth", get(auth_handler))
@@ -135,6 +140,11 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/plugins/deploy", axum::routing::post(plugin_deploy_post))
         .route("/forward", axum::routing::post(forward_post))
         .route("/forward/close", axum::routing::post(forward_close_post))
+        .route("/svc/open", axum::routing::post(svc_open_post))
+        .route("/svc/close", axum::routing::post(svc_close_post))
+        .route("/svc/{token}", get(svc_bare))
+        .route("/svc/{token}/", axum::routing::any(svc_root))
+        .route("/svc/{token}/{*rest}", axum::routing::any(svc_handler))
         .route("/version", get(version_handler))
         .route("/github/oauth", axum::routing::post(github_oauth_handler))
         .route("/git/credentials", get(git_credentials_get).post(git_credentials_post))
@@ -546,6 +556,66 @@ async fn forward_close_post(
     };
     app.forwards.close(session, host, port);
     cors(StatusCode::NO_CONTENT.into_response())
+}
+
+/// POST /svc/open?session=&plugin=&service=&unit=&owner= → {"path": "/svc/<토큰>/"} (ticket plugin-service-web). 그 세션의 서비스
+/// 웹 입구 토큰을 새로 발급한다 (매번 새 무작위 — 재사용 없음). 인증·CORS 는 /forward 와 같다. 토큰은 로그에 찍지 않는다
+async fn svc_open_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let arg = |k: &str| query.get(k).filter(|v| !v.is_empty());
+    let (Some(session), Some(plugin), Some(service)) = (arg("session"), arg("plugin"), arg("service")) else {
+        return cors((StatusCode::BAD_REQUEST, "session·plugin·service 필요").into_response());
+    };
+    let mut coords = json!({"plugin": plugin, "service": service});
+    for k in ["unit", "owner"] {
+        if let Some(v) = arg(k) {
+            coords[k] = json!(v);
+        }
+    }
+    cors(match app.svc.open(session, coords) {
+        Ok(t) => Json(json!({ "path": format!("/svc/{t}/") })).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    })
+}
+
+/// POST /svc/close?token= — 토큰 폐기 (프론트 서비스 연결 close — card 제거·detach). 모르는 토큰은 그냥 204
+async fn svc_close_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    if let Some(t) = query.get("token") {
+        app.svc.close(t);
+    }
+    cors(StatusCode::NO_CONTENT.into_response())
+}
+
+/// /svc/<토큰> — 끝 / 를 붙여 돌려보낸다 (서비스 웹의 상대 경로가 토큰 아래로 풀리게)
+async fn svc_bare(axum::extract::Path(token): axum::extract::Path<String>) -> Response {
+    axum::response::Redirect::temporary(&format!("/svc/{token}/")).into_response()
+}
+
+/// /svc/<토큰>/ — 서비스 웹의 루트. 경로의 토큰이 자격이라 authed 를 거치지 않는다 (svc 모듈 머리말)
+async fn svc_root(State(app): State<App>, axum::extract::Path(token): axum::extract::Path<String>, req: axum::extract::Request) -> Response {
+    svc::proxy(app.svc.clone(), token, String::new(), req).await
+}
+
+/// /svc/<토큰>/<나머지> — 서비스 웹으로 프록시 (HTTP·WebSocket)
+async fn svc_handler(
+    State(app): State<App>,
+    axum::extract::Path((token, rest)): axum::extract::Path<(String, String)>,
+    req: axum::extract::Request,
+) -> Response {
+    svc::proxy(app.svc.clone(), token, rest, req).await
 }
 
 /// GET /plugins/file?dir=<절대 경로>&path=<상대 경로> — 플러그인 파일 하나 (main.js·css). 프론트가 동적 import 하므로
@@ -1109,8 +1179,9 @@ async fn ws_handler(
     };
     let spares = app.spares.clone();
     let forwards = app.forwards.clone();
+    let svc = app.svc.clone();
     let grace = app.grace;
-    ws.on_upgrade(move |sock| relay(sock, target, session, grace, spares, forwards))
+    ws.on_upgrade(move |sock| relay(sock, target, session, grace, spares, forwards, svc))
 }
 
 /// payload 프레임의 상한 — READ_MAX_BYTES(50MB)보다 넉넉한 방어선. 초과는 프레임
@@ -1312,8 +1383,15 @@ async fn relay(
     grace: Option<u64>,
     spares: Arc<ssh::Spares>,
     forwards: Arc<forward::Forwards>,
+    svc: Arc<svc::Svc>,
 ) {
     use futures_util::{SinkExt, StreamExt};
+    // 서비스 웹 입구의 Link — 이 연결에 relay 요청을 끼워 보내고 그 응답·data 를 가로챈다. 가드 drop 이 세션의 마지막 연결이면
+    // 그 세션의 /svc 토큰을 거둔다 (ticket plugin-service-web). 익명 세션은 입구가 없다
+    let (_svc_enter, svc_link, mut svc_inject) = match session.as_deref().map(|s| svc.enter(s)) {
+        Some((e, l, rx)) => (Some(e), Some(l), Some(rx)),
+        None => (None, None, None),
+    };
     // 이 연결이 살아 있는 동안 세션의 포트 포워드가 산다 — 어느 반환 경로든 가드 drop 이 세션의 마지막 연결이면
     // 포워드를 거둔다 (ticket remote-port-forward). 익명 세션(체크 스크립트)은 포워드가 없다
     let _forward_conn = session.as_deref().map(|s| forwards.enter(s));
@@ -1425,6 +1503,10 @@ async fn relay(
         loop {
             match read_frame(&mut reader).await {
                 Ok(Some(DaemonFrame::Line(l))) => {
+                    svc.observe(&l);
+                    if svc_link.as_ref().is_some_and(|k| k.intercept(&l)) {
+                        continue;
+                    }
                     if ws_tx.send(Message::Text(l.into())).await.is_err() {
                         break;
                     }
@@ -1456,6 +1538,12 @@ async fn relay(
                 },
                 _ = ping.tick() => {
                     if write_line(&mut write_half, PING_LINE).await.is_err() {
+                        break;
+                    }
+                }
+                // /svc 입구가 끼워 넣는 줄 (recv 는 취소 안전)
+                Some(l) = async { match svc_inject.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
+                    if write_line(&mut write_half, &l).await.is_err() {
                         break;
                     }
                 }

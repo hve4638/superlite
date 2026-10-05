@@ -36,7 +36,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
-use crate::tmux::{self, ENV_APP, ENV_APP_URL, ENV_ROOT, ENV_SVC_ADDRESS, ENV_SVC_CHANNEL, ENV_SVC_HOST, ENV_SVC_KIND, ENV_SVC_LIFETIME, ENV_SVC_OWNER, ENV_SVC_UNIT};
+use crate::tmux::{self, ENV_APP, ENV_APP_URL, ENV_ROOT, ENV_SVC_ADDRESS, ENV_SVC_CHANNEL, ENV_SVC_HOST, ENV_SVC_KIND, ENV_SVC_LIFETIME, ENV_SVC_OWNER, ENV_SVC_UNIT, ENV_SVC_WEB};
 use crate::{broadcast, broadcast_root, err, Sessions};
 
 /// 헬퍼에 서비스 명령을 넘기는 환경변수 — 셸 문자열 그대로 (`$SHELL -lc`/`cmd /C`). 자식에는 넘기지 않는다
@@ -123,6 +123,14 @@ impl Channel {
             Channel::Stdio => None,
             Channel::Uds(p) => Some(p.to_string_lossy().into_owned()),
             Channel::Tcp(a) => Some(a.clone()),
+        }
+    }
+    /// 웹 소켓 주소 (ENV_SVC_WEB) → Channel — `/` 로 시작하면 uds, 아니면 host:port
+    fn from_web(a: &str) -> Channel {
+        if a.starts_with('/') {
+            Channel::Uds(PathBuf::from(a))
+        } else {
+            Channel::Tcp(a.to_string())
         }
     }
     /// 원장에 적힌 (kind, address) → Channel. 해석은 start 가 끝냈으므로 그대로
@@ -225,6 +233,8 @@ struct Rec {
     name: String,
     /// 헬퍼 제어 소켓 (tmux 방식만). 없으면 v30 앱 헬퍼(데몬으로 접속하던 옛 것) — 붙을 수 없다
     host: Option<PathBuf>,
+    /// 웹 소켓 (와이어 v37) — start 의 web 이면 데몬이 정한 uds·tcp. 기본 통로와 별개라 stdio 서비스도 웹을 낼 수 있다
+    web: Option<Channel>,
     created: u64,
 }
 
@@ -235,7 +245,7 @@ impl Rec {
             "plugin": plugin, "service": service, "unit": self.unit.as_str(), "owner": self.owner,
             "lifetime": self.lifetime.as_str(), "channel": self.channel.kind(), "address": self.channel.address(),
             "kind": self.kind, "id": self.sid, "name": self.name, "root": self.root.to_string_lossy(), "url": self.url,
-            "connected": linked(&self.key), "created": self.created,
+            "connected": linked(&self.key), "created": self.created, "web": self.web.is_some(),
         })
     }
 }
@@ -282,6 +292,8 @@ static CONNS: Mutex<Option<HashMap<u64, Conn>>> = Mutex::new(None);
 static CHILDREN: Mutex<Option<HashMap<String, Rec>>> = Mutex::new(None);
 /// attach-or-start 잠금 — key → async 뮤텍스 (확인과 기동 사이에 다른 start 가 끼지 않게)
 static START_LOCKS: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
+/// 링크 중복 방지 — 동시에 두 번 붙으면 헬퍼는 나중 스트림으로 갈아타고 데몬은 하나를 버려, 그 사이 나온 줄(첫 줄 hello)이 사라진다
+static LINK_LOCKS: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
 /// 종료 보고(exit)를 받았지만 tmux 세션이 아직 남은 서비스의 세션 id — 헬퍼는 exit 를 보낸 뒤 잠깐 더 살아 그 사이 원장에
 /// 보인다. 그 틈의 attach-or-start 가 죽어 가는 서비스에 붙지 않게 원장 조회에서 뺀다. 같은 id 로 새 세션을 만들면 지운다
 /// (tmux 서버가 다시 뜨면 id 가 $0 부터 다시 매겨진다)
@@ -332,6 +344,7 @@ fn rec_of(c: &Value) -> Option<Rec> {
         sid: c["id"].as_str().unwrap_or("").to_string(),
         name: c["name"].as_str().unwrap_or("").to_string(),
         host: s["host"].as_str().map(PathBuf::from),
+        web: s["web"].as_str().map(Channel::from_web),
         created: c["created"].as_u64().unwrap_or(0),
         id,
         root,
@@ -431,7 +444,8 @@ fn send_ctl(k: &str, ctl: Ctl) -> Result<(), String> {
     h.tx.send(ctl).map_err(|_| "서비스 링크가 닫혔다".to_string())
 }
 
-/// serviceStart{plugin, service, command, cwd?, unit?, owner?, lifetime?, channel?, address?, kind?, url?} — attach-or-start.
+/// serviceStart{plugin, service, command, cwd?, unit?, owner?, lifetime?, channel?, address?, kind?, url?, web?} — attach-or-start.
+/// web(와이어 v37)이면 웹 소켓 주소를 정해 ENV_SVC_WEB 로 넘긴다.
 /// cwd 가 없으면 이 세션의 root. 반환은 목록 항목 + started(이번에 띄웠는가)
 async fn start(p: &Value, root: &Path, sessions: &Sessions) -> Result<Value, String> {
     let (id, unit, owner, k) = target(p, root)?;
@@ -477,6 +491,10 @@ async fn start(p: &Value, root: &Path, sessions: &Sessions) -> Result<Value, Str
     if let Some(u) = &url {
         env.push((ENV_APP_URL, u.clone()));
     }
+    let web = if p["web"].as_bool() == Some(true) { Some(web_address()?) } else { None };
+    if let Some(w) = web.as_ref().and_then(Channel::address) {
+        env.push((ENV_SVC_WEB, w));
+    }
     let mut rec = Rec {
         key: k.clone(),
         id: id.clone(),
@@ -490,6 +508,7 @@ async fn start(p: &Value, root: &Path, sessions: &Sessions) -> Result<Value, Str
         sid: String::new(),
         name: String::new(),
         host: None,
+        web,
         created: now_ms(),
     };
     let prefix = if kind == "app" { "app" } else { "svc" };
@@ -547,6 +566,22 @@ fn host_sock_path() -> Result<PathBuf, String> {
     Ok(dir.join(format!("{n:x}.sock")))
 }
 
+/// 웹 소켓 주소 (와이어 v37) — unix 는 제어 소켓과 같은 svc/ 폴더의 uds(짧은 무작위 이름, 0700 폴더라 같은 사용자만),
+/// Windows 는 uds 가 없어 127.0.0.1 의 빈 포트. ponytail: 포트는 bind 뒤 놓아 서비스가 다시 bind 한다 — 그 사이 뺏기면 서비스
+/// 기동이 실패한다 (forward.rs free_port 와 같은 자세)
+fn web_address() -> Result<Channel, String> {
+    #[cfg(unix)]
+    {
+        let p = host_sock_path()?;
+        Ok(Channel::Uds(p.with_file_name(format!("w{}", p.file_name().unwrap_or_default().to_string_lossy()))))
+    }
+    #[cfg(not(unix))]
+    {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").map_err(err)?;
+        Ok(Channel::Tcp(l.local_addr().map_err(err)?.to_string()))
+    }
+}
+
 /// 서비스 중지 — 링크에 Kill 을 보내고(자식을 죽이고 헬퍼가 나간다) tmux 세션을 죽인다 (헬퍼가 죽어 있어도 pane 이 남지
 /// 않게). 링크를 먼저 지워 뒤따르는 exit 가 stopped 를 두 번 방송하지 않게 한다. 연결은 전부 닫는다
 async fn stop(r: &Rec, sessions: &Sessions) -> Result<(), String> {
@@ -590,10 +625,12 @@ fn arm_transient(k: String, delay: Duration, sessions: Sessions) {
 
 // ---------------------------------------------------------------- 연결 (connect)
 
-/// serviceConnect{plugin, service, unit?, owner?, timeout?(ms)} → {conn, channel}. 준비될 때까지 기다린다: stdio 는 링크,
-/// 소켓은 접속 성공. 상한 안에 서비스가 사라지면(원장에서 빠짐 — 1초마다 확인) 바로 에러
+/// serviceConnect{plugin, service, unit?, owner?, timeout?(ms), web?} → {conn, channel}. 준비될 때까지 기다린다: stdio 는 링크,
+/// 소켓은 접속 성공. 상한 안에 서비스가 사라지면(원장에서 빠짐 — 1초마다 확인) 바로 에러. web(와이어 v37)이면 기본 통로 대신
+/// 웹 소켓에 붙는다 (relay /svc 입구)
 async fn connect(p: &Value, root: &Path, sessions: &Sessions, tx: &UnboundedSender<String>) -> Result<Value, String> {
     let (id, _, _, k) = target(p, root)?;
+    let web = p["web"].as_bool() == Some(true);
     let limit = p["timeout"].as_u64().map(Duration::from_millis).unwrap_or(READY_DEFAULT);
     let until = Instant::now() + limit;
     let mut rec: Option<Rec> = None;
@@ -605,7 +642,8 @@ async fn connect(p: &Value, root: &Path, sessions: &Sessions, tx: &UnboundedSend
         }
         let Some(r) = &rec else { return Err(format!("실행 중이 아니다: {id}")) };
         let conn = NEXT.fetch_add(1, Ordering::Relaxed);
-        match &r.channel {
+        let ch = if web { r.web.as_ref().ok_or_else(|| format!("웹 소켓이 없는 서비스: {id}"))? } else { &r.channel };
+        match ch {
             Channel::Stdio => {
                 if linked(&k) || ensure_link(r, sessions).await {
                     add_conn(conn, Conn { key: k.clone(), owner: tx.clone(), write: None, reader: None, lifetime: r.lifetime });
@@ -747,6 +785,11 @@ fn on_exit(r: &Rec, gen: u64, code: Option<i32>, sessions: &Sessions) {
 /// 헬퍼 제어 소켓에 붙는다 (이미 붙어 있으면 true). tmux 방식의 서비스만 — 폴백 자식은 기동 때 붙어 있다.
 /// 붙으면 connected 방송, 헬퍼가 끊기면(exit 없이) disconnected
 async fn ensure_link(r: &Rec, sessions: &Sessions) -> bool {
+    if linked(&r.key) {
+        return true;
+    }
+    let guard = lock(&LINK_LOCKS).get_or_insert_with(HashMap::new).entry(r.key.clone()).or_default().clone();
+    let _g = guard.lock().await;
     if linked(&r.key) {
         return true;
     }

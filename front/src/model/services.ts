@@ -9,6 +9,7 @@ import type { ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec
 import { activeCtx, ctx } from './ctx';
 import { attachTerminal } from './terminal';
 import { onCardRemoved } from './decks';
+import { backendApiUrl } from './host';
 import { registerVerb } from './verbs';
 
 type ServiceBackend = ThinBackend &
@@ -136,11 +137,32 @@ export interface ServiceConnection {
   onMessage(cb: (message: unknown) => void): () => void;
   onClose(cb: (error: string | null) => void): () => void;
   close(): Promise<void>;
+  webUrl(): Promise<string>;
+}
+
+/** relay /svc 입구 (ticket plugin-service-web) — 이 세션·서비스 좌표의 토큰을 받아 iframe 주소로. 앱은 relay 오리진을 붙이고
+ *  ?tkn= 은 떼어 낸다 (backendApiUrl 이 붙이는 비밀이 iframe 주소에 남지 않게) */
+async function openWeb(session: string, ref: ServiceRef): Promise<{ url: string; token: string }> {
+  const q: Record<string, string> = { session, plugin: ref.plugin, service: ref.service, unit: ref.unit ?? 'workspace' };
+  if (ref.owner !== undefined) q.owner = ref.owner;
+  const api = backendApiUrl('/svc/open', q);
+  if (api === null) throw new Error('relay is not reachable');
+  const res = await fetch(api, { method: 'POST' });
+  if (!res.ok) throw new Error(await res.text());
+  const { path } = (await res.json()) as { path: string };
+  const u = new URL(backendApiUrl(path) ?? path, location.href);
+  u.search = '';
+  return { url: u.href, token: path.split('/')[2] ?? '' };
+}
+
+function closeWeb(token: string): void {
+  const api = backendApiUrl('/svc/close', { token });
+  if (api !== null) void fetch(api, { method: 'POST' }).catch(() => {});
 }
 
 /** 준비될 때까지 기다려 붙는다 (stdio 는 헬퍼 링크, 소켓은 접속 성공 — timeoutMs 기본 10초). 활성 세션의 백엔드 */
 export async function connectService(ref: ServiceRef, timeoutMs?: number): Promise<ServiceConnection> {
-  const backend = ctx().backend;
+  const { backend, session } = ctx();
   const be = serviceBackend(backend);
   watchServiceEvents(backend);
   const { conn, channel } = await be.serviceConnect(ref, timeoutMs);
@@ -149,9 +171,12 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number): Promi
   let closed = false;
   let map = connHandlers.get(backend);
   if (!map) connHandlers.set(backend, (map = new Map()));
+  // 웹 입구 토큰 — 이 연결 하나에 하나, 연결이 끝나면 폐기 (relay 도 서비스 stopped·세션 /ws 종료에 거둔다)
+  let web: Promise<{ url: string; token: string }> | null = null;
   const finish = (error: string | null) => {
     if (closed) return;
     closed = true;
+    if (web) void web.then((w) => closeWeb(w.token), () => {});
     for (const cb of closers) cb(error);
   };
   map.set(conn, { data: (d) => data.forEach((cb) => cb(d)), closed: finish });
@@ -178,6 +203,16 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number): Promi
       connHandlers.get(backend)?.delete(conn);
       finish(null);
       await be.serviceDisconnect(conn);
+    },
+    async webUrl() {
+      if (closed) throw new Error('service connection is closed');
+      web ??= openWeb(session, ref);
+      try {
+        return (await web).url;
+      } catch (e) {
+        web = null;
+        throw e;
+      }
     },
   };
 }

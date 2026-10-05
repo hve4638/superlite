@@ -63,7 +63,7 @@ export fn createViewsApi(pluginId) -> PluginViews {
   role: api.views — register(id 형식 검사, 같은 id 는 교체)·open·openFor
 }
 export fn createSidebarApi(pluginId) -> PluginSidebar {
-  role: api.sidebar — 항목 등록(같은 id 는 교체)
+  role: api.sidebar — 항목 등록(같은 id 는 교체, 배지는 유지)·setBadge(액티비티바 아이콘 배지)
 }
 export fn createSettingsApi(pluginId) -> PluginSettings {
   role: api.settings — register(절 등록 + 저장값 읽기 시작)·get(읽기 끝난 뒤 값)·onChange

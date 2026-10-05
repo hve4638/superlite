@@ -230,6 +230,8 @@ export interface ServiceSpec extends ServiceRef {
   address?: string;
   kind?: 'app' | 'service';
   url?: string;
+  /** 웹 소켓을 정해 달라 (와이어 v37, ticket plugin-service-web) — 데몬이 SUPERLITE_SERVICE_WEB 로 넘기고 relay /svc 입구가 붙는다 */
+  web?: boolean;
 }
 
 /** 살아 있는 서비스 하나 (serviceList 항목) — id 는 tmux 세션 id (Windows·plain 폴백은 "pid:N"), name 은 세션 이름(`app …`·`svc …`,
@@ -250,6 +252,8 @@ export interface ServiceInfo {
   url: string | null;
   connected: boolean;
   created: number;
+  /** 웹 소켓이 있는가 (와이어 v37) */
+  web: boolean;
 }
 
 /** procRun 결과 (와이어 v31, ticket orchestration-plugin) — code 는 종료 코드(시그널 종료면 null), stdout·stderr 는 각각 1MiB 에서

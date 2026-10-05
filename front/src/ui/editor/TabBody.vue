@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { Doc, PluginTab, TabHolder } from '../../model/editors';
+import type { Doc, TabHolder } from '../../model/editors';
 import { sessionsKind } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { canOpenExternally, downloadEntry, openExternally } from '../../model/transfer';
@@ -38,7 +38,7 @@ type Overlay =
   | { kind: 'url' }
   | { kind: 'settings' }
   | { kind: 'downloads' }
-  | { kind: 'plugin'; tab: PluginTab }
+  | { kind: 'plugin' }
   | { kind: 'folder'; tabId: string; path: string }
   | { kind: 'image'; path: string; data: string }
   | { kind: 'unopenable'; reason: NonNullable<Doc['unopenable']> }
@@ -52,7 +52,7 @@ const overlay = computed<Overlay | null>(() => {
   if (t.kind === 'url') return { kind: 'url' }; // 뷰는 아래 v-show 목록이 그린다 — 여기서는 monaco 가림만
   if (t.kind === 'settings') return { kind: 'settings' };
   if (t.kind === 'downloads') return { kind: 'downloads' };
-  if (t.kind === 'plugin') return { kind: 'plugin', tab: t };
+  if (t.kind === 'plugin') return { kind: 'plugin' }; // 뷰는 위 v-show 목록이 그린다
   if (t.kind === 'folder') return { kind: 'folder', tabId: t.id, path: t.path };
   const doc = editors.docs.get(t.path);
   // 문서가 아직 안 읽힌 파일 탭(openFile 이 탭을 먼저 띄운다) — 빈 본문으로 이전 탭의 모델을 가린다
@@ -71,6 +71,8 @@ const overlay = computed<Overlay | null>(() => {
   <template v-for="t in holder.tabs" :key="t.id">
     <UrlView v-if="t.kind === 'url'" v-show="t.id === holder.activeTabId" :group-id="groupId" :tab-id="t.id" :url="t.url" :proxy="t.proxy" @focus="emit('focus')" />
     <HtmlPreview v-else-if="t.kind === 'preview'" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
+    <!-- 플러그인 뷰 탭·카드 (ticket plugin-views) — 같은 까닭으로 v-show (뷰가 iframe 을 들 수 있다, agent-plugin-card). 카드면 where card (알림 센터 대상) -->
+    <PluginView v-else-if="t.kind === 'plugin'" v-show="t.id === holder.activeTabId" :tab="t" :where="isGroup ? 'tab' : 'card'" />
   </template>
   <!-- overlay 종류별 뷰 (hex 는 path 키라 탭 전환 시 컴포넌트가 갈린다) -->
   <HexView v-if="overlay?.kind === 'hex'" :key="overlay.path" :path="overlay.path" />
@@ -79,8 +81,6 @@ const overlay = computed<Overlay | null>(() => {
   <FolderView v-else-if="overlay?.kind === 'folder'" :group-id="groupId" :tab-id="overlay.tabId" :path="overlay.path" />
   <SettingsView v-else-if="overlay?.kind === 'settings'" />
   <DownloadsView v-else-if="overlay?.kind === 'downloads'" />
-  <!-- 플러그인 뷰 탭·카드 (ticket plugin-views) — 탭마다 인스턴스(key), 카드면 where card (알림 센터 대상) -->
-  <PluginView v-else-if="overlay?.kind === 'plugin'" :key="overlay.tab.id" :tab="overlay.tab" :where="isGroup ? 'tab' : 'card'" />
   <ImageView v-else-if="overlay?.kind === 'image'" :path="overlay.path" :data="overlay.data" />
   <div v-else-if="overlay?.kind === 'loading'" class="loading" />
   <!-- 열 수 없는 파일(크기 초과·이진) 안내 -->

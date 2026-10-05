@@ -288,19 +288,28 @@ export function createServicesApi(rec: PluginRecord): PluginServices {
     return d;
   };
   const ref = (id: string, owner?: string): ServiceRef => ({ plugin: rec.id, service: id, unit: def(id).unit ?? 'workspace', owner });
-  const spec = async (id: string, owner?: string) => {
+  // opts.command·cwd 는 매니페스트 값 대신 — 인스턴스마다 인자가 다른 서비스(에이전트 카드의 `slcode new <폴더>`, ticket agent-plugin-card 2026-10-04)
+  const spec = async (id: string, opts?: { owner?: string; command?: string; cwd?: string }) => {
     const d = def(id);
     const unit = d.unit ?? 'workspace';
-    const cwd = d.cwd ?? (unit === 'machine' ? await backendCwd({ plugin: rec.id, dir: rec.dir }) : undefined);
-    return { ...ref(id, owner), command: d.command, cwd, lifetime: d.lifetime, channel: d.channel, address: d.address, kind: 'service' as const };
+    const cwd = opts?.cwd ?? d.cwd ?? (unit === 'machine' ? await backendCwd({ plugin: rec.id, dir: rec.dir }) : undefined);
+    return { ...ref(id, opts?.owner), command: opts?.command ?? d.command, cwd, lifetime: d.lifetime, channel: d.channel, address: d.address, web: d.web, kind: 'service' as const };
   };
   return {
-    start: async (id, opts) => startService(await spec(id, opts?.owner)),
+    start: async (id, opts) => startService(await spec(id, opts)),
     stop: (id, opts) => stopService(ref(id, opts?.owner)),
     list: async () => (await listServices()).filter((s) => s.plugin === rec.id && s.kind === 'service'),
     send: (id, message, opts) => sendService(ref(id, opts?.owner), message),
     connect: (id, opts) => connectService(ref(id, opts?.owner), opts?.timeoutMs),
-    open: async (id, opts) => openService(await spec(id, opts?.owner), opts?.timeoutMs),
+    open: async (id, opts) => openService(await spec(id, opts), opts?.timeoutMs),
+    // 연결과 무관한 선구독 — 데몬은 start 때 헬퍼와 링크하고 stdout 줄을 즉시 방송하므로, open() 이 돌려준 연결에 onMessage 를 걸면 그
+    // 사이의 첫 줄(동적 URL 통지 등)을 놓친다 (2026-10-04 실측 코드). start 전에 걸 수 있게 좌표(플러그인·서비스·unit·owner)만으로 거른다
+    onMessage(id, cb, opts) {
+      const r = ref(id, opts?.owner);
+      return onServiceMessage((ev, b) => {
+        if (b === ctx().backend && ev.plugin === r.plugin && ev.service === r.service && ev.unit === r.unit && (r.unit !== 'card' || ev.owner === r.owner)) cb(ev.message);
+      });
+    },
   };
 }
 

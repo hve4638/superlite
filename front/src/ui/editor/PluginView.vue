@@ -37,11 +37,14 @@ function ctxFor(): PluginViewCtx {
     shared: tab && decks ? decks.sharedFor(tab) : null,
     state: tab?.state,
     setState(state) {
-      if (tab) tab.state = state;
+      if (!tab) return;
+      tab.state = state;
+      decks?.updatePluginDesc(tab, { state });
     },
     setTitle(title) {
       if (!tab) return;
       tab.name = title;
+      decks?.updatePluginDesc(tab, { title });
       // 덱 안의 card 면 덱 제목(첫 card 이름 (+N))도 다시 잰다
       const deck = scope?.ctx.editors.locate(tab.id)?.deck;
       if (deck) scope?.ctx.editors.refreshDeckTitle(deck);

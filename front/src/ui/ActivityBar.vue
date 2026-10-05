@@ -31,7 +31,7 @@ const items = computed<{ id: ViewletId; icon: string; label: string }[]>(() => [
 // 안에서만 스크롤된다 (내장 항목은 늘 보인다). 순서는 사용자가 끌어 바꾸고 저장된다 (pluginViews.moveSidebarItem — 사용자
 // 요청 2026-09-24). 끌기는 HTML5 DnD 가 아니라 포인터 이벤트다 — 네이티브 드래그 중엔 휠 이벤트가 오지 않아 긴 목록의 위쪽으로
 // 옮길 수 없다. 포인터 캡처 중에도 휠은 커서 아래 요소로 가므로 구역이 그대로 스크롤되고, 스크롤 때마다 놓일 자리를 다시 잰다
-const pluginItems = computed(() => orderedSidebarItems().map((s) => ({ id: s.viewletId as ViewletId, icon: `codicon-${s.icon}`, label: s.title })));
+const pluginItems = computed(() => orderedSidebarItems().map((s) => ({ id: s.viewletId as ViewletId, icon: `codicon-${s.icon}`, label: s.title, badge: s.badge })));
 
 // 배지는 두 절 합계 — 살아 있는 터미널 + 살아 있는 서비스(앱 포함, 와이어 v33) (ticket sessions-view). 하단 패널의 임시 터미널은 세지 않는다 (scratch-terminal-keys)
 const liveTerminals = computed(() =>
@@ -188,6 +188,7 @@ watch(() => [pluginItems.value.length, pluginList.value] as const, () => {
         >
           <div class="active-item-indicator" />
           <span class="codicon" :class="item.icon" />
+          <span v-if="item.badge != null && item.badge !== ''" class="badge">{{ item.badge }}</span>
         </div>
         <!-- 맨 뒤 자리 표시 -->
         <div class="drop-end" :class="{ on: drag !== null && drag.before === null }" />

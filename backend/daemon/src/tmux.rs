@@ -51,6 +51,9 @@ pub(crate) const ENV_SVC_CHANNEL: &str = "SUPERLITE_SERVICE_CHANNEL";
 pub(crate) const ENV_SVC_ADDRESS: &str = "SUPERLITE_SERVICE_ADDRESS";
 pub(crate) const ENV_SVC_HOST: &str = "SUPERLITE_SERVICE_HOST";
 pub(crate) const ENV_SVC_KIND: &str = "SUPERLITE_SERVICE_KIND";
+/// 서비스 웹 소켓 주소 (와이어 v37, ticket plugin-service-web) — start 의 web 이면 데몬이 정한다. uds 경로 또는 host:port. 서비스
+/// 자신도 이 변수로 받아 그 주소에 HTTP 를 연다 (relay /svc 입구가 serviceConnect{web} 로 붙는다)
+pub(crate) const ENV_SVC_WEB: &str = "SUPERLITE_SERVICE_WEB";
 const BASE_CONF: &str = superlite_common::TMUX_BASE_CONF;
 
 /// 이 데몬의 터미널 방식 — 데몬당 한 번 판정 (tmux -V)
@@ -503,7 +506,7 @@ fn env_value(env: &str, key: &str) -> Option<String> {
     env.lines().find_map(|l| l.strip_prefix(key)?.strip_prefix('=').map(str::to_string))
 }
 
-/// 서비스 선언 (와이어 v33) {unit, owner, lifetime, channel, address, host, kind} — ENV_APP 표식 세션만, 아니면 null.
+/// 서비스 선언 (와이어 v33) {unit, owner, lifetime, channel, address, host, kind, web(v37)} — ENV_APP 표식 세션만, 아니면 null.
 /// 값이 없는 칸은 null (v30 앱 세션은 전부 null — service 모듈이 기본값으로 읽는다)
 fn service_of(env: &str) -> Value {
     if env_value(env, ENV_APP).is_none() {
@@ -513,6 +516,7 @@ fn service_of(env: &str) -> Value {
         "unit": env_value(env, ENV_SVC_UNIT), "owner": env_value(env, ENV_SVC_OWNER),
         "lifetime": env_value(env, ENV_SVC_LIFETIME), "channel": env_value(env, ENV_SVC_CHANNEL),
         "address": env_value(env, ENV_SVC_ADDRESS), "host": env_value(env, ENV_SVC_HOST), "kind": env_value(env, ENV_SVC_KIND),
+        "web": env_value(env, ENV_SVC_WEB),
     })
 }
 

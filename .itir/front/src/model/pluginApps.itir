@@ -57,7 +57,7 @@ fn watchAppEvents() {
   role: services.onServiceMessage·onServiceState 를 한 번 구독해 앱 것만 받는다 — message(workspace 단위)는 `<plugin>/<app>` 구독자에게(핸들러 예외는 console.error 로 격리), state(serviceKind app)는 started 면 wakePlugins(`app:<id>`) + emitEvent(app.started), stopped 면 emitEvent(app.stopped) + urlPending·urlKnown 정리 + 그 백엔드에서 closeUrlApp, 그리고 onAppState 구독자에게. message 에 문자열 url 이 있으면 urlKnown 에 적고 urlPending 의 세션이 있으면 그 세션에 openUrlApp
 }
 export fn createServicesApi(rec) -> PluginServices {
-  role: api.services (ticket background-service, 와이어 v33) — 플러그인 레코드로 닫는다 (매니페스트 services[] 를 레코드에서 바로 — activate 중에도). start(attach-or-start)·stop·list(이 플러그인의 kind service 만)·send·connect(띄우지 않고 붙기)·open(start 뒤 connect = services.openService). opts.owner 는 card 단위의 카드 id. cwd 기본값: 선언의 cwd, 없으면 workspace·card 는 생략(데몬이 세션 root), machine 은 backendCwd(플러그인 backend/ — 원격이면 올린 사본)
+  role: api.services (ticket background-service, 와이어 v33) — 플러그인 레코드로 닫는다 (매니페스트 services[] 를 레코드에서 바로 — activate 중에도). start(attach-or-start)·stop·list(이 플러그인의 kind service 만)·send·connect(띄우지 않고 붙기)·open(start 뒤 connect = services.openService)·onMessage(연결 없는 선구독). opts.owner 는 card 단위의 카드 id. start·open 의 opts.command·cwd 는 매니페스트 값 대신(인스턴스별 인자 — 에이전트 카드의 `slcode new <폴더>`, ticket agent-plugin-card 2026-10-04). cwd 기본값: opts.cwd, 선언의 cwd, 없으면 workspace·card 는 생략(데몬이 세션 root), machine 은 backendCwd(플러그인 backend/ — 원격이면 올린 사본). onMessage(id, cb, {owner}) 는 services.onServiceMessage 를 좌표(플러그인·서비스·unit·owner, 활성 백엔드)로 걸러 start 전에도 건다 — 데몬이 start 때 링크해 즉시 방송하므로 open() 뒤 연결 객체의 onMessage 는 첫 줄(동적 URL 통지)을 놓친다
 }
 export fn initPluginApps() {
   role: 부팅 끝(host.ts, 내장 동사·initServices 뒤)에 한 번 — registerAppVerbs + watchAppEvents + installAppCommands

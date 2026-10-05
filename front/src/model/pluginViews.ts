@@ -115,6 +115,7 @@ export interface PluginSidebarEntry extends SidebarItem {
   viewletId: `plugin:${string}`;
   pluginId: string;
   id: string;
+  badge?: string | number | null;
 }
 /** 액티비티바가 그리는 플러그인 항목 (등록 순) */
 export const sidebarItems = reactive([] as PluginSidebarEntry[]);
@@ -288,7 +289,11 @@ export function createSidebarApi(pluginId: string): PluginSidebar {
       const entry: PluginSidebarEntry = { ...item, viewletId, pluginId, id };
       const i = sidebarItems.findIndex((s) => s.viewletId === viewletId);
       if (i === -1) sidebarItems.push(entry);
-      else sidebarItems[i] = entry;
+      else sidebarItems[i] = { ...entry, badge: sidebarItems[i].badge };
+    },
+    setBadge(id, badge) {
+      const s = sidebarEntry(`plugin:${pluginId}/${id}`);
+      if (s) s.badge = badge;
     },
   };
 }

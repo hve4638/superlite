@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue';
-import type { EditorGroup, SplitSide } from '../../model/editors';
+import type { DeckTab, EditorGroup, SplitSide } from '../../model/editors';
 import { cardBarShown } from '../../model/editors';
 import { deferOpenUntilMirror, requestTabsMove } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
@@ -105,6 +105,12 @@ const crumbs = computed(() =>
 // 토글하면 한 행짜리 card 바가 선다
 const deck = computed(() => (active.value?.kind === 'deck' ? active.value : null));
 const cardActive = computed(() => deck.value !== null);
+// 활성 덱 + iframe 카드(url·plugin)를 가진 덱은 비활성이어도 본문을 마운트한 채 숨긴다 — v-if 로 갈면 탭을 넘길 때마다
+// iframe 이 파괴되어 처음부터 다시 로드된다 (agent-plugin-card, 사용자 2026-10-04). ponytail: 그 덱의 다른 카드(monaco·터미널)도
+// 숨은 채 살아 있다, 무거우면 iframe 카드만 따로 들어 올리는 층으로
+const keptDecks = computed(() =>
+  props.group.tabs.filter((t): t is DeckTab => t.kind === 'deck' && (t === deck.value || t.cards.tabs.some((c) => c.kind === 'url' || c.kind === 'plugin'))),
+);
 // 포커스·커서를 소유하는 그룹 — 활성 세션의 활성 그룹만 (배경 세션의 편집기가 포커스·상태바 커서를 뺏지 않게)
 const groupActive = computed(() => scope.active() && editors.activeGroupId === props.group.id);
 
@@ -137,7 +143,7 @@ const SHORTCUTS = [
       <ProgressBar v-if="leaf && editors.slowTabs.has(leaf.id)" />
       <div class="body-row">
         <TabBody v-show="!cardActive" :holder="group" :group-id="group.id" :active="groupActive && !cardActive" @focus="focusGroup" />
-        <TabBody v-if="deck" :key="deck.id" :holder="deck.cards" :group-id="group.id" :active="groupActive" @focus="focusGroup" />
+        <TabBody v-for="d in keptDecks" v-show="d === deck" :key="d.id" :holder="d.cards" :group-id="group.id" :active="groupActive && d === deck" @focus="focusGroup" />
         <CardList v-if="active && cardBarShown(active)" :tab="active" :group-id="group.id" />
       </div>
       <div v-if="!group.tabs.length" class="watermark">

@@ -78,6 +78,14 @@ function iconTab(tab: Tab): Tab {
 function dirtyOf(tab: Tab): boolean {
   return tab.kind === 'deck' ? tab.cards.tabs.some((c) => c.dirty) : tab.dirty;
 }
+/** 플러그인 뷰 배지 (ctx.setBadge) — 덱이면 활성 card, 없으면 배지를 든 아무 card (single 덱으로 감싼 플러그인 카드도 보이게, ticket agent-plugin-card) */
+function badgeOf(tab: Tab): string | undefined {
+  if (tab.kind === 'plugin') return tab.badge;
+  if (tab.kind !== 'deck') return undefined;
+  const badge = (c: Tab | undefined) => (c?.kind === 'plugin' ? c.badge : undefined);
+  const active = tab.cards.tabs.find((c) => c.id === tab.cards.activeTabId);
+  return badge(active) ?? tab.cards.tabs.map(badge).find((b) => b);
+}
 
 // 같은 이름의 탭이 그룹에 여럿이면 구분용 디렉토리 힌트를 붙인다 (VS Code 동일). 덱(multi)·이름을 붙인 탭은 경로가 없어 대상 밖
 const descriptions = computed(() => {
@@ -331,8 +339,8 @@ function onForeignDrop(e: DragEvent) {
           @dblclick.stop
         />
         <span v-else class="tab-label">{{ tabTitle(tab) }}</span>
-        <!-- 플러그인 뷰의 상태 배지 (ctx.setBadge, ticket plugin-views) -->
-        <span v-if="tab.kind === 'plugin' && tab.badge" class="tab-badge">{{ tab.badge }}</span>
+        <!-- 플러그인 뷰의 상태 배지 (ctx.setBadge, ticket plugin-views) — 덱은 card 의 것을 모아 (ticket agent-plugin-card) -->
+        <span v-if="badgeOf(tab)" class="tab-badge">{{ badgeOf(tab) }}</span>
         <!-- 상태 점 요약 (ticket agent-hooks-status): 탭 자신 + 카드들의 노랑/초록, 바닥 신호(벨·활동)는 터미널 탭 자신 것만 -->
         <TerminalBadge :inst="tab.kind === 'terminal' ? terminals.list.find((t) => t.id === tab.term) : deckInst(tab)" :dot="tabDot(tab)" />
         <span v-if="descriptions.get(tab.id)" class="tab-description">{{ descriptions.get(tab.id) }}</span>

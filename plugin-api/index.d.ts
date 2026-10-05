@@ -99,6 +99,11 @@ export interface PluginServiceDef {
   /** 작업 폴더 (데몬 머신의 절대 경로). 없으면 workspace·card 는 워크스페이스 root, machine 은 플러그인의 backend/ (원격 세션이면
    *  원격에 올린 사본) */
   cwd?: string;
+  /** 웹 화면을 내는 서비스 (ticket plugin-service-web) — 데몬이 웹 소켓 주소(unix 는 uds 경로, Windows 는 127.0.0.1:포트)를 정해
+   *  SUPERLITE_SERVICE_WEB 로 넘기고, 서비스는 그 주소에 HTTP(·WebSocket) 서버를 연다. 화면은 ServiceConnection.webUrl() 의 주소를
+   *  iframe 에 넣는다 — superlite 연결 하나로 닿으므로 포트를 따로 열지 않는다. 기본 통로(channel)와 별개라 stdio 서비스도 쓴다.
+   *  서비스 웹은 경로 접두사 아래에서 돌아야 한다 (상대 경로만 — `/` 로 시작하는 주소는 superlite 쪽으로 간다) */
+  web?: boolean;
 }
 
 /** 살아 있는 서비스 하나 — id 는 tmux 세션 id (Windows 폴백은 "pid:N"), name 은 세션 이름, root 는 기동한 워크스페이스, owner 는
@@ -119,6 +124,8 @@ export interface ServiceInfo {
   connected: boolean;
   /** unix ms */
   created: number;
+  /** 웹 소켓이 있는가 (PluginServiceDef.web) */
+  web: boolean;
 }
 
 /** 서비스 연결 — 소켓 통로면 write·onData, stdio 통로면 send·onMessage. close 는 detach (서비스는 산다). onClose 는 서비스 종료·
@@ -131,6 +138,10 @@ export interface ServiceConnection {
   onMessage(cb: (message: unknown) => void): () => void;
   onClose(cb: (error: string | null) => void): () => void;
   close(): Promise<void>;
+  /** 웹 서비스(PluginServiceDef.web)의 화면 주소 — iframe src 로 쓴다. superlite 의 /svc 입구가 이 연결의 세션을 타고 서비스 웹
+   *  소켓에 잇는다 (웹 모드·원격 모두 superlite 연결 하나). 주소에 든 토큰은 이 연결이 닫히거나(close·card 제거) 서비스가 멈추거나
+   *  세션 연결이 끊기면 폐기된다 — 다시 붙으면 새로 받는다. 같은 연결에서는 같은 주소를 돌려준다 */
+  webUrl(): Promise<string>;
 }
 
 /** owner 는 unit 이 card 일 때의 카드 id (플러그인 탭이면 `plugin:<pluginId>/<viewId>[:key]`) */
@@ -138,10 +149,17 @@ export interface ServiceOptions {
   owner?: string;
 }
 
+/** start·open 전용 — 매니페스트의 command·cwd 대신 쓸 값. 인스턴스마다 인자가 다른 서비스(폴더·세션 id 등)를 위한 자리.
+ *  attach-or-start 라 이미 돌고 있으면 무시된다 (ticket agent-plugin-card, 2026-10-04) */
+export interface ServiceStartOptions extends ServiceOptions {
+  command?: string;
+  cwd?: string;
+}
+
 /** api.services — id 는 이 플러그인 매니페스트 services[].id. 활성 세션의 데몬(원격이면 원격)에 띄운다 */
 export interface PluginServices {
   /** attach-or-start — 이미 돌면 그것(started false), 없으면 띄운다 */
-  start(id: string, opts?: ServiceOptions): Promise<ServiceInfo & { started: boolean }>;
+  start(id: string, opts?: ServiceStartOptions): Promise<ServiceInfo & { started: boolean }>;
   stop(id: string, opts?: ServiceOptions): Promise<void>;
   /** 이 플러그인의 살아 있는 서비스 (앱 제외) */
   list(): Promise<ServiceInfo[]>;
@@ -150,7 +168,10 @@ export interface PluginServices {
   /** 떠 있는 서비스에 붙는다 (띄우지 않는다) — 준비될 때까지 기다린다: stdio 는 헬퍼 연결, 소켓은 접속 성공 (timeoutMs 기본 10초) */
   connect(id: string, opts?: ServiceOptions & { timeoutMs?: number }): Promise<ServiceConnection>;
   /** start 뒤 connect — 대부분의 플러그인은 이것 하나로 쓴다 */
-  open(id: string, opts?: ServiceOptions & { timeoutMs?: number }): Promise<ServiceConnection>;
+  open(id: string, opts?: ServiceStartOptions & { timeoutMs?: number }): Promise<ServiceConnection>;
+  /** stdio 서비스의 메시지를 연결 없이 구독한다 — start·open 전에 걸어 두면 기동 직후의 첫 줄(동적 URL 통지 등)을 놓치지 않는다.
+   *  연결 객체의 onMessage 는 open 이 끝난 뒤에야 걸 수 있어 그 사이의 메시지를 받지 못한다. 반환은 해제 함수 */
+  onMessage(id: string, cb: (message: unknown) => void, opts?: ServiceOptions): () => void;
 }
 
 export type Severity = 'info' | 'warning' | 'error';
@@ -241,9 +262,10 @@ export interface PluginViewCtx {
   tabId: string | null;
   /** 열 때 준 state (복원이면 저장돼 있던 것). 없으면 undefined */
   state: unknown;
-  /** 탭의 state 교체 — 세션 전환·재실행 뒤 복원 때 같은 값이 mount 의 ctx.state 로 돌아온다. JSON 으로 저장되므로 JSON 값만 */
+  /** 탭의 state 교체 — 세션 전환·재실행 뒤 복원 때 같은 값이 mount 의 ctx.state 로 돌아온다. 보존 card 는 보관소에도 적혀 Sessions 뷰로
+   *  다시 열 때도 이 값이다 (모든 브라우저가 같이 본다 — 브라우저마다 다른 값은 넣지 않는다, 바뀔 때마다 데몬 요청이라 자주 부르지 않는다). JSON 으로 저장되므로 JSON 값만 */
   setState(state: unknown): void;
-  /** 탭·카드 제목 */
+  /** 탭·카드 제목 — 보존 card 는 보관소에도 (다시 열 때의 제목) */
   setTitle(title: string): void;
   /** 탭·카드 아이콘 — codicon 이름 (`table` → codicon-table). 기본 extensions */
   setIcon(codicon: string): void;
@@ -318,6 +340,8 @@ export interface SidebarItem {
 /** plugin-views — 액티비티바 항목 + 사이드바 뷰릿. 뷰릿 id 는 `plugin:<pluginId>/<id>` */
 export interface PluginSidebar {
   register(id: string, item: SidebarItem): void;
+  /** 액티비티바 아이콘의 배지 (null 이면 지움) — 내장 Terminals 의 개수 배지와 같은 자리 */
+  setBadge(id: string, badge: string | number | null): void;
 }
 
 /** 설정 항목 하나 — 설정 탭의 플러그인 절에 폼으로 그려진다. 값은 plugin-storage 의 `$settings` 키에 저장 (사용자 확정 2026-09-24) */

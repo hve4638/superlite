@@ -404,6 +404,15 @@ export function createDecks(
       ...(key !== undefined ? { key } : {}), ...(card.state !== undefined ? { state: card.state } : {}), ...(card.icon !== undefined ? { icon: card.icon } : {}),
     }).catch((e: unknown) => notify('error', `Register card: ${errText(e)}`));
   }
+  /** 보존 플러그인 card 의 state·제목을 보관소 desc 에 (ctx.setState·setTitle) — Sessions 뷰로 다시 열거나 다른 자리에서 붙여도 마지막
+   *  값으로 선다. desc 는 통째로 교체되어 합쳐 보낸다. ponytail: 등록 응답 전의 바꿈은 등록 desc 에 실린 값까지만 남는다 */
+  function updatePluginDesc(card: PluginTab, patch: { state?: unknown; title?: string }): void {
+    const sid = sidOf(card);
+    const sc = sid !== undefined ? store.cards.get(sid) : undefined;
+    if (!store.live || sid === undefined || !sc || !backend.storeCardUpdate) return;
+    if (Object.entries(patch).every(([k, v]) => JSON.stringify(sc.desc[k]) === JSON.stringify(v))) return; // 같은 값이면 RPC 를 내지 않는다
+    void backend.storeCardUpdate(sid, { desc: { ...sc.desc, ...patch } }).catch((e: unknown) => console.warn(`storeCardUpdate 실패: ${errText(e)}`));
+  }
   function deckPlaceOf(card: Card): Place | null {
     for (const g of editorsM.editors.groups) {
       for (const t of g.tabs) if (t.kind === 'deck' && t.cards.tabs.includes(card)) return { groupId: g.id, tab: t };
@@ -644,7 +653,7 @@ export function createDecks(
   }
 
   return {
-    store, load, places, sidOf, preserved, removeCard, closeDeck, pushOrder, openDeck, preservePluginCard, sharedFor,
+    store, load, places, sidOf, preserved, removeCard, closeDeck, pushOrder, openDeck, preservePluginCard, updatePluginDesc, sharedFor,
     deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard,
   };
 }

@@ -38,13 +38,13 @@ fn all_recs() -> Rec[] {
   role: 원장 전부 — tmux 면 list_apps(root 무관)에서 EXITED 를 뺀 것, 폴백은 CHILDREN
 }
 fn rec_of(item) -> Rec? {
-  role: tmux::list_apps 항목 → Rec. 선언이 없는 세션은 v30 앱 (workspace·persistent·stdio·kind app, 제어 소켓 없음 — 붙을 수 없어 connected false)
+  role: tmux::list_apps 항목 → Rec. 선언이 없는 세션은 v30 앱 (workspace·persistent·stdio·kind app, 제어 소켓 없음 — 붙을 수 없어 connected false) web 칸(ENV_SVC_WEB, `/` 시작이면 uds)도 읽는다
 }
 export fn request(method, p, root, sessions, tx) -> result {
   role: 프론트 요청 디스패치 (와이어 v33) — serviceStart → start, serviceStop → stop, serviceRelease{owner} → 그 카드의 owned 서비스 전부 stop·{stopped}, serviceList{all?} → 원장(링크 없는 것은 ensure_link) 중 이 세션에 보이는 것(machine 은 어디서나), serviceSend → stdio stdin, serviceConnect → connect, serviceWrite{conn,data} → 소켓 쓰기, serviceDisconnect{conn} → drop_conn(detach)
 }
 fn start(p, root, sessions) -> item_and_started {
-  role: attach-or-start — 키 잠금 아래 원장 대조, 있으면 {…, started:false}. 없으면 cwd(없으면 이 세션 root)·channel 검사 뒤 세션 환경(ENV_ROOT·ENV_APP·ENV_CMD·ENV_SVC_*·SUPERLITE_SOCK·ENV_APP_URL?)을 -e 로 실어 `<자기 exe> --service-host` 를 첫 pane 명령으로 하는 세션(이름 app_session_name — 앱이면 `app …`, 서비스면 `svc …`)을 만들고 헬퍼가 제어 소켓을 열 때까지 백그라운드로 링크를 시도한다. tmux 가 아니면 spawn_fallback. transient 는 기동 직후 유예 판정, started 방송
+  role: attach-or-start — 키 잠금 아래 원장 대조, 있으면 {…, started:false}. 없으면 cwd(없으면 이 세션 root)·channel 검사 뒤 세션 환경(ENV_ROOT·ENV_APP·ENV_CMD·ENV_SVC_*·SUPERLITE_SOCK·ENV_APP_URL?)을 -e 로 실어 `<자기 exe> --service-host` 를 첫 pane 명령으로 하는 세션(이름 app_session_name — 앱이면 `app …`, 서비스면 `svc …`)을 만들고 헬퍼가 제어 소켓을 열 때까지 백그라운드로 링크를 시도한다. tmux 가 아니면 spawn_fallback. transient 는 기동 직후 유예 판정, started 방송 web(와이어 v37, ticket plugin-service-web)이면 웹 소켓 주소를 정한다(web_address — unix 는 svc/ 폴더의 짧은 uds, Windows 는 127.0.0.1 빈 포트) — ENV_SVC_WEB 로 서비스에 넘기고 원장에 남는다. 기본 통로와 별개
 }
 fn stop(rec, sessions) {
   role: 링크를 먼저 지우고(뒤따르는 exit 가 stopped 를 두 번 방송하지 않게) Kill 을 보낸 뒤 tmux kill-session (헬퍼가 죽어 있어도 pane 이 남지 않게), 연결 전부 serviceClosed, stopped 방송. 락 가드를 if let 임시값으로 두지 않는다 — await 를 건너면 Send 가 깨진다
@@ -53,7 +53,7 @@ fn arm_transient(key, delay, sessions) {
   role: delay 뒤 연결 0 이고 아직 돌면(transient) stop
 }
 fn connect(p, root, sessions, tx) -> conn {
-  role: serviceConnect{…, timeout?} — 준비될 때까지 100ms 간격 시도(stdio 는 링크, uds·tcp 는 접속), 1초마다 원장 재확인(사라지면 즉시 에러), 상한 초과는 에러. 반환 {conn, channel}
+  role: serviceConnect{…, timeout?} — 준비될 때까지 100ms 간격 시도(stdio 는 링크, uds·tcp 는 접속), 1초마다 원장 재확인(사라지면 즉시 에러), 상한 초과는 에러. 반환 {conn, channel} web(와이어 v37)이면 기본 통로 대신 원장의 웹 소켓에 붙는다 (relay /svc 입구) — 웹 소켓이 없는 서비스는 에러
 }
 fn pump(conn, stream, rec, tx) {
   role: 소켓 연결 중계 — 읽은 바이트는 주인에게 serviceData{conn,data(base64)}, 쓰기 채널은 소켓으로. 서비스 쪽이 닫으면 serviceClosed{conn,error?}

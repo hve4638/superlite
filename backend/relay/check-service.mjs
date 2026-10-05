@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import http from 'node:http';
 
 const deadline = setTimeout(() => {
   console.error('check timeout (120s)');
@@ -36,6 +37,18 @@ writeFileSync(
   `import readline from 'node:readline';
 console.log('not json — pane log');
 readline.createInterface({ input: process.stdin }).on('line', (l) => console.log(JSON.stringify({ echo: JSON.parse(l) })));
+`,
+);
+// 기동 즉시 JSON 한 줄(hello) — 첫 줄이 링크 경합에 사라지지 않는지 (slcode --stdio resume 프록시가 이 꼴)
+writeFileSync(join(svcDir, 'hello.mjs'), `setTimeout(() => console.log(JSON.stringify({ hello: process.pid })), Number(process.env.DELAY || 0)); setInterval(() => {}, 1000);\n`);
+// 웹 서비스 (ticket plugin-service-web) — 데몬이 정한 SUPERLITE_SERVICE_WEB 에 HTTP. 본문은 받은 경로와 쿠키 유무, Upgrade 는 101 뒤 echo
+writeFileSync(
+  join(svcDir, 'web.mjs'),
+  `import http from 'node:http'; import fs from 'node:fs';
+const addr = process.env.SUPERLITE_SERVICE_WEB; try { fs.unlinkSync(addr); } catch {}
+const s = http.createServer((q, r) => r.end('path:' + q.url + ' cookie:' + (q.headers.cookie ? 'yes' : 'no')));
+s.on('upgrade', (q, sock) => { sock.write('HTTP/1.1 101 Switching Protocols\\r\\nUpgrade: echo\\r\\nConnection: Upgrade\\r\\n\\r\\n'); sock.pipe(sock); });
+s.listen(addr);
 `,
 );
 const env = {
@@ -184,6 +197,18 @@ try {
   await a.call('serviceStop', { ...st });
   console.log('ok  stdio 통로');
 
+  // 7b. 기동 즉시 나온 첫 줄 — start 의 링크 태스크와 connect 가 동시에 붙어도 잃지 않는다 (링크 경합으로 hello 가 사라졌다)
+  // 프런트처럼 connect 와 serviceList(모든 서비스에 링크 시도)를 겹쳐 보낸다 — 헬퍼가 listen 을 연 순간 두 링크가 겹치도록 10ms 간격으로. 첫 줄은 기동 뒤 0~300ms
+  for (let i = 0; i < 12; i++) {
+    const hs = { plugin: 'check', service: `hello${i}`, unit: 'workspace' };
+    await a.call('serviceStart', { ...hs, command: `DELAY=${(i % 6) * 60} node hello.mjs`, cwd: svcDir });
+    const spam = (async () => { for (let t = 0; t < 60; t++) { void a.call('serviceList', {}); await sleep(10); } })();
+    await Promise.all([a.call('serviceConnect', { ...hs }), spam]);
+    await until(() => a.events.some((e) => e.event === 'serviceMessage' && e.service === hs.service && e.message?.hello), `hello${i} 첫 줄`, 5000);
+    await a.call('serviceStop', { ...hs });
+  }
+  console.log('ok  기동 즉시 나온 첫 줄도 도착');
+
   // 8. transient — 마지막 연결이 끊기고 유예(10s) 뒤 끝난다
   const tr = { plugin: 'check', service: 'tr', unit: 'workspace' };
   await a.call('serviceStart', { ...tr, command: 'node echo.mjs', cwd: svcDir, lifetime: 'transient', channel: 'uds', address: 'tr.sock' });
@@ -202,6 +227,30 @@ try {
   assert.deepStrictEqual(left.map((s) => s.owner), ['%2']);
   await a.call('serviceStop', card('%2'));
   console.log('ok  card 단위 owned 는 release 로 끝난다');
+
+  // 10. 서비스 웹 입구 /svc (ticket plugin-service-web) — web 서비스는 데몬이 정한 소켓에 HTTP 를 열고, relay 가 세션 /ws 를 타고 잇는다
+  const web = { plugin: 'check', service: 'web', unit: 'workspace' };
+  const rw = await a.call('serviceStart', { ...web, command: 'node web.mjs', cwd: svcDir, web: true });
+  assert.strictEqual(rw.web, true, '목록에 web');
+  const base = `http://127.0.0.1:${port}`;
+  const open = await fetch(`${base}/svc/open?session=svc-c&plugin=check&service=web&unit=workspace`, { method: 'POST' });
+  const { path } = await open.json();
+  assert.match(path, /^\/svc\/[0-9a-f]{48}\/$/);
+  let got;
+  await until(async () => (got = await fetch(`${base}${path}x/y?q=1`, { headers: { cookie: 'superlite_auth=z' } })).ok, '웹 서비스 응답', 10000);
+  assert.strictEqual(await got.text(), 'path:/x/y?q=1 cookie:no', '접두사를 떼고 쿼리는 두며 쿠키는 넘기지 않는다');
+  assert.strictEqual(got.headers.get('referrer-policy'), 'no-referrer');
+  const echoed = await new Promise((res, rej) => {
+    const req = (http).request(`${base}${path}ws`, { headers: { connection: 'Upgrade', upgrade: 'echo' } });
+    req.on('upgrade', (_r, sock) => { sock.once('data', (d) => { res(d.toString()); sock.destroy(); }); sock.write('ping'); });
+    req.on('error', rej);
+    req.end();
+  });
+  assert.strictEqual(echoed, 'ping', 'Upgrade 뒤 양방향');
+  assert.strictEqual((await fetch(`${base}/svc/${'0'.repeat(48)}/`)).status, 404, '모르는 토큰');
+  await a.call('serviceStop', { ...web });
+  await until(async () => (await fetch(`${base}${path}`)).status === 404, 'stop 뒤 토큰 폐기', 5000);
+  console.log('ok  서비스 웹 입구 /svc');
 
   a.ws.close();
   console.log('check-service: 전부 통과');
