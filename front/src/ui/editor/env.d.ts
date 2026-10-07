@@ -20,3 +20,10 @@ declare module 'monaco-editor/languages/definitions/markdown/markdown' {
   export const language: languages.IMonarchLanguage;
   export const conf: languages.LanguageConfiguration;
 }
+// 임시 진단 (ticket monaco-keyboard-dead, keyDiag.ts) — 전역 IME 플래그(chord 대기 중 꺼진다)와 EditContext 등록부
+declare module 'monaco-editor/base/common/ime' {
+  export const IME: { readonly enabled: boolean; onDidChange(cb: () => void): unknown };
+}
+declare module 'monaco-editor/editor/browser/controller/editContext/native/nativeEditContextRegistry' {
+  export const NativeEditContextRegistry: { get(ownerID: string): unknown };
+}

@@ -7,6 +7,7 @@ import { useSessionScope } from './sessionScope';
 import { EDITOR_OPTIONS, modelFor, monaco, originalModelFor, revisionModelFor } from './monaco';
 import { EDITOR_FONT_SIZE } from '../../theme/fonts';
 import { bindVim } from './vim';
+import { trackEditorKeys } from './keyDiag';
 
 // holder 는 그룹 또는 덱(카드 목록) — active 는 이 목록이 포커스·커서를 소유하는가 (TabBody 가 계산, ticket terminal-tab-panes)
 const props = defineProps<{ holder: TabHolder; active: boolean }>();
@@ -27,9 +28,12 @@ let codeEditor: monaco.editor.IStandaloneCodeEditor | null = null;
 let diffEditor: monaco.editor.IStandaloneDiffEditor | null = null;
 // vim 모드(ticket editor-vim-mode) — 코드 편집기만, diff 는 대상 밖. 해제는 언마운트에서
 let unbindVim: (() => void) | null = null;
+// 임시 진단 (ticket monaco-keyboard-dead) — 키 입력 무반응 감지(keyDiag). 해제는 언마운트에서
+const keyDiags: { dispose(): void }[] = [];
 
 // 뷰 옵션 — 자동 줄바꿈은 활성 탭 단위(탭 override 또는 언어별 설정 기본값, editors.wordWrapOf — ticket user-settings),
-// 편집기 줌은 공통(상태바 배율 — 기본 14px 에 퍼센트 적용, lineHeight 는 미지정이라 monaco 가 글꼴에 맞춰 다시 계산한다)
+// 편집기 줌은 공통(상태바 배율 — 기본 14px 에 퍼센트 적용, lineHeight 는 미지정이라 monaco 가 글꼴에 맞춰 다시 계산한다).
+// editContext 는 임시 입력 방식 A/B (ticket monaco-keyboard-dead, editors.toggleEditorEditContext)
 const wrapOn = computed(() => {
   const t = active.value;
   return t !== null && (t.kind === 'file' || t.kind === 'diff') ? wordWrapOf(t) : false;
@@ -37,9 +41,10 @@ const wrapOn = computed(() => {
 const wrapOpt = () => ({
   wordWrap: wrapOn.value ? 'on' : 'off',
   fontSize: Math.round((EDITOR_FONT_SIZE * editorView.zoom) / 100),
+  editContext: editorView.editContext,
 } as const);
 // 변경을 이 그룹의 편집기 둘에 반영 — 생성 시점 값은 각 ensure 가 넣는다
-watch(() => [wrapOn.value, editorView.zoom], () => {
+watch(() => [wrapOn.value, editorView.zoom, editorView.editContext], () => {
   codeEditor?.updateOptions(wrapOpt());
   diffEditor?.updateOptions(wrapOpt());
 });
@@ -70,6 +75,7 @@ function ensureCodeEditor(): monaco.editor.IStandaloneCodeEditor {
     // WHY: monaco 는 F1 을 자체 커맨드 팔레트에 바인딩한다 — 워크벤치 팔레트로 대체
     codeEditor.addCommand(monaco.KeyCode.F1, () => openQuickInput('commands'));
     unbindVim = bindVim(() => codeEditor);
+    keyDiags.push(trackEditorKeys(codeEditor, 'code'));
   }
   return codeEditor;
 }
@@ -84,6 +90,7 @@ function ensureDiffEditor(): monaco.editor.IStandaloneDiffEditor {
       }
     });
     modified.addCommand(monaco.KeyCode.F1, () => openQuickInput('commands'));
+    keyDiags.push(trackEditorKeys(modified, 'diff'));
   }
   return diffEditor;
 }
@@ -216,6 +223,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   // WHY: 모델은 모듈 캐시(다른 그룹과 공유)라 남기고, 에디터 인스턴스만 정리한다
   unbindVim?.();
+  for (const d of keyDiags) d.dispose();
   codeEditor?.dispose();
   diffEditor?.dispose();
 });

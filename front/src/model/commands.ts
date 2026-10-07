@@ -1,7 +1,7 @@
 import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
-import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag } from './editors';
+import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag, toggleEditorEditContext } from './editors';
 import {
   createScratchTerminal,
   createTerminal,
@@ -25,6 +25,7 @@ import { toggleVimMode, vimAvailable } from './nvim';
 import { forwardSupported } from './forward';
 import { ctx } from './ctx';
 import { closeTabOrDeck } from './decks';
+import { notify } from './notifications';
 
 export interface Command {
   id: string;
@@ -352,6 +353,16 @@ export function setupCommands(): void {
           nativeMoveFocus = on === true;
           pushImeDiag(`==== native MoveFocus fix ${on === null ? 'n/a' : on ? 'ON' : 'OFF'} ${new Date().toISOString().slice(11, 23)} ====`);
         });
+    },
+  });
+  // 임시 (ticket monaco-keyboard-dead) — Monaco 입력 방식 EditContext↔textarea A/B. 원인 확정 뒤 지운다
+  register({
+    id: 'developer.toggleEditorEditContext',
+    title: 'Developer: Toggle Editor EditContext',
+    run: () => {
+      const on = toggleEditorEditContext();
+      pushImeDiag(`==== editor EditContext ${on ? 'ON' : 'OFF (textarea)'} ${new Date().toISOString().slice(11, 23)} ====`);
+      notify('info', `Editor input: ${on ? 'EditContext' : 'textarea'}`);
     },
   });
   // 임시 (ticket url-tab-slow-first-load) — editors.urlDiag 를 클립보드로

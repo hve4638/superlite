@@ -281,6 +281,9 @@ export fn setEditorZoom(percent) {
 export fn stepEditorZoom(dir) {
   role: 한 단계(EDITOR_ZOOM_STEP) 확대·축소 — 팔레트 'View: Editor Font Zoom In/Out' 용
 }
+export fn toggleEditorEditContext() -> bool {
+  role: 임시 (ticket monaco-keyboard-dead) — Monaco 의 입력 방식 A/B 스위치(editorView.editContext). 켬(기본)은 Chromium EditContext, 끔은 종전 textarea. Windows 실기에서 키 입력 전부 무반응 상태의 원인이 EditContext 인지 가르는 용도라 localStorage 에 기억하고, MonacoHost 가 지켜보다 열린 편집기에도 updateOptions 로 바로 적용한다. 새 상태를 돌려준다. 원인 확정 뒤 지운다
+}
 export val previewReloadTick
 export fn reloadPreview(path) {
   role: 프리뷰 수동 갱신 신호 — path 별 tick 증가. 자동 갱신 off 인 프리뷰의 유일한 갱신 통로 (HtmlPreview 가 iframe 을 다시 만든다)

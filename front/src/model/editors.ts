@@ -462,9 +462,11 @@ export function saveWindowZoom(key: string, percent: number): void {
   sessionStorage.setItem(key, String(percent));
   localStorage.setItem(key, String(percent));
 }
+// 임시 (ticket monaco-keyboard-dead) — editorView.editContext 의 기억 키. 원인 확정 뒤 지운다
+const EDIT_CONTEXT_KEY = 'superlite.editContext';
 /** zoom 은 편집기 전용 줌(퍼센트) — 웹뷰 줌(Ctrl+Shift+=, 창 단위)과 별개로 Monaco 글꼴 크기만 바꾼다.
- *  세션 무관·창 단위라 loadWindowZoom 으로 기억한다 */
-export const editorView = reactive({ zoom: loadWindowZoom(EDITOR_ZOOM_KEY) });
+ *  세션 무관·창 단위라 loadWindowZoom 으로 기억한다. editContext 는 임시 A/B 스위치 (toggleEditorEditContext) */
+export const editorView = reactive({ zoom: loadWindowZoom(EDITOR_ZOOM_KEY), editContext: localStorage.getItem(EDIT_CONTEXT_KEY) !== '0' });
 /** 탭의 자동 줄바꿈 — 탭별 override(Alt+Z)가 있으면 그것, 없으면 언어별 설정 기본값 (ticket user-settings).
  *  종전 전역 토글은 폐지 — 새 탭은 항상 설정값으로 시작한다 (사용자 결정 2026-09-12) */
 export function wordWrapOf(tab: FileTab | DiffTab): boolean {
@@ -504,6 +506,13 @@ export function setEditorZoom(percent: number): void {
 }
 export function stepEditorZoom(dir: 1 | -1): void {
   setEditorZoom(editorView.zoom + dir * EDITOR_ZOOM_STEP);
+}
+/** 임시 (ticket monaco-keyboard-dead) — Monaco 입력 방식 A/B: 켬(기본)은 Chromium EditContext, 끔은 종전 textarea.
+ *  Windows 실기의 키 입력 전부 무반응이 EditContext 탓인지 가른다. MonacoHost 가 지켜보다 열린 편집기에도 바로 적용 */
+export function toggleEditorEditContext(): boolean {
+  editorView.editContext = !editorView.editContext;
+  localStorage.setItem(EDIT_CONTEXT_KEY, editorView.editContext ? '1' : '0');
+  return editorView.editContext;
 }
 
 /** 프리뷰 수동 갱신 신호 — path 별 tick. 자동 갱신 off 인 프리뷰가 이걸 보고 iframe 을 다시 만든다 */
