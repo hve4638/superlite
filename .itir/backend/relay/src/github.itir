@@ -1,0 +1,35 @@
+import { client } from './fetch'
+import { manifest_id, name_ok, ref_ok, Found, Src } from './source'
+
+role: GitHub 출처 (source::Kind::Github, ticket plugin-github-install) — 검색어·설치 인자 해석, ref → 커밋, archive 주소, 검색 결과. 설치·업데이트·확인의 공통 흐름은 source.rs. 공개 repo 만(인증 없음). GitHub API(로그인 없이 시간당 60회)는 쓰지 않는다 (사용자 결정 2026-10-06): repo·ref·커밋은 git ref 광고(info/refs), 최신 release 는 releases/latest 리다이렉트, plugin.json 은 raw.githubusercontent.com, 받기는 archive — 모두 API 한도 밖이고 relay 는 git 을 실행하지 않는다(HTTP 만). 검색 결과의 repo 설명만 API 로 한 번 묻고 실패하면 비운다. ref 를 적지 않으면 최신 release 태그, release 가 없으면 기본 브랜치 (사용자 결정 2026-10-05 — slcode 처럼 소스와 바이너리가 release 태그로 짝지어지는 플러그인)
+
+val WEB
+export fn parse_src(s) -> Src {
+  role: 입력 한 줄 → Src. `[github:]owner/repo[/하위 경로][@ref]`(접두사 대소문자 무시)·`https://github.com/owner/repo[.git]`·`https://github.com/owner/repo/tree/<ref>[/하위 경로]`(이 꼴의 ref 는 `/` 없는 것만). owner·name 은 영숫자·-·_·., ref 는 거기에 `/`·`+` (`..`·선행 `/`·`-`·끝 `/` 거부), path 는 `.`·`..`·빈 조각·역슬래시 거부 — 실패는 사람이 읽는 사유
+}
+// git ref 광고에서 읽은 것 — head(HEAD symref 의 기본 브랜치)·map(ref 이름 → 커밋, 주석 태그는 ^{} 로 벗긴 커밋)
+type Refs
+fn refs(c, repo) -> Refs? {
+  role: git smart HTTP 의 ref 광고 `github.com/<repo>.git/info/refs?service=git-upload-pack` (git clone 이 처음 묻는 HTTP GET 하나, API 한도 밖). 없는·비공개 repo 는 401·403·404 → None, 그 밖의 실패는 상태 코드 사유
+}
+fn parse_refs(b) -> Refs {
+  role: pkt-line(4자리 16진 길이 + 내용, 0000 은 구분)을 읽는다 — 줄은 `<커밋> <ref 이름>`, 첫 ref 줄의 NUL 뒤 capabilities 의 `symref=HEAD:refs/heads/<기본>` 이 기본 브랜치, `^{}` 줄(주석 태그의 커밋)이 태그 객체를 덮는다
+}
+fn latest_release(repo) -> tag? {
+  role: 최신 release 태그 — `github.com/<repo>/releases/latest` 를 리다이렉트를 따라가지 않고 받아 Location 에서 읽는다(release 가 있으면 `/releases/tag/<태그>`, 없으면 `/releases` → None). API 한도 밖
+}
+fn tag_from_location(loc) -> tag? {
+  role: 리다이렉트 주소 → 태그 (퍼센트 인코딩을 푼다). `/releases/tag/` 가 아니면 None
+}
+export fn resolve(c, repo, ref) -> resolved_and_commit? {
+  role: ref → (받을 ref 이름, 40자 커밋), API 없이. refs 가 None 이면 None. 빈 ref 는 latest_release, 없으면 기본 브랜치(빈 repo 면 None). 이름은 refs/heads → refs/tags 순으로 찾고 40자 16진은 커밋 그대로
+}
+export fn archive_url(repo, commit) -> url {
+  role: 그 커밋의 소스 zip — `github.com/<repo>/archive/<커밋>.zip` (codeload 로 302, 최상위 폴더 `<repo>-<커밋>/` 하나)
+}
+export fn lookup(q) -> Found? {
+  role: Plugins 뷰 검색의 GitHub 결과. parse_src 가 못 읽거나 resolve 가 None 이거나 raw.githubusercontent.com/<repo>/<커밋>/(path/)plugin.json 이 없거나 id 가 manifest_id 규칙에 안 맞으면 None — "플러그인이 아니면 안 뜬다" (사용자 결정 2026-10-06). 접속 실패는 Err. 확인에 API 를 쓰지 않는다. repo 설명·정식 이름만 repo_info 로
+}
+fn repo_info(c, repo) -> info? {
+  role: 검색 결과의 repo 설명·정식 이름(full_name) — GitHub API 한 번. 실패(한도 초과 등)는 None, 없어도 결과는 뜬다
+}

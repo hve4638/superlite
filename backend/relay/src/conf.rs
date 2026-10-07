@@ -239,14 +239,19 @@ pub fn plugins_dir() -> Option<PathBuf> {
     superlite_common::config_dir().map(|d| d.join("plugins"))
 }
 
+/// 외부 출처(GitHub 등)에서 받은 설치본 안의 출처 기록 파일 — JSON 객체, source 칸이 출처 이름 ("github" 는 github.rs). 이것이 있으면
+/// 제거할 수 있는 설치본이다 (ticket plugin-github-install)
+pub const SOURCE_RECORD: &str = ".superlite-source.json";
+
 /// GET /plugins 응답 항목 — dir 은 절대 경로(파일 끝점의 키), manifest 는 plugin.json 원문, mtime 은 폴더 안 파일들의 최신
-/// 수정 시각(ms, 개발 폴더 폴링용 — 한 단계 하위까지)
+/// 수정 시각(ms, 개발 폴더 폴링용 — 한 단계 하위까지), source 는 출처 기록 원문 객체(설치 폴더만, 해석은 출처별 — 프론트 pluginSources)
 #[derive(Serialize)]
 pub struct PluginEntry {
     pub dir: String,
     pub manifest: String,
     pub mtime: u64,
     pub dev: bool,
+    pub source: Option<serde_json::Value>,
 }
 
 fn mtime_ms(p: &std::path::Path) -> u64 {
@@ -282,7 +287,8 @@ fn newest_mtime(dir: &std::path::Path) -> u64 {
 
 fn plugin_entry(dir: &std::path::Path, dev: bool) -> Option<PluginEntry> {
     let manifest = std::fs::read_to_string(dir.join("plugin.json")).ok()?;
-    Some(PluginEntry { dir: dir.to_string_lossy().into_owned(), manifest, mtime: newest_mtime(dir), dev })
+    let source = if dev { None } else { std::fs::read_to_string(dir.join(SOURCE_RECORD)).ok().and_then(|s| serde_json::from_str(&s).ok()) };
+    Some(PluginEntry { dir: dir.to_string_lossy().into_owned(), manifest, mtime: newest_mtime(dir), dev, source })
 }
 
 /// 설치 폴더의 하위 폴더 전부 + 개발 폴더(plugin.json 이 있으면 그 자체, 없으면 하위 폴더들). plugin.json 이 없는
@@ -392,16 +398,17 @@ pub fn install_bundled(name: &str) -> Result<(), String> {
     })
 }
 
-/// POST /plugins/uninstall — 설치본 폴더 삭제. 동봉 원본에 같은 이름이 있을 때만 (사용자가 직접 둔 플러그인은 이 끝점으로 못
-/// 지운다)
-pub fn uninstall_bundled(name: &str) -> Result<(), String> {
+/// POST /plugins/uninstall — 설치본 폴더 삭제. 동봉 원본에 같은 이름이 있거나 외부 출처 설치본(SOURCE_RECORD 가 있는 폴더, ticket
+/// plugin-github-install)일 때만 — 사용자가 직접 둔 플러그인은 이 끝점으로 못 지운다. 받기·업데이트 중인 폴더는 거부
+pub fn uninstall_plugin(name: &str) -> Result<(), String> {
     let (src, dst) = bundled_paths(name)?;
-    if !src.is_dir() {
-        return Err(format!("내장 플러그인 없음: {name}"));
-    }
     if !dst.is_dir() {
         return Err(format!("설치되지 않음: {name}"));
     }
+    if !src.is_dir() && !dst.join(SOURCE_RECORD).is_file() {
+        return Err(format!("내장·외부 출처 설치본이 아니라 지우지 않는다: {name}"));
+    }
+    let _claim = crate::fetch::claim(&dst).ok_or_else(|| format!("{name} 폴더를 다른 작업(받기·업데이트)이 쓰는 중입니다. 끝난 뒤 다시 시도하세요"))?;
     std::fs::remove_dir_all(&dst).map_err(|e| format!("{}: {e}", dst.display()))
 }
 

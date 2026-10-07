@@ -25,8 +25,11 @@ export fn resolveApp(ref) -> AppDef {
 fn backendCwd(d, sub?) -> cwd {
   role: 원격 세션이면 relay /plugins/deploy 로 sub(기본 backend/)를 올리고 원격 절대 경로를, 로컬이면 `<dir>/<sub>`. api.folder.deploy 도 이것
 }
+export fn readNdjson(res, progress) -> result {
+  role: relay 의 NDJSON 작업 응답(POST /plugins/fetch·/plugins/github/*)을 읽는다 — 진행 줄({phase})은 progress 로, 마지막 줄 {ok: true, …} 가 결과·{error} 는 reject. 시작 전 거부(400·409)는 응답 본문이 사유. 마지막 줄 없이 끝나면 끊김으로 reject. model/plugin 의 GitHub 설치도 쓴다 (ticket plugin-github-install)
+}
 fn runFetch(dir, url, sub, progress) -> result {
-  role: relay POST /plugins/fetch 의 NDJSON 응답을 읽는다 — 진행 줄({phase})은 progress 로, 마지막 줄 {ok, manifest} 가 결과·{error} 는 reject. 시작 전 거부(400·409)는 응답 본문이 사유. 마지막 줄 없이 끝나면 끊김으로 reject
+  role: relay POST /plugins/fetch 를 readNdjson 으로 — 결과는 {manifest}(없으면 null)
 }
 export fn createFolderApi(rec) -> PluginFolder {
   role: api.folder (ticket plugin-fetch-deploy) — 레코드의 폴더(relay 머신 = 호스트). path 는 rec.dir, read 는 relay /plugins/file(404 → null), fetch 는 runFetch — 같은 페이지 안 같은 `<dir>\n<sub>` 는 진행 중인 것에 합친다(fetching 맵, 진행 구독자 집합) — 개발 폴더 플러그인이 받는 도중 재로드돼 다시 불러도 relay 409 를 보지 않게. deploy 는 backendCwd(sub)

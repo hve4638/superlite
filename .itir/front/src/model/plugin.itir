@@ -2,6 +2,7 @@ import { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from 
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews'
 import { createVerbsApi } from './verbs'
 import { createAppsApi, createFolderApi, createServicesApi, platform } from './pluginApps'
+import { checkSourceUpdates, SourceRecord } from './pluginSources'
 import { bindLoader, createEvents, emitEvent } from './pluginBus'
 import { ctx } from './ctx'
 import { activeLeaf, openFile, openFileAt } from './editors'
@@ -22,13 +23,19 @@ export fn pluginsEnabled() -> bool {
   role: relay 가 닿을 때만 (mock·주입 없는 앱 창은 불가)
 }
 export fn loadPlugins() {
-  role: 전체 로드 — 부팅(main.ts 가 loadSettings 뒤)·설정 탭 재로드 버튼·개발 폴더 변경. 이미 로드된 것은 deactivate 뒤 다시 import. 목록 실패는 경고 알림
+  role: 전체 로드 — 부팅(main.ts 가 loadSettings 뒤)·설정 탭 재로드 버튼·개발 폴더 변경. 이미 로드된 것은 deactivate 뒤 다시 import. 목록 실패는 경고 알림. 항목의 source(외부 출처 설치본의 출처 기록)는 PluginRecord.source 로 싣고, 끝에서 pluginSources.checkSourceUpdates 로 새 버전을 확인한다 (ticket plugin-github-install — relay 가 6시간 간격으로 거른다)
 }
 fn fetchBundled() -> BundledRecord[] {
   role: GET /plugins/bundled — 매니페스트 파싱(실패는 error 항목). 끝점 실패는 조용히 빈 목록 (동봉 폴더 없는 개발 실행이 보통)
 }
 export fn setBundledInstalled(name, on) {
-  role: POST /plugins/install|uninstall?name= 뒤 loadPlugins — 설치본이 보통 플러그인으로 list 에 들어오거나 빠진다. 실패는 throw (Plugins 뷰가 알림)
+  role: POST /plugins/install|uninstall?name= 뒤 loadPlugins — 설치본이 보통 플러그인으로 list 에 들어오거나 빠진다. 실패는 relay 본문(사유 문장) 그대로 throw — 상태 코드는 붙이지 않는다 (Plugins 뷰가 알림)
+}
+export fn folderName(rec) -> name {
+  role: 설치본 폴더 이름(dir 의 마지막 조각, / 와 \ 둘 다) — 설치·제거·업데이트의 키
+}
+export fn uninstallPlugin(name) {
+  role: setBundledInstalled(name, false) — relay /plugins/uninstall 은 동봉·외부 출처 설치본을 함께 지운다 (ticket plugin-github-install)
 }
 export fn setPluginEnabled(id, on) {
   role: settings.plugins.disabled 갱신만 — 저장(saveSettings)은 호출측(설정 탭). 끄면 다음 로드부터 제외

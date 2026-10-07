@@ -102,12 +102,10 @@ async function backendCwd(d: { plugin: string; dir: string }, sub = 'backend'): 
  *  재로드될 수 있는데(mtime 폴링), 새 인스턴스가 다시 불러도 relay 의 409(같은 자리 동시 받기 거부)를 보지 않게 */
 const fetching = new Map<string, { listeners: Set<(p: FetchProgress) => void>; done: Promise<{ manifest: unknown }> }>();
 
-/** relay POST /plugins/fetch 의 NDJSON 응답을 읽는다 — 진행 줄은 progress 로, 마지막 줄이 결과 또는 사유 */
-async function runFetch(dir: string, url: string, sub: string, progress: (p: FetchProgress) => void): Promise<{ manifest: unknown }> {
-  const u = backendApiUrl('/plugins/fetch', { dir, sub, url });
-  if (u === null) throw new Error('relay 에 닿을 수 없어 받을 수 없습니다');
-  const res = await fetch(u, { method: 'POST' });
-  if (!res.ok || !res.body) throw new Error((await res.text()) || `받기 실패 (HTTP ${res.status})`);
+/** relay 의 NDJSON 작업 응답(POST /plugins/fetch·/plugins/github/*)을 읽는다 — {phase…} 진행 줄은 progress 로, 마지막 줄
+ *  {ok: true, …} 가 결과, {error} 는 throw */
+export async function readNdjson<P, R>(res: Response, progress: (p: P) => void): Promise<R> {
+  if (!res.ok || !res.body) throw new Error((await res.text()) || `요청 실패 (HTTP ${res.status})`);
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = '';
   for (;;) {
@@ -118,13 +116,21 @@ async function runFetch(dir: string, url: string, sub: string, progress: (p: Fet
       const line = buf.slice(0, nl);
       buf = buf.slice(nl + 1);
       if (!line) continue;
-      const m = JSON.parse(line) as FetchProgress | { ok: true; manifest: unknown } | { error: string };
-      if ('phase' in m) progress(m);
-      else if ('ok' in m) return { manifest: m.manifest ?? null };
+      const m = JSON.parse(line) as { phase?: string; ok?: boolean; error?: string };
+      if (m.phase !== undefined) progress(m as P);
+      else if (m.ok === true) return m as R;
       else throw new Error(m.error);
     }
   }
-  throw new Error('받기가 끝나기 전에 relay 연결이 끊겼습니다');
+  throw new Error('작업이 끝나기 전에 relay 연결이 끊겼습니다');
+}
+
+/** relay POST /plugins/fetch — 진행 줄은 progress 로, 마지막 줄이 결과 또는 사유 */
+async function runFetch(dir: string, url: string, sub: string, progress: (p: FetchProgress) => void): Promise<{ manifest: unknown }> {
+  const u = backendApiUrl('/plugins/fetch', { dir, sub, url });
+  if (u === null) throw new Error('relay 에 닿을 수 없어 받을 수 없습니다');
+  const r = await readNdjson<FetchProgress, { manifest?: unknown }>(await fetch(u, { method: 'POST' }), progress);
+  return { manifest: r.manifest ?? null };
 }
 
 /** api.folder (ticket plugin-fetch-deploy) — 플러그인 레코드의 폴더(relay 머신 = 호스트) */

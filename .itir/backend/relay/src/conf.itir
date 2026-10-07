@@ -1,5 +1,6 @@
 import { config_dir } from '../../common/src'
 import { home_dir } from './ssh'
+import { claim } from './fetch'
 
 role: 클라이언트(이 백엔드 머신) 설정 파일 (ticket config-editors) — tmux 프로필과 ~/.ssh/config. 프론트 편집기 탭이 lib 의 HTTP 끝점으로 읽고 쓴다 (데몬 와이어 밖). tmux 는 `config_dir()/tmux/profiles/<이름>.conf` 여럿 중 `tmux/active` 가 가리키는 하나를 접속 중인 데몬에 적용하는 구조. `default` 는 내장 기본 설정(common TMUX_BASE_CONF) 그 자체 — 읽기 전용, 디스크에 없음, 삭제 불가, 적용하면 데몬에 빈 내용(= 내장값 복귀). 프로필은 default 를 복사해 파생한 완전한 설정이다 (사용자 결정 2026-09-10). 종전 단일 `config_dir()/tmux.conf`(내장값 뒤에 덧붙던 사용자 설정)는 profiles/ 가 처음 만들어질 때 내장값 + 그 내용을 이어 붙인 `migrated` 프로필로 옮기고 active 로 삼는다 (동작 보존). 프로필 이름은 파일 stem — 경로 조작이 안 되게 영숫자·-·_·. 만 (valid_name)
 
@@ -50,8 +51,10 @@ fn write_settings(content) {
 fn plugins_dir() -> path? {
   role: 플러그인 설치 폴더 `config_dir()/plugins` (ticket plugin-core) — 채널별 분리는 config_dir 규칙 그대로
 }
+// 외부 출처(GitHub 등) 설치본 안의 출처 기록 파일 `.superlite-source.json` — JSON 객체, source 칸이 출처 이름("github" 는 github.rs). 있으면 제거할 수 있는 설치본 (ticket plugin-github-install)
+export val SOURCE_RECORD
 class PluginEntry {
-  role: GET /plugins 항목 — dir(절대 경로, 파일 끝점의 키)·manifest(plugin.json 원문, 해석은 프론트 model/plugin)·mtime(폴더 안 파일 최신 수정 시각 ms, 직계 + 한 단계 하위, node_modules 제외 — 개발 폴더 폴링용)·dev
+  role: GET /plugins 항목 — dir(절대 경로, 파일 끝점의 키)·manifest(plugin.json 원문, 해석은 프론트 model/plugin)·mtime(폴더 안 파일 최신 수정 시각 ms, 직계 + 한 단계 하위, node_modules 제외 — 개발 폴더 폴링용)·dev·source(설치 폴더 항목의 SOURCE_RECORD 원문 객체 — 출처별 해석은 프론트 model/pluginSources, 없거나 개발 폴더면 null; ticket plugin-github-install)
 }
 fn list_plugins(dev_dirs) -> entries {
   role: 설치 폴더의 하위 폴더 전부 + 개발 폴더(plugin.json 이 있으면 그 자체, 없으면 하위 폴더들). plugin.json 없는 폴더는 건너뛰고 설치 폴더 부재는 빈 목록
@@ -68,8 +71,8 @@ fn list_bundled() -> entries {
 fn install_bundled(name) {
   role: 동봉 폴더를 `config_dir()/plugins/<name>/` 으로 재귀 복사. 이름은 영숫자·-·_·. 만(구분자·선행 . 거부). 이미 있으면 거부 — 사용자가 고친 설치본을 덮지 않는다. 복사 실패는 반쯤 복사된 폴더를 지운다
 }
-fn uninstall_bundled(name) {
-  role: 설치본 폴더 삭제 — 동봉 원본에 같은 이름이 있을 때만 (사용자가 직접 둔 플러그인은 못 지운다)
+export fn uninstall_plugin(name) {
+  role: 설치본 폴더 삭제 — 동봉 원본에 같은 이름이 있거나 외부 출처 설치본(SOURCE_RECORD 가 있는 폴더, ticket plugin-github-install)일 때만 (사용자가 직접 둔 플러그인은 못 지운다). 받기·업데이트 중인 폴더(fetch::claim 거부)는 사유로 거부
 }
 fn plugin_file_path(dir, rel) -> path {
   role: dir 아래 상대 path — `..`·절대 경로·빈 값(dir 자신)은 거부. /plugins/fetch·deploy 의 sub 도 같은 규칙

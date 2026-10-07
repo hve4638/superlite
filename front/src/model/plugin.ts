@@ -11,6 +11,7 @@ import { reactive } from '@vue/reactivity';
 import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api';
 import { createVerbsApi } from './verbs';
 import { createAppsApi, createFolderApi, createServicesApi, platform } from './pluginApps';
+import { checkSourceUpdates, type SourceRecord } from './pluginSources';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
 import { ctx } from './ctx';
@@ -34,6 +35,8 @@ export interface PluginRecord {
   error?: string;
   /** 폴더 mtime(ms) — 개발 폴더 폴링 비교용 */
   mtime: number;
+  /** 외부 출처(GitHub 등) 설치본의 출처 기록 — 해석은 model/pluginSources (ticket plugin-github-install) */
+  source?: SourceRecord;
 }
 
 /** 설정 탭이 그리는 목록 — 로드 순서(위상 순)대로 */
@@ -49,7 +52,11 @@ export interface BundledRecord {
   error?: string;
 }
 
-export const plugins = reactive({ list: [] as PluginRecord[], bundled: [] as BundledRecord[], loading: false });
+export const plugins = reactive({
+  list: [] as PluginRecord[],
+  bundled: [] as BundledRecord[],
+  loading: false,
+});
 
 interface Loaded {
   mod: PluginModule;
@@ -66,6 +73,7 @@ interface IndexEntry {
   manifest: string;
   mtime: number;
   dev: boolean;
+  source: SourceRecord | null;
 }
 
 async function fetchIndex(): Promise<IndexEntry[]> {
@@ -104,8 +112,18 @@ export async function setBundledInstalled(name: string, on: boolean): Promise<vo
   const url = backendApiUrl(on ? '/plugins/install' : '/plugins/uninstall', { name });
   if (url === null) return;
   const res = await fetch(url, { method: 'POST' });
-  if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`); // 본문이 사유 문장 — 상태 코드는 붙이지 않는다 (출처 Update 실패와 같게)
   await loadPlugins();
+}
+
+/** 설치본 폴더 이름 — 설치·제거·업데이트의 키 (설치 폴더에서는 plugin.json id 와 같다) */
+export function folderName(rec: PluginRecord): string {
+  return rec.dir.split(/[\\/]/).pop() ?? rec.dir;
+}
+
+/** POST /plugins/uninstall?name= 뒤 재로드 — relay 는 동봉·외부 출처 설치본만 지운다 (ticket plugin-github-install). 실패는 throw */
+export async function uninstallPlugin(name: string): Promise<void> {
+  await setBundledInstalled(name, false);
 }
 
 function strList(v: unknown): string[] | null {
@@ -243,10 +261,10 @@ export async function loadPlugins(): Promise<void> {
       try {
         manifest = parseManifest(e.manifest);
       } catch (err) {
-        recs.push({ id: e.dir, version: '', dir: e.dir, dev: e.dev, manifest: { id: '', version: '', main: '' }, status: 'error', error: errText(err), mtime: e.mtime });
+        recs.push({ id: e.dir, version: '', dir: e.dir, dev: e.dev, manifest: { id: '', version: '', main: '' }, status: 'error', error: errText(err), mtime: e.mtime, ...(e.source ? { source: e.source } : {}) });
         continue;
       }
-      const rec: PluginRecord = { id: manifest.id, version: manifest.version, dir: e.dir, dev: e.dev, manifest, status: 'active', mtime: e.mtime };
+      const rec: PluginRecord = { id: manifest.id, version: manifest.version, dir: e.dir, dev: e.dev, manifest, status: 'active', mtime: e.mtime, ...(e.source ? { source: e.source } : {}) };
       if (seen.has(manifest.id)) {
         rec.status = 'error';
         rec.error = `duplicate id "${manifest.id}" (another folder already provides it)`;
@@ -264,6 +282,7 @@ export async function loadPlugins(): Promise<void> {
     for (const r of ordered) if (r.status === 'active') await activateOne(r);
     plugins.list = [...ordered, ...rest];
     plugins.bundled = await fetchBundled();
+    void checkSourceUpdates();
     // 오류는 한 건으로 묶어 알린다 — 플러그인마다 토스트를 내면 상한 3 에 밀려 무엇을 봐야 할지 모른다 (사용자 지적 2026-09-23).
     // 사유는 액티비티바 Plugins 뷰의 Errors 절에 있다
     const failed = plugins.list.filter((r) => r.status === 'error');

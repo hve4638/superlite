@@ -17,28 +17,44 @@ use serde_json::{json, Value};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::mpsc::Sender;
 
-/// 받는 중인 `<dir>/<sub>` — 같은 자리를 둘이 동시에 풀지 않게 (다른 브라우저·창). 같은 페이지 안의 중복은 프론트가 합친다
+/// 작업 중인 자리 — 받기의 `<dir>/<sub>` 와 GitHub 설치·업데이트·제거의 플러그인 폴더 통째(github.rs). 같은 자리나 그 안팎을
+/// 둘이 동시에 건드리지 않게 (다른 브라우저·창, 받는 중인 bin/ 을 업데이트가 옮기는 경우). 같은 페이지 안의 중복은 프론트가 합친다
 static BUSY: Mutex<Option<HashSet<PathBuf>>> = Mutex::new(None);
+
+/// 자리 하나 — 놓이면 BUSY 에서 빠진다
+pub struct Claim(PathBuf);
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        if let Some(s) = BUSY.lock().unwrap().as_mut() {
+            s.remove(&self.0);
+        }
+    }
+}
+
+/// p 자리를 잡는다. 이미 잡힌 자리가 p 이거나 p 의 안·밖이면 None
+pub fn claim(p: &Path) -> Option<Claim> {
+    let mut g = BUSY.lock().unwrap();
+    let s = g.get_or_insert_with(HashSet::new);
+    if s.iter().any(|b| b.starts_with(p) || p.starts_with(b)) {
+        return None;
+    }
+    s.insert(p.to_path_buf());
+    Some(Claim(p.to_path_buf()))
+}
 
 pub enum Refuse {
     Bad(String),
     Busy,
 }
 
-/// 받기 한 건 — 놓이면 BUSY 에서 빠진다
+/// 받기 한 건
 pub struct Job {
     dir: PathBuf,
     target: PathBuf,
     /// 임시 이름의 바탕 (sub 의 `/` → `_`)
     stem: String,
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        if let Some(s) = BUSY.lock().unwrap().as_mut() {
-            s.remove(&self.target);
-        }
-    }
+    _claim: Claim,
 }
 
 /// 인자 검사 + 자리 잡기. dir 은 plugin.json 이 있는 폴더여야 하고 sub 는 그 아래 상대 경로 (conf::plugin_file_path 규칙)
@@ -48,11 +64,9 @@ pub fn begin(dir: &str, sub: &str) -> Result<Job, Refuse> {
     if !dir.join("plugin.json").is_file() {
         return Err(Refuse::Bad(format!("플러그인 폴더가 아니다 (plugin.json 없음): {}", dir.display())));
     }
-    if !BUSY.lock().unwrap().get_or_insert_with(HashSet::new).insert(target.clone()) {
-        return Err(Refuse::Busy);
-    }
+    let _claim = claim(&target).ok_or(Refuse::Busy)?;
     let stem = sub.replace(['/', '\\'], "_");
-    Ok(Job { dir, target, stem })
+    Ok(Job { dir, target, stem, _claim })
 }
 
 /// 받아서 풀고, 마지막 줄로 {"ok":true,"manifest":…} 또는 {"error":"사유"} 를 보낸다
@@ -75,8 +89,19 @@ pub async fn run(job: Job, url: String, tx: Sender<String>) {
     let _ = tx.send(format!("{last}\n")).await;
 }
 
-async fn send(tx: &Sender<String>, v: Value) -> Result<(), String> {
+pub async fn send(tx: &Sender<String>, v: Value) -> Result<(), String> {
     tx.send(format!("{v}\n")).await.map_err(|_| "요청이 끊겨 중단했다".to_string())
+}
+
+/// 받기용 HTTP 클라이언트 — 접속 30초·읽기 60초 상한, 리다이렉트는 따라간다(교차 호스트 302 포함). GitHub API 가 요구하는
+/// User-Agent 를 단다
+pub fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .user_agent(concat!("superlite/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 async fn work(job: &Job, url: &str, tx: &Sender<String>, tmp: &Path, zip: &Path, out: &Path, old: &Path) -> Result<Value, String> {
@@ -86,11 +111,25 @@ async fn work(job: &Job, url: &str, tx: &Sender<String>, tmp: &Path, zip: &Path,
     let _ = std::fs::remove_dir_all(out);
     let _ = std::fs::remove_dir_all(old);
 
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(30))
-        .read_timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| e.to_string())?;
+    let done = download(&client()?, url, zip, tx).await?;
+    tokio::task::spawn_blocking({
+        let (zip, out, tx) = (zip.to_path_buf(), out.to_path_buf(), tx.clone());
+        move || extract(&zip, &out, &tx)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    swap(out, &job.target, old)?;
+    let manifest = std::fs::read_to_string(job.target.join("manifest.json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or(Value::Null);
+    eprintln!("backend: 플러그인 받기 완료 {} ← {url} ({done} bytes)", job.target.display());
+    Ok(manifest)
+}
+
+/// url 을 zip 파일로 디스크에 스트리밍해 받는다. 진행 {"phase":"download","done","total"} 을 1MiB 마다, 반환은 받은 바이트 수
+pub async fn download(client: &reqwest::Client, url: &str, zip: &Path, tx: &Sender<String>) -> Result<u64, String> {
     let mut resp = client.get(url).send().await.map_err(|e| format!("받기 실패: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("받기 실패: HTTP {}", resp.status()));
@@ -110,27 +149,13 @@ async fn work(job: &Job, url: &str, tx: &Sender<String>, tmp: &Path, zip: &Path,
     f.flush().await.map_err(|e| format!("{}: {e}", zip.display()))?;
     drop(f);
     send(tx, json!({ "phase": "download", "done": done, "total": total })).await?;
-
-    tokio::task::spawn_blocking({
-        let (zip, out, tx) = (zip.to_path_buf(), out.to_path_buf(), tx.clone());
-        move || extract(&zip, &out, &tx)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-
-    swap(out, &job.target, old)?;
-    let manifest = std::fs::read_to_string(job.target.join("manifest.json"))
-        .ok()
-        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .unwrap_or(Value::Null);
-    eprintln!("backend: 플러그인 받기 완료 {} ← {url} ({done} bytes)", job.target.display());
-    Ok(manifest)
+    Ok(done)
 }
 
 /// zip 을 out 에 푼다. 항목 경로는 enclosed_name 으로 out 밖(`..`·절대 경로)을 거부하고, 심링크 항목도 거부한다 (풀린 심링크를
 /// 거쳐 다음 항목이 밖에 쓰는 길을 막는다). 유닉스 relay 는 항목의 유닉스 모드(실행 비트)를 살린다 — Windows 는 NTFS 에 남길
 /// 자리가 없어 원격으로 올릴 때 ssh::tar_dir 가 내용으로 실행 비트를 정한다
-fn extract(zip: &Path, out: &Path, tx: &Sender<String>) -> Result<(), String> {
+pub fn extract(zip: &Path, out: &Path, tx: &Sender<String>) -> Result<(), String> {
     let f = std::fs::File::open(zip).map_err(|e| format!("{}: {e}", zip.display()))?;
     let mut ar = zip::ZipArchive::new(std::io::BufReader::new(f)).map_err(|e| format!("zip 열기 실패: {e}"))?;
     let n = ar.len();
@@ -258,6 +283,19 @@ mod tests {
         assert!(matches!(begin(&d, "bin/linux-x64"), Err(Refuse::Busy)), "같은 자리 동시 받기는 거부");
         drop(j);
         assert!(begin(&d, "bin/linux-x64").is_ok(), "끝나면 다시 받을 수 있다");
+        std::fs::remove_dir_all(&b).ok();
+    }
+
+    /// 플러그인 폴더 통째(GitHub 업데이트)와 그 안의 sub(받기)는 서로 막는다. 이름만 겹치는 옆 폴더는 별개
+    #[test]
+    fn claim_blocks_inside_and_outside() {
+        let b = base("claim");
+        let c = claim(&b.join("p")).unwrap();
+        assert!(claim(&b.join("p/bin")).is_none(), "잡힌 폴더 안");
+        assert!(claim(&b).is_none(), "잡힌 폴더 밖");
+        assert!(claim(&b.join("p2")).is_some(), "옆 폴더");
+        drop(c);
+        assert!(claim(&b.join("p/bin")).is_some(), "놓이면 다시 잡힌다");
         std::fs::remove_dir_all(&b).ok();
     }
 

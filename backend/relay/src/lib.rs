@@ -38,6 +38,11 @@ mod gitcred;
 mod conf;
 // 플러그인 받기 (/plugins/fetch) — URL 의 zip 을 플러그인 폴더의 하위 폴더에 푼다 (ticket plugin-fetch-deploy)
 mod fetch;
+// 외부 출처 플러그인 검색·설치·업데이트 (/plugins/<출처>/*) — 출처의 소스 폴더를 설치 폴더로. 공통 흐름은 source, 출처는 github(HTTP 만)·
+// local(호스트 git 저장소 — git 실행) (ticket plugin-github-install, plugin-local-source-install)
+mod source;
+mod github;
+mod local;
 
 #[cfg(unix)]
 type DaemonStream = tokio::net::UnixStream;
@@ -142,6 +147,10 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/plugins/deploy", axum::routing::post(plugin_deploy_post))
         .route("/plugins/fetch", axum::routing::post(plugin_fetch_post))
         .route("/plugins/platform", get(plugin_platform_get))
+        .route("/plugins/{source}/lookup", get(plugin_source_lookup_get))
+        .route("/plugins/{source}/install", axum::routing::post(plugin_source_install_post))
+        .route("/plugins/{source}/update", axum::routing::post(plugin_source_update_post))
+        .route("/plugins/{source}/check", axum::routing::post(plugin_source_check_post))
         .route("/forward", axum::routing::post(forward_post))
         .route("/forward/close", axum::routing::post(forward_close_post))
         .route("/svc/open", axum::routing::post(svc_open_post))
@@ -459,7 +468,7 @@ async fn plugin_install_post(
     })
 }
 
-/// POST /plugins/uninstall?name=<폴더 이름> — 설치본 폴더 삭제 (동봉 원본이 있는 이름만)
+/// POST /plugins/uninstall?name=<폴더 이름> — 설치본 폴더 삭제 (동봉 원본이 있는 이름과 외부 출처 설치본만)
 async fn plugin_uninstall_post(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -471,7 +480,7 @@ async fn plugin_uninstall_post(
     let Some(name) = query.get("name") else {
         return cors((StatusCode::BAD_REQUEST, "name 필요").into_response());
     };
-    cors(match conf::uninstall_bundled(name) {
+    cors(match conf::uninstall_plugin(name) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     })
@@ -529,6 +538,11 @@ async fn plugin_fetch_post(
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
     tokio::spawn(fetch::run(job, url.clone(), tx));
+    ndjson(rx)
+}
+
+/// 작업 태스크가 보내는 줄들을 application/x-ndjson 스트림 응답으로 (/plugins/fetch·/plugins/<출처>/install·update)
+fn ndjson(rx: tokio::sync::mpsc::Receiver<String>) -> Response {
     let lines = futures_util::stream::unfold(rx, |mut rx| async move {
         rx.recv().await.map(|l| (Ok::<_, std::convert::Infallible>(l), rx))
     });
@@ -537,6 +551,113 @@ async fn plugin_fetch_post(
     h.insert(axum::http::header::CONTENT_TYPE, axum::http::HeaderValue::from_static("application/x-ndjson"));
     h.insert(axum::http::header::CACHE_CONTROL, axum::http::HeaderValue::from_static("no-cache"));
     resp
+}
+
+/// 경로의 출처 이름 → source::Kind — 모르는 출처는 404
+fn source_kind(name: &str) -> Result<source::Kind, Response> {
+    source::Kind::from_name(name).ok_or_else(|| cors((StatusCode::NOT_FOUND, format!("모르는 플러그인 출처: {name}")).into_response()))
+}
+
+/// 설치·업데이트 공통 — 다른 설치·업데이트가 도는 중이면 409, 시작 전 거부는 400, 아니면 source::run 을 띄워 NDJSON 으로
+async fn source_job(job: impl std::future::Future<Output = Result<source::Job, String>>) -> Response {
+    let Some(op) = source::begin_op() else {
+        return cors((StatusCode::CONFLICT, "다른 플러그인 설치·업데이트가 진행 중입니다. 끝난 뒤 다시 시도하세요").into_response());
+    };
+    let job = match job.await {
+        Ok(j) => j,
+        Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+    };
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
+    tokio::spawn(source::run(op, job, tx));
+    ndjson(rx)
+}
+
+/// GET /plugins/<출처>/lookup?q=<검색어> → source::Found JSON — Plugins 뷰 검색의 출처 결과 (github: GitHub repo, local: 호스트 git
+/// 저장소). 검색어가 그 출처로 읽히고 저장소와 그 ref 의 plugin.json 이 있을 때만 200, 아니면 404 (결과 없음). 출처 조회 실패(접속·git)는
+/// 502 + 사유
+async fn plugin_source_lookup_get(
+    State(app): State<App>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let kind = match source_kind(&name) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    cors(match kind.lookup(query.get("q").map_or("", String::as_str)).await {
+        Ok(Some(found)) => Json(found).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    })
+}
+
+/// POST /plugins/<출처>/install?src=<그 출처의 설치 인자> — 저장소의 소스 폴더를 받아 config_dir/plugins/<plugin.json id>/ 에 둔다
+/// (source.rs). github 는 `[github:]owner/repo[/하위 경로][@ref]` 또는 github.com URL(ref 가 없으면 최신 release 태그, 없으면 기본
+/// 브랜치), local 은 `local:<절대 경로>[@ref]`(ref 가 없으면 HEAD). 같은 출처의 설치본이 이미 있으면 업데이트와 같이 갈아 끼운다
+/// (플러그인이 만든 항목은 남김). 응답은 /plugins/fetch 와 같은 NDJSON — 진행 {"phase":"resolve"|"archive"|"download"|"extract"} 뒤 마지막
+/// 줄 {"ok":true,"id","resolved","commit"} 또는 {"error"}. 시작 전 거부는 400(src 형식)·404(모르는 출처)·409(다른 설치·업데이트 중).
+/// 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
+async fn plugin_source_install_post(
+    State(app): State<App>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let kind = match source_kind(&name) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let src = query.get("src").cloned().unwrap_or_default();
+    source_job(async move { kind.parse(&src).await.map(|s| source::Job::Install(kind, s)) }).await
+}
+
+/// POST /plugins/<출처>/update?name=<설치본 폴더 이름> — 기록된 출처(repo·ref·path)를 다시 해석해 커밋이 바뀌었으면 받아 갈아 끼운다.
+/// 같으면 받지 않고 마지막 줄에 "unchanged":true. 응답은 install 과 같다. 그 출처의 기록이 없거나 그 폴더를 받는 중이면 400
+async fn plugin_source_update_post(
+    State(app): State<App>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let kind = match source_kind(&name) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let folder = query.get("name").cloned().unwrap_or_default();
+    source_job(async move { source::begin_update(kind, &folder) }).await
+}
+
+/// POST /plugins/<출처>/check?name=<설치본 폴더 이름>(&force=1) → {"record": 출처 기록, "checked": 이번에 출처에 물었는지} — 새 버전
+/// 확인. force 가 없으면 출처의 간격(github 6시간, local 매번) 안일 때 기록 그대로 (프론트가 플러그인 로드마다 부른다). 출처 실패는
+/// record.checkError
+async fn plugin_source_check_post(
+    State(app): State<App>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let kind = match source_kind(&name) {
+        Ok(k) => k,
+        Err(r) => return r,
+    };
+    let folder = query.get("name").cloned().unwrap_or_default();
+    cors(match source::check(kind, &folder, query.get("force").is_some_and(|f| f == "1")).await {
+        Ok((record, checked)) => Json(json!({ "record": record, "checked": checked })).into_response(),
+        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+    })
 }
 
 /// GET /plugins/platform(?host=<ssh host>) → {"os","arch"} — 데몬 머신의 OS·아키텍처 (ticket plugin-fetch-deploy, api.platform).

@@ -2,22 +2,39 @@ import { plugin_file_path } from './conf'
 
 role: 플러그인 받기 (POST /plugins/fetch, ticket plugin-fetch-deploy — api.folder.fetch) — 플러그인이 정한 URL 의 zip 을 받아 플러그인 폴더의 하위 폴더 `<dir>/<sub>/` 에 푼다. 플러그인 main.js 는 브라우저에서 돌아 디스크에 못 쓰고 백그라운드 서비스는 원격에서 돌아 받는 자리가 틀려서 호스트의 relay 가 받는다. 범용 — URL·sub 는 플러그인 몫, relay 는 최상위 manifest.json 을 읽어 돌려주는 것 말고는 내용을 해석하지 않는다 (Releases 구조 강제 없음). 받기는 디스크로 스트리밍(reqwest, 리다이렉트 따라감 — GitHub 자산의 교차 호스트 302 포함, 접속 30초·읽기 60초 상한), 진행은 응답 본문 NDJSON 한 줄씩(Sender — 1MiB·100항목마다), 받는 쪽이 끊기면(send 실패) 중단. 임시 파일은 `<dir>/.fetch/` — 다 푼 뒤 기존 sub 와 맞바꾸므로 중간 실패는 기존 sub 를 건드리지 않는다. `.fetch` 는 지우지 않고 남긴다 (만들고 지울 때마다 플러그인 폴더 mtime 이 바뀌어 개발 폴더 폴링이 재로드한다 — conf::newest_mtime 은 그 이름을 건너뛴다). tar.gz 는 없다 (zip 만, 필요해지면)
 
+// 작업 중인 자리 — 받기의 `<dir>/<sub>` 와 GitHub 설치·업데이트·제거의 플러그인 폴더 통째(github.rs, conf::uninstall_plugin)
+val BUSY
+export class Claim {
+  role: 잡은 자리 하나 — drop 이 BUSY 에서 뺀다
+}
+export fn claim(p) -> Claim? {
+  role: p 자리를 잡는다. 이미 잡힌 자리가 p 이거나 p 의 안·밖이면(Path::starts_with, 구성 요소 단위 — 이름만 겹치는 옆 폴더는 별개) None. 받는 중인 bin/ 을 업데이트가 옮기거나 지우지 않게 (ticket plugin-github-install)
+}
 export class Refuse {
   role: begin 거부 — Bad(사유 → 400) | Busy(같은 자리 받는 중 → 409)
 }
 export class Job {
-  role: 받기 한 건 — (dir, 대상 경로, 임시 이름 바탕). drop 이 BUSY 에서 뺀다
+  role: 받기 한 건 — (dir, 대상 경로, 임시 이름 바탕, 그 자리의 Claim)
 }
 export fn begin(dir, sub) -> Job {
-  role: 인자 검사 + 자리 잡기. sub 는 conf::plugin_file_path 규칙(상대·`..` 없음·빈 값 거부), dir 은 plugin.json 이 있는 폴더여야 한다. 같은 `<dir>/<sub>` 를 받는 중이면 Busy (다른 창·브라우저 — 같은 페이지 안 중복은 프론트가 합친다)
+  role: 인자 검사 + 자리 잡기. sub 는 conf::plugin_file_path 규칙(상대·`..` 없음·빈 값 거부), dir 은 plugin.json 이 있는 폴더여야 한다. claim 이 거부하면 Busy (같은 `<dir>/<sub>` 를 다른 창·브라우저가 받는 중이거나 그 플러그인 폴더를 GitHub 업데이트·제거가 쓰는 중 — 같은 페이지 안 중복은 프론트가 합친다)
 }
 export fn run(job, url, tx) {
   role: work 뒤 임시 파일 정리, 마지막 줄 {"ok":true,"manifest"} 또는 {"error":"사유"} — 사유는 카드에 그대로 보이는 사람이 읽는 문장
 }
-fn work(job, url, tx, tmp, zip, out, old) -> manifest {
-  role: .fetch 준비(지난번 잔재 제거) → 받기(HTTP 실패는 상태 코드 사유, 진행 {"phase":"download","done","total"(Content-Length 또는 null)}) → extract(spawn_blocking) → swap → `<sub>/manifest.json` 을 JSON 으로 (없거나 깨졌으면 null)
+export fn send(tx, v) {
+  role: NDJSON 한 줄 — 받는 쪽이 끊겼으면 사유 "요청이 끊겨 중단했다" (github.rs 도 쓴다)
 }
-fn extract(zip, out, tx) {
+export fn client() -> client {
+  role: 받기용 HTTP 클라이언트 — 접속 30초·읽기 60초, 리다이렉트 따라감, User-Agent superlite/<버전> (GitHub API 가 요구한다)
+}
+fn work(job, url, tx, tmp, zip, out, old) -> manifest {
+  role: .fetch 준비(지난번 잔재 제거) → download → extract(spawn_blocking) → swap → `<sub>/manifest.json` 을 JSON 으로 (없거나 깨졌으면 null)
+}
+export fn download(client, url, zip, tx) -> bytes {
+  role: url 을 zip 파일로 디스크에 스트리밍. HTTP 실패는 상태 코드 사유, 진행 {"phase":"download","done","total"(Content-Length 또는 null)} 을 1MiB 마다 (github.rs 도 쓴다)
+}
+export fn extract(zip, out, tx) {
   role: zip 을 out 에 푼다. 항목 경로는 enclosed_name 으로 out 밖(`..`·절대 경로)을 거부하고 심링크 항목도 거부 (풀린 심링크를 거쳐 다음 항목이 밖에 쓰는 길을 막는다). 유닉스 relay 는 항목의 유닉스 모드(& 0o777, 실행 비트)를 살린다 — Windows 는 NTFS 에 남길 자리가 없어 원격으로 올릴 때 ssh::mode_of 가 내용으로 실행 비트를 정한다. 진행 {"phase":"extract","done","total"(항목 수)}
 }
 fn swap(out, target, old) {

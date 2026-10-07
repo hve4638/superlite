@@ -1,0 +1,26 @@
+import { send, extract } from './fetch'
+import { manifest_id, ref_ok, Found, Src } from './source'
+
+role: 로컬 git 저장소 출처 (source::Kind::Local, ticket plugin-local-source-install) — `local:/abs/path[@ref]`. 플러그인을 시험할 때마다 GitHub 에 push·태그를 올리지 않아도 설치·Update 흐름을 탈 수 있게 한다 (사용자 지시 2026-10-06). 내용은 그 폴더가 든 git 저장소의 커밋 기준(git archive) — 작업 폴더의 무시된 bin/·node_modules·dist 와 커밋하지 않은 수정은 들어가지 않아 GitHub archive 와 같은 내용이 된다(export-ignore 도 같다). ref 를 적지 않으면 HEAD, 그 커밋이 바뀌면(로컬에서 커밋하면) Update 대상. github 출처와 달리 relay 가 호스트의 git 을 실행한다 — 호스트에 git 이 있어야 한다 (Windows 는 CREATE_NO_WINDOW)
+
+fn git(dir, args) -> output {
+  role: `git -C <dir> <args>` (stdin null, kill_on_drop). 실행 자체가 안 되면(git 없음) 사람이 읽는 사유
+}
+fn git_line(dir, args) -> line {
+  role: 성공하면 stdout 한 줄(앞뒤 공백 제거), 실패하면 stderr 첫 줄
+}
+fn split(rest) -> dir_and_ref? {
+  role: `local:` 뒤를 (폴더, ref) 로 — 통째로 있는 폴더면 ref 없음, 아니면 마지막 `@` 에서 가른다 (경로에 `@` 가 든 폴더도 된다)
+}
+export fn parse(q) -> Src {
+  role: 설치 인자(검색어) → Src. `local:<절대 경로>[@ref]`(접두사 대소문자 무시, 있는 폴더, ref 는 source::ref_ok) — 경로는 git 저장소 안 폴더(최상위든 하위든). repo 는 rev-parse --show-toplevel, path 는 --show-prefix (끝 / 제거). 저장소가 아니면 사유
+}
+export fn resolve(src) -> resolved_and_commit? {
+  role: ref → (받을 ref 이름, 커밋) — `rev-parse --verify --quiet <ref>^{commit}`(빈 ref 는 HEAD). 없는 ref(--quiet 라 stderr 없음)는 None, 저장소를 못 읽으면 Err. 빈 ref 의 이름은 rev-parse --abbrev-ref HEAD (그 브랜치, 분리된 HEAD 면 "HEAD")
+}
+export fn archive(src, commit, zip, tx) {
+  role: 진행 {"phase":"archive"} 뒤 `git archive --format=zip --prefix=src/ -o <zip> <커밋> [-- <path>]` — 최상위 폴더 `src/` 아래에 저장소 내용(path 가 있으면 그 아래만)
+}
+export fn lookup(q) -> Found? {
+  role: 검색 — parse 가 못 읽거나 resolve 가 None 이거나 그 커밋의 (path/)plugin.json(git show <커밋>:<파일>)이 없거나 id 가 manifest_id 규칙에 안 맞으면 None. src 는 `local:<repo>[/path][@ref]`, 설명은 그 커밋의 제목 줄(git log -1 --format=%s), 페이지(url)는 없다
+}
