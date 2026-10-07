@@ -10,12 +10,14 @@ import { ZipWriter } from './zip'
 role: 원격 워크스페이스 ↔ 로컬 PC 파일 전송 (ticket explorer-download) — VS Code 원격 탐색기 "Download..." 와 OS 드롭 업로드 파리티. 전용 와이어 메서드 없이 readFile 범위 읽기(v11)·writeFile base64 + append(v14)로 4MB 조각 단위 전송 — 큰 파일도 한 메시지에 싣지 않는다. 로컬 저장은 환경별 sink: 앱은 native 저장 dialog + 조각 쓰기(Tauri 커맨드 pick_save_target·local_write·local_mkdir) 후 완료 알림에 "Open Folder" 액션(reveal_in_folder — OS 파일 관리자로 저장 위치, ticket download-conveniences), 웹은 브라우저 Blob 다운로드(폴더는 트리 저장 불가라 zip). 업로드는 DOM File 내용을 읽으므로 앱·웹 공통. ponytail: 전송은 한 번에 하나(transfer.active), 취소 없음, 진행은 상태바 항목 하나. 폴더 다운로드는 readDir 기준이라 트리가 숨기는 항목(.git 등)은 빠진다. 원격이 준 항목 이름은 로컬 경로 조각으로 검사(checkName — 구분자·'..' 거부)하고 재귀 깊이 상한(MAX_DEPTH 64)으로 순환 심링크를 끊는다
 
 export type TransferProgress
+// downloadEntry 결과 — 저장 위치 문구 + 선택 액션(앱의 Open Folder)
+export type Downloaded
 export type DroppedEntry
 // 진행 중인 전송 (label·done·total) — 없으면 null. StatusBar 가 그린다
 export val transfer
 
-export fn downloadEntry(path, kind, backend?) -> got {
-  role: 탐색기 Download... (backend 기본은 활성 세션 — 셸 심 요청 downloads 는 요청한 세션의 것을 넘긴다) — 파일은 저장 위치(앱)·다운로드 폴더(웹)로, 폴더는 고른 폴더 안의 같은 이름 하위 폴더(앱)·<이름>.zip(웹)으로. 파일은 stat 크기만큼 범위 읽기(빈 파일도 생성), 폴더는 readDir 재귀로 목록을 모은 뒤 차례로. 진행: 파일은 바이트, 폴더는 파일 수. dialog 대기도 전송 슬롯 안(이중 dialog 방지), 취소는 무동작, 실패는 notify error, 완료는 notify info (앱은 "Open Folder" 액션 포함 — 웹은 브라우저가 저장하므로 없음)
+export fn downloadEntry(path, kind, backend?, onProgress?) -> Downloaded? {
+  role: Download... 전송 — 진입은 downloads(탐색기·편집기 downloadNow, 셸 심 requestDownload)이고 backend 기본은 활성 세션(심 요청은 요청한 세션의 것을 넘긴다). 파일은 저장 위치(앱)·다운로드 폴더(웹)로, 폴더는 고른 폴더 안의 같은 이름 하위 폴더(앱)·<이름>.zip(웹)으로. 파일은 stat 크기만큼 범위 읽기(빈 파일도 생성), 폴더는 readDir 재귀로 목록을 모은 뒤 차례로. 진행(상태바 + onProgress): 파일은 바이트, 폴더는 파일 수. dialog 대기도 전송 슬롯 안(이중 dialog 방지). 알림은 내지 않는다 — 결과를 받은 downloads 가 항목 상태와 알림을 낸다(ticket explorer-download-in-sidebar). 저장 대화상자 취소면 null, 실패·다른 전송 중이면 throw, 완료면 Downloaded(앱은 "Open Folder" 액션 포함 — 웹은 브라우저가 저장하므로 없음)
 }
 export fn canOpenExternally(path) {
   role: 편집기 "Open Externally"(ticket open-externally) 대상인가 — 확장자 목록(OPEN_EXTERNALLY_EXTS: Office 계열 pptx·ppt·xlsx·xls·docx·doc·hwp·hwpx·pdf, 2026-09-11 사용자 결정, 설정 없음) 기준. 앱·웹 구분은 호출 쪽

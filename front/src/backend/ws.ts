@@ -52,7 +52,7 @@ function base64ToBytes(b64: string): Uint8Array {
   return out;
 }
 
-/** VS Code 터미널 flow control — 수신 5k 자마다 ack, 데몬은 미ack 100k 에서 읽기를 멈춘다 */
+/** 터미널 flow control — 수신 5k 자마다 ack, 데몬은 미ack 300k 에서 읽기를 멈춘다 (term.rs 수위) */
 const CHAR_COUNT_ACK_SIZE = 5000;
 
 /** 입력 배압 창 — 미소화(termInputAck 미수신) 전송량이 이 값을 넘으면 termWrite 를

@@ -51,15 +51,22 @@ function rejectIfBusy(): boolean {
 /** 전송 하나를 상태바에 걸고 실행 — 동시에 둘은 거절, 실패는 notify. 성공 여부 반환 */
 async function run(label: string, body: (progress: (done: number, total: number) => void) => Promise<void>): Promise<boolean> {
   if (rejectIfBusy()) return false;
+  try {
+    await occupy(label, body);
+    return true;
+  } catch (e) {
+    notify('error', `${label} failed: ${errText(e)}`);
+    return false;
+  }
+}
+
+/** 전송 슬롯을 잡고 상태바에 진행을 건다 — 실패는 호출자에게 던진다 */
+async function occupy(label: string, body: (progress: (done: number, total: number) => void) => Promise<void>): Promise<void> {
   transfer.active = { label, done: 0, total: 0 };
   try {
     await body((done, total) => {
       transfer.active = { label, done, total };
     });
-    return true;
-  } catch (e) {
-    notify('error', `${label} failed: ${errText(e)}`);
-    return false;
   } finally {
     transfer.active = null;
   }
@@ -67,13 +74,19 @@ async function run(label: string, body: (progress: (done: number, total: number)
 
 // ---- 다운로드
 
+/** 다운로드 결과 — 저장 위치 문구 + 선택 액션 (앱의 "Open Folder"). Download 목록 항목이 보여 준다 */
+export interface Downloaded {
+  message: string;
+  action?: NotifyAction;
+}
+
 /** 로컬 저장 대상 — rel 은 다운로드 루트 기준 상대 경로 ('' = 파일 다운로드의 그 파일) */
 interface Sink {
   mkdir(rel: string): Promise<void>;
   /** base64 조각 — append 는 같은 rel 의 두 번째 조각부터 */
   write(rel: string, data: string, append: boolean): Promise<void>;
-  /** 완료 통지 문구 (+ 선택 액션 — 앱의 "폴더 열기") */
-  finish(): Promise<{ message: string; action?: NotifyAction }>;
+  /** 완료 문구 (+ 선택 액션 — 앱의 "폴더 열기") */
+  finish(): Promise<Downloaded>;
 }
 
 function base64ToBytes(b64: string): Uint8Array {
@@ -187,22 +200,31 @@ async function collectDir(backend: ThinBackend, dir: string, rel: string, sink: 
 }
 
 /**
- * 탐색기 "Download..." — 원격 파일·폴더를 로컬 PC 로. 파일은 저장 위치(앱)·다운로드 폴더(웹),
+ * "Download..." 전송 — 원격 파일·폴더를 로컬 PC 로. 파일은 저장 위치(앱)·다운로드 폴더(웹),
  * 폴더는 고른 폴더 안의 같은 이름 하위 폴더(앱)·<이름>.zip(웹). 진행: 파일은 바이트, 폴더는 파일 수.
- * backend 기본은 활성 세션 — 셸 심 요청(downloads)은 요청한 세션의 것을 넘긴다 (확인 시점에 다른
- * 탭이 활성일 수 있다)
+ * 알림은 내지 않는다 — 진입은 Download 목록(downloads)이고 결과를 받은 그쪽이 항목 상태와 알림을 낸다 (ticket
+ * explorer-download-in-sidebar). 저장 대화상자 취소면 null, 실패(다른 전송 중 포함)는 throw.
+ * backend 기본은 활성 세션 — 셸 심 요청은 요청한 세션의 것을 넘긴다 (확인 시점에 다른 탭이 활성일 수 있다)
  */
-export async function downloadEntry(path: string, kind: 'file' | 'directory', backend: ThinBackend = ctx().backend): Promise<boolean> {
+export async function downloadEntry(
+  path: string,
+  kind: 'file' | 'directory',
+  backend: ThinBackend = ctx().backend,
+  onProgress?: (done: number, total: number) => void,
+): Promise<Downloaded | null> {
   const name = checkName(baseName(path));
+  if (transfer.active) throw new Error(`A transfer is already in progress: ${transfer.active.label}`);
   // as — 클로저 안 대입이라 초기값 null 로 좁혀지지 않게
-  let done = null as { message: string; action?: NotifyAction } | null;
-  let picked = false;
-  // dialog 대기도 run 안 — 그 사이 두 번째 Download 가 dialog 를 하나 더 띄우지 않게
-  const ok = await run(`Downloading ${name}`, async (progress) => {
+  let done = null as Downloaded | null;
+  // dialog 대기도 슬롯 안 — 그 사이 두 번째 Download 가 dialog 를 하나 더 띄우지 않게
+  await occupy(`Downloading ${name}`, async (setProgress) => {
+    const progress = (d: number, t: number): void => {
+      setProgress(d, t);
+      onProgress?.(d, t);
+    };
     const sink =
       sessionsKind() === 'app' ? await appSink(kind, name) : kind === 'file' ? webFileSink(name) : webZipSink(name);
     if (!sink) return; // dialog 취소
-    picked = true;
     if (kind === 'file') {
       await copyFile(backend, path, '', sink, progress);
     } else {
@@ -215,8 +237,7 @@ export async function downloadEntry(path: string, kind: 'file' | 'directory', ba
     }
     done = await sink.finish();
   });
-  if (ok && done !== null) notify('info', done.message, done.action);
-  return ok && picked;
+  return done;
 }
 
 // ---- Open Externally

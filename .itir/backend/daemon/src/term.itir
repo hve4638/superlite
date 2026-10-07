@@ -29,7 +29,7 @@ fn sink_send() {
   role: sink 상태에 따라 전송 또는 버퍼 적재 — 버퍼는 바이트 상한, 넘치면 termData 만 오래된 것부터 버림. termExit 는 보존한다 (프론트 탭 수명이 termExit 하나에 의존 — 유실되면 유령 탭)
 }
 class Flow {
-  role: 터미널별 ack 기반 배압 (VS Code 상수: high 100k / low 5k) — 미ack 이 high 를 넘으면 리더 스레드가 condvar 대기, ack 로 low 이하가 되면 재개. 재접속 시 리셋, kill 시 해제
+  role: 터미널별 ack 기반 배압 (high 300k / low 150k) — 미ack 이 high 를 넘으면 리더 스레드가 condvar 대기, ack 로 low 이하가 되면 재개. VS Code 상수(100k/5k)는 원격 RTT 에서 3천 줄 남짓한 출력마다 한 번 멈췄고, 멈추면 PTY 가 막혀 tmux 가 차단 모드(출력 버림 + 100ms 타이머 뒤 다시 그림)에 들어가 정착이 RTT + 100ms 이상 늦었다 — 창은 그런 burst 가 멈추지 않을 만큼, low 는 창 절반이라 홍수 출력에서 파이프를 비우기 전에 재개한다 (ticket remote-term-scroll-latency). 재접속 시 리셋, kill 시 해제
 }
 fn handle_term() {
   role: 터미널 계열 메서드 디스패치 — createTerminal 의 attach(와이어 v17, tmux session id)와 cwd(와이어 v25 — 새 셸의 작업 폴더, 없으면 root; 없는 폴더는 spawn 실패로 사유를 화면에 낸다)·deck(와이어 v29 — 새 카드가 속할 덱 id, 새 세션 환경 ENV_DECK_ID 로; 없으면 변수 없음 = 혼자인 새 덱)·plain(와이어 v35 — tmux 방식 데몬이어도 셸 직접, 하단 패널 임시 터미널; 대체가 아니라 termTmux 없음)을 spawn_term 에 넘긴다. 같은 id 재생성은 거부 — 그 터미널 화면에 사유를 내고 code 없는 termExit 로 드러낸다 (PTY 누수 방지; 종전의 조용한 무시는 새 핸들을 옛 PTY 에 묶어 다른 tmux 세션으로 입력이 샜다, ticket multi-client-terminal-crosstalk), termAck 는 Flow 카운터 차감. termWrite 는 입력 예산 확보 후 적재 — 실패 시 폐기하되 그 터미널 화면에 안내를 출력하고 폐기분도 termInputAck 로 창을 돌려준다 (큐를 점유하지 않으므로 — 안 돌려주면 프론트 창이 영구 축소). sink 전송은 terms 락 밖 — terms→sink 락 중첩을 만들지 않는다

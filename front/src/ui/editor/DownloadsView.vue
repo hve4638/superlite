@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 다운로드 기록 탭 (ticket cli-control-discussion) — 셸 심 `superlite download` 요청 전체 목록. 크롬의
+// 다운로드 기록 탭 (ticket cli-control-discussion) — 셸 심 `superlite download` 요청과 탐색기 Download 전체 목록. 크롬의
 // "모든 다운로드 보기" 대응. 대기 항목은 여기서도 확인·취소, 끝난 항목은 × 로 제거. 정렬은 model 의
 // orderedDownloads (대기 먼저, 나머지 최신순)
 import { cancelDownload, clearDownload, confirmAllDownloads, confirmDownload, orderedDownloads, pendingDownloads, type DownloadState } from '../../model/downloads';
@@ -18,7 +18,7 @@ function when(at: number): string {
       <h1>Downloads</h1>
       <button v-if="pendingDownloads > 0" class="btn primary" @click="confirmAllDownloads()">일괄 다운로드 허용 ({{ pendingDownloads }})</button>
     </div>
-    <p v-if="orderedDownloads.length === 0" class="desc">다운로드 요청이 없습니다. 터미널에서 <code>superlite download &lt;경로&gt;</code> 로 요청합니다.</p>
+    <p v-if="orderedDownloads.length === 0" class="desc">다운로드 기록이 없습니다. 탐색기 우클릭 Download 나 터미널의 <code>superlite download &lt;경로&gt;</code> 로 받습니다.</p>
     <table v-else>
       <thead>
         <tr><th>이름</th><th>경로</th><th>세션</th><th>요청 시각</th><th>상태</th><th></th></tr>
@@ -29,13 +29,16 @@ function when(at: number): string {
           <td class="path">{{ d.path }}</td>
           <td>{{ d.session }}</td>
           <td>{{ when(d.at) }}</td>
-          <td :title="d.error ?? ''">{{ LABEL[d.state] }}<span v-if="d.error" class="err"> — {{ d.error }}</span></td>
+          <td :title="d.error ?? d.result?.message ?? ''">{{ LABEL[d.state] }}{{ d.state === 'running' && d.percent !== null ? ` ${d.percent}%` : '' }}<span v-if="d.error" class="err"> — {{ d.error }}</span></td>
           <td class="actions">
             <template v-if="d.state === 'pending'">
               <button class="btn primary" @click="confirmDownload(d.id)">확인</button>
               <button class="btn" @click="cancelDownload(d.id)">취소</button>
             </template>
-            <span v-else-if="d.state !== 'running'" class="codicon codicon-close close" title="기록에서 제거" @click="clearDownload(d.id)" />
+            <template v-else-if="d.state !== 'running'">
+              <span v-if="d.result?.action" class="codicon codicon-folder-opened close" :title="d.result.action.label" @click="d.result.action.run()" />
+              <span class="codicon codicon-close close" title="기록에서 제거" @click="clearDownload(d.id)" />
+            </template>
           </td>
         </tr>
       </tbody>

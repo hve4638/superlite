@@ -122,10 +122,13 @@ pub(crate) fn adopt(from: &Terms, from_id: u64, to: &Terms, to_id: u64, to_sink:
     Ok(())
 }
 
-// VS Code 터미널 flow control 상수 (terminalProcess) — 단위는 UTF-16 코드유닛
-// (프론트 data.length 와 일치시키려고 encode_utf16 으로 센다)
-const HIGH_WATERMARK_CHARS: u64 = 100_000;
-const LOW_WATERMARK_CHARS: u64 = 5_000;
+// 터미널 flow control 수위 — 단위는 UTF-16 코드유닛 (프론트 data.length 와 일치시키려고 encode_utf16 으로 센다).
+// WHY: VS Code 상수(100k/5k)는 원격 RTT 에서 3천 줄 남짓한 출력마다 한 번 멈췄다 — 멈추면 PTY 가 막혀 tmux 가
+//      차단 모드(출력 버림 + 100ms 타이머 뒤 다시 그림)에 들어가 마지막 화면이 RTT + 100ms 이상 늦었다. 창을 키우면
+//      그만한 burst 는 멈추지 않는다. 더 키우면(1M) 홍수 출력에서 회선에 쌓인 양만큼 정착이 늦어져 300k 에서 멈췄고,
+//      low 를 창 절반으로 올려 홍수 때 파이프를 다 비우기 전에 재개한다 (ticket remote-term-scroll-latency 실측)
+const HIGH_WATERMARK_CHARS: u64 = 300_000;
+const LOW_WATERMARK_CHARS: u64 = 150_000;
 
 // 입력 큐 안전판(바이트) — 프론트가 입력 배압 창(termInputAck 기반)을 지키면 도달하지
 // 않는다. 터미널별 상한은 한 터미널의 폭주를 그 터미널에 가두고(다른 터미널 입력은

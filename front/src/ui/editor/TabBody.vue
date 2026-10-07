@@ -3,7 +3,8 @@ import { computed } from 'vue';
 import type { Doc, TabHolder } from '../../model/editors';
 import { sessionsKind } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
-import { canOpenExternally, downloadEntry, openExternally } from '../../model/transfer';
+import { canOpenExternally, openExternally } from '../../model/transfer';
+import { downloadNow } from '../../model/downloads';
 import MonacoHost from './MonacoHost.vue';
 import UrlView from './UrlView.vue';
 import ImageView from './ImageView.vue';
@@ -99,7 +100,7 @@ const overlay = computed<Overlay | null>(() => {
          못 여니 같은 자리에 Download (ticket open-externally) -->
     <template v-if="activeTab && canOpenExternally(activeTab.path)">
       <a v-if="sessionsKind() === 'app'" class="unopenable-link" @click="openExternally(activeTab.path)">Open Externally</a>
-      <a v-else class="unopenable-link" @click="downloadEntry(activeTab.path, 'file')">Download</a>
+      <a v-else class="unopenable-link" @click="downloadNow(activeTab.path, 'file')">Download</a>
     </template>
   </div>
   <MonacoHost v-if="holder.tabs.length" v-show="!overlay" :holder="holder" :active="active" />

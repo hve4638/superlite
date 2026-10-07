@@ -181,6 +181,13 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         );
     }
     let app = app.with_state(state);
+    // WHY: Nagle 끄기 — axum 0.8 serve 는 TCP_NODELAY 를 걸지 않는다. 데몬 출력은 작은 WS 프레임(termData)으로
+    //      연달아 나가는데, Nagle 이 켜져 있으면 둘째 프레임부터 앞 프레임의 지연 ACK(리눅스 40ms)를 기다렸다가
+    //      나가 스크롤 갱신이 늦었다 (ticket remote-term-scroll-latency)
+    use axum::serve::ListenerExt;
+    let listener = listener.tap_io(|tcp| {
+        let _ = tcp.set_nodelay(true);
+    });
     axum::serve(listener, app).await.unwrap();
 }
 

@@ -7,7 +7,8 @@ import { clearExplorerClipboard, createDir, createFile, deleteEntry, explorerCli
 import { decorationFor } from '../../model/scm';
 import { DND_FILE, multiWindow, remoteHost, sessionRoot, sessions } from '../../model/sessions';
 import { windowLabel } from '../../model/window';
-import { downloadEntry, uploadDropped, type DroppedEntry } from '../../model/transfer';
+import { downloadNow } from '../../model/downloads';
+import { uploadDropped, type DroppedEntry } from '../../model/transfer';
 import { openContextMenu, workbench, type ContextMenuItem } from '../../model/workbench';
 import { editorDrag, endEditorDrag, startFileDrag } from '../editor/tabDnd';
 import FileIcon from '../widgets/FileIcon.vue';
@@ -202,8 +203,9 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
   ];
 }
 
+/** Download 목록에 차례로 오른다 — 앱은 항목마다 저장 위치를 묻는다 */
 async function downloadAll(nodes: TreeNode[]): Promise<void> {
-  for (const n of nodes) await downloadEntry(n.path, n.kind);
+  for (const n of nodes) await downloadNow(n.path, n.kind);
 }
 
 /** 행 밖(빈 영역) 메뉴 — 대상은 트리 루트 */

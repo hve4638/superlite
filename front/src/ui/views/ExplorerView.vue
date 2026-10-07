@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { addExtraRoot, files, mainTree, moveExtraRoot, removeExtraRoot, toAbsPath } from '../../model/files';
 import { retryActiveConnection } from '../../model/host';
 import { activeSessionEmpty } from '../../model/sessions';
-import { cancelDownload, clearDownload, confirmAllDownloads, confirmDownload, orderedDownloads, pendingDownloads, showAllDownloads, type DownloadState } from '../../model/downloads';
+import { cancelDownload, clearDownload, confirmAllDownloads, confirmDownload, downloads, orderedDownloads, pendingDownloads, showAllDownloads, type DownloadState } from '../../model/downloads';
 import Sash from '../widgets/Sash.vue';
 import { connection, failureLabel, stageLabel } from '../../model/watch';
 import { openQuickInput, workbench } from '../../model/workbench';
@@ -26,11 +26,14 @@ function openDefault(): void {
   openQuickInput('folder');
 }
 
-// Download 뷰 — 요청이 들어오면 자동으로 펼친다 (사용자가 접어 둔 뒤 새 요청이 와도 다시 펼침)
+// Download 뷰 — 항목이 들어오면(심 요청·탐색기 Download) 자동으로 펼친다 (사용자가 접어 둔 뒤 새 항목이 와도 다시 펼침)
 const downloadsOpen = ref(false);
-watch(pendingDownloads, (n, prev) => {
-  if (n > prev) downloadsOpen.value = true;
-});
+watch(
+  () => downloads.items.length,
+  (n, prev) => {
+    if (n > prev) downloadsOpen.value = true;
+  },
+);
 // 높이 — 위 경계 sash. 최소 = 헤더 22 + 행 2개(최근 1개 + 전체 기록 버튼). 보이는 항목 수는 행 높이로 잘라
 // 스크롤 대신 "전체 다운로드 기록" 버튼(항상 표시)이 나머지를 맡는다
 const DL_ROW = 22;
@@ -223,7 +226,8 @@ defineExpose({
       <!-- 맨 아래 자리 (Download 바로 위) -->
       <div v-if="split && insertAt === files.extraRoots.length" class="xr-ghost acrylic" />
     </div>
-    <!-- Download 뷰 (ticket cli-control-discussion) — 셸 심 `superlite download` 요청의 확인·상태.
+    <!-- Download 뷰 (ticket cli-control-discussion) — 셸 심 `superlite download` 요청의 확인·상태와 탐색기 Download 의
+         진행·결과(ticket explorer-download-in-sidebar — 완료 행의 폴더 아이콘이 앱의 Open Folder).
          Outline·Timeline 스텁이 있던 자리. 페이지 전역 목록이라 빈 세션에서도 보인다. 위 경계 sash 로 높이
          조절(최소 = 헤더 + 행 2개 — 최근 1개 + "전체 다운로드 기록" 버튼), 넘치는 항목은 자르고 버튼이
          에디터 탭(DownloadsView)을 연다. 헤더의 체크는 일괄 다운로드 허용 -->
@@ -251,7 +255,8 @@ defineExpose({
             <button class="dl-btn" @click="cancelDownload(d.id)">취소</button>
           </template>
           <template v-else>
-            <span class="dl-state" :class="d.state" :title="d.error ?? ''">{{ DL_LABEL[d.state] }}</span>
+            <span class="dl-state" :class="d.state" :title="d.error ?? d.result?.message ?? ''">{{ DL_LABEL[d.state] }}{{ d.state === 'running' && d.percent !== null ? ` ${d.percent}%` : '' }}</span>
+            <span v-if="d.result?.action" class="codicon codicon-folder-opened dl-close" :title="d.result.action.label" @click="d.result.action.run()" />
             <span v-if="d.state !== 'running'" class="codicon codicon-close dl-close" @click="clearDownload(d.id)" />
           </template>
         </div>
