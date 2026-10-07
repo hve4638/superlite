@@ -310,6 +310,9 @@ export interface OpenViewOpts {
   key?: string;
   /** as:'card' — 붙일 덱: 덱 탭 id('deck:N') 또는 덱 이름. 없으면 이 카드로 새 덱 탭을 만든다 */
   deck?: string;
+  /** as:'card' — 요청자 카드 id(동사 run 이 받은 VerbContext.tmux)가 앉은 탭·덱에 뒤에서(활성 카드·탭을 바꾸지 않고) 붙인다.
+   *  혼자 있는 터미널 탭이면 덱으로 감싼다. 그 카드가 이 창의 탭에 없으면 deck 규칙대로 (ticket slcode-bare-new) */
+  near?: string;
   /** 새로 열리는 탭·카드의 제목 — 없으면 뷰의 title, 그것도 없으면 뷰 id */
   title?: string;
   /** as:'card' — 보존 card (ticket deck-card-model, 기본 false). 상태 보관소에 등록되어 같은 deck 을 연 모든 자리에 보이고, deck 을 x 로

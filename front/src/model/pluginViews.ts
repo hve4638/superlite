@@ -87,12 +87,21 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
   if (opts?.as === 'card') {
     // 보존 card (ticket deck-card-model) — 덱에 앉힌 뒤 상태 보관소에 등록한다 (같은 deck 을 연 모든 자리에 나타난다)
     if (opts.preserve) tab.preserve = true;
-    openCardInDeck(tab, opts.deck);
+    if (!(opts.near !== undefined && openNear(tab, opts.near))) openCardInDeck(tab, opts.deck);
     if (opts.preserve) {
       const placed = findTab(id);
       if (placed?.tab.kind === 'plugin') ctx().decks.preservePluginCard(placed.tab, opts.key);
     }
   } else insertTab(tab);
+}
+
+/** 요청자 카드(VerbContext.tmux) 옆에 뒤에서 — 내장 card.new 와 같은 자리 찾기 (terminals.list → hostTabFor), addCard quiet 라
+ *  요청자 화면을 빼앗지 않는다. 그 카드가 이 창의 탭에 없으면 false (deck 규칙으로) */
+function openNear(tab: PluginTab, near: string): boolean {
+  const { terminals, editors: ed } = ctx();
+  const mine = terminals.terminals.list.find((t) => t.tmux?.id === near);
+  const place = mine ? terminals.hostTabFor(mine.id) : null;
+  return place !== null && ed.addCard(place.tabId, tab, { groupId: place.groupId, quiet: true });
 }
 
 /** files glob 이 맞는 뷰로 path 를 연다 (탭, state {path}, key path) — editors.openFile 의 훅이자 api.views.openFor */
