@@ -261,7 +261,7 @@ function open(inst: TerminalInstance, b: Binding): void {
         _charSizeService: { measure(): void };
         _compositionHelper?: {
           keydown(e: KeyboardEvent): boolean;
-          // 임시 진단 (ticket term-ime-composition-garbled) — xterm 6.0.0 CompositionHelper 의 내부 상태
+          // xterm 6.0.0 CompositionHelper 의 내부 상태 — 아래 조합 가드와 임시 진단(ticket term-ime-composition-garbled)이 읽는다
           _isComposing?: boolean;
           _isSendingComposition?: boolean;
           _compositionPosition?: { start: number; end: number };
@@ -492,6 +492,36 @@ function open(inst: TerminalInstance, b: Binding): void {
       compAt = performance.now();
       endData = (e as CompositionEvent).data || null;
       pushImeDiag(`${stamp()} end ${JSON.stringify((e as CompositionEvent).data)} ${st()}`);
+    },
+    true,
+  );
+  // WHY: 조합 가드 (ticket term-ime-composition-garbled). xterm 6.0.0 은 조합 글자를 textarea.value 의 길이 기준 위치로
+  //      잘라 보낸다 — 캐럿이 value 끝이 아니면 IME 가 조합 글자를 중간에 끼워 엉뚱한 조각(대개 공백)이 나가고, 조합 없이
+  //      229 로 들어온 문자(숫자·문장부호)는 value 전체가 다시 나간다. Windows 한글 IME 를 빠르게 치면 조합이 끝나기 전에
+  //      Space 가 keyCode 32 로 온다 (2026-10-08 실기 기록): xterm 은 조합을 그 자리에서 보내 끝내고, keypress 의 ' ' 가
+  //      아직 살아 있는 조합 뒤에 끼고, 늦게 온 확정이 캐럿을 ' ' 앞에 남긴다. 이 캐럿은 blur 로 value 가 비워질 때까지
+  //      남아 이후 조합이 계속 깨지고('다른 창 갔다 오면 낫는다'), 늦은 compositionend 는 이미 보낸 글자를 다시 보낸다
+  //      ('드 ' → '드 드 '). 조합 시작·끝에 캐럿을 끝으로 되돌리고, xterm 이 keydown 에서 이미 끝낸 조합의 늦은
+  //      compositionend 는 보낼 것이 없게 한다. capture 라 xterm 의 리스너보다 먼저 돈다 (위 진단 뒤에 둬 진단은 고치기
+  //      전 상태를 남긴다). 정상 흐름(캐럿이 끝, compositionend 때 조합 중)에서는 아무것도 하지 않는다
+  const caretToEnd = (): void => {
+    const ta = term.textarea;
+    if (ta && (ta.selectionStart !== ta.value.length || ta.selectionEnd !== ta.value.length)) ta.setSelectionRange(ta.value.length, ta.value.length);
+  };
+  term.textarea?.addEventListener('compositionstart', caretToEnd, true);
+  term.textarea?.addEventListener(
+    'compositionend',
+    () => {
+      const ta = term.textarea;
+      const p = helper?._compositionPosition;
+      // 조합 중도 지연 전송 대기도 아니다 = keydown 이 이미 보냈다 — xterm 은 시작 위치부터 value 끝까지를 다시 보낸다
+      if (ta && p && !helper?._isComposing && !helper?._isSendingComposition) {
+        // 임시 진단 — 가드가 막은 순간을 남기고, 보낼 것이 없으니 out-mismatch 대조는 건너뛴다
+        autoMark('late-end');
+        endData = null;
+        p.start = ta.value.length;
+      }
+      caretToEnd();
     },
     true,
   );

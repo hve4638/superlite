@@ -436,24 +436,32 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
 /// decision/process-topology.md 개정). Windows OpenSSH 는 ControlMaster 미지원이라 뺀다
 /// — 접속마다 인증할 뿐 동작은 같다. opts 는 ssh_opts 로 접속 시작 시 한 번 읽어 넘긴다
 fn ssh_cmd(host: &str, opts: &[String]) -> Command {
-    let mut c = ssh_base(opts);
+    let mut c = ssh_base(opts, true);
     c.arg(host);
     c
 }
 
 /// ssh_cmd 에서 host 인자를 뺀 골격 — host 뒤는 원격 명령이라 `-N -L` 같은 옵션은 host 앞에 와야
-/// 한다 (forward_cmd). 옵션·stdio·Windows 콘솔 처리는 여기 하나
-fn ssh_base(opts: &[String]) -> Command {
+/// 한다 (forward_cmd). 옵션·stdio·Windows 콘솔 처리는 여기 하나. mux 가 false 면 마스터를 쓰지 않는
+/// 자기 연결 (forward_cmd)
+fn ssh_base(opts: &[String], mux: bool) -> Command {
     let mut c = Command::new("ssh");
     c.arg("-o").arg("BatchMode=yes");
     #[cfg(unix)]
     {
-        // 마스터 소켓은 데몬 IPC 와 같은 0700 디렉터리 — 타 사용자 탈취 방지가 이미 돼 있다
-        let dir = superlite_common::ipc_dir();
-        c.arg("-o").arg("ControlMaster=auto");
-        c.arg("-o").arg(format!("ControlPath={}/ssh-%C", dir.display()));
-        c.arg("-o").arg("ControlPersist=60");
+        if mux {
+            // 마스터 소켓은 데몬 IPC 와 같은 0700 디렉터리 — 타 사용자 탈취 방지가 이미 돼 있다
+            let dir = superlite_common::ipc_dir();
+            c.arg("-o").arg("ControlMaster=auto");
+            c.arg("-o").arg(format!("ControlPath={}/ssh-%C", dir.display()));
+            c.arg("-o").arg("ControlPersist=60");
+        } else {
+            // 사용자 ~/.ssh/config 의 ControlPath 도 막는다 — 명령줄 -o 가 먼저 읽혀 이긴다
+            c.arg("-o").arg("ControlPath=none");
+        }
     }
+    #[cfg(windows)]
+    let _ = mux; // Windows OpenSSH 는 ControlMaster 미지원 — 늘 자기 연결
     for line in opts {
         c.arg("-o").arg(line);
     }
@@ -501,9 +509,21 @@ fn ssh_err(out: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let last = stderr.lines().last().unwrap_or("").trim();
     if last.is_empty() {
-        format!("ssh 실패 (exit {:?})", out.status.code())
+        silent_exit(out.status)
     } else {
         last.to_string()
+    }
+}
+
+/// stderr 없이 끝난 ssh 의 종료 사유. 원격 명령이 시그널로 죽으면 sshd 는 exit-status 대신 exit-signal 을 보내고
+/// OpenSSH 클라이언트는 -1 로 끝난다 — Windows 는 -1 그대로, unix 는 255 (ticket remote-attach-drop-clean-fails: 잘린
+/// 헬퍼가 SIGSEGV 로 죽은 것이 "ssh 실패 (exit Some(-1))" 로 보였다). 255 는 접속 실패 코드이기도 하지만 그때는 stderr 에
+/// 사유가 남는다. lib.rs 의 attach 전 끊김도 쓴다
+pub(crate) fn silent_exit(status: std::process::ExitStatus) -> String {
+    match status.code() {
+        Some(c @ (-1 | 255)) => format!("원격 프로그램이 비정상 종료됨 (시그널 등, ssh exit {c})"),
+        Some(c) => format!("원격 명령 실패 (exit {c})"),
+        None => "ssh 프로세스가 시그널로 종료됨".into(),
     }
 }
 
@@ -575,6 +595,22 @@ fn remote_daemon_bin(info: &RemoteInfo) -> Result<PathBuf, String> {
     crate::daemon_bin_for(&info.os, &info.arch)
 }
 
+/// 파일 업로드 명령 — stdin 을 임시 파일(.$$ — 원격 셸 pid, 동시 접속 둘이 같은 파일을 쓰지 않게)로 받고, 내용이 data 와 같을
+/// 때만 실행 비트를 붙여 t 로 옮긴다. 다르면 임시 파일을 지우고 실패. 업로드 중 접속 태스크가 abort 되면(프론트 WS 닫힘 — lib
+/// connect_remote) ssh 의 stdin 이 닫히고 원격 cat 은 그 EOF 를 정상 종료로 받는다 — 검증 없이 옮기면 잘린 파일이 정상 경로에
+/// 들어가고, 폴더가 내용 해시라 다시는 올리지 않는다 (ticket remote-attach-drop-clean-fails: lab 에 6 MB 중 2 MiB, 실행 시
+/// SIGSEGV). 비교는 sha256 — Linux sha256sum(coreutils·busybox), macOS shasum. 둘 다 없으면 크기로 물러나고 접속은 막지 않는다.
+/// 해시는 업로드할 때만 계산한다 — 존재 검사만 하는 보통 접속에는 비용이 없다
+fn upload_cmd(t: &str, data: &[u8]) -> String {
+    use sha2::Digest;
+    let sha: String = sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
+    let len = data.len();
+    // set -- <기대값> <받은 값> — sha256sum·shasum 은 "<해시>  -", wc -c 는 앞 공백이 붙어도 단어 분리로 첫 단어만 남는다
+    format!(
+        r#"mkdir -p "$(dirname "{t}")" && cat > "{t}.$$" && {{ if command -v sha256sum >/dev/null 2>&1; then set -- {sha} $(sha256sum < "{t}.$$"); elif command -v shasum >/dev/null 2>&1; then set -- {sha} $(shasum -a 256 < "{t}.$$"); else set -- {len} $(wc -c < "{t}.$$"); fi; [ "$1" = "$2" ] || {{ rm -f "{t}.$$"; echo "받은 내용이 보낸 것과 다름 (전송 끊김?)" >&2; false; }}; }} && chmod +x "{t}.$$" && mv "{t}.$$" "{t}""#
+    )
+}
+
 /// 원격 헬퍼(=데몬 바이너리) 배치 보장 — 없으면 로컬 산출물을 ssh stdin 으로 업로드.
 /// 디렉터리 키는 버전이 아니라 바이너리 내용 해시(common build_id — 원격 데몬의 IPC 주소 키와 같은
 /// 값) — 개발 중 재빌드가 곧 재배포이고, 다른 빌드끼리 섞이지 않는다.
@@ -609,11 +645,9 @@ pub async fn ensure_remote_bin(
         return Err(ssh_err(&probe)); // true 로 끝나므로 실패는 접속 실패(255 등)뿐
     }
     let have = String::from_utf8_lossy(&probe.stdout);
-    // $$(원격 셸 pid)로 임시명 충돌 방지 — 동시 접속 둘이 같은 파일을 쓰지 않게
-    let up = |t: &str| format!(r#"mkdir -p "$(dirname "{t}")" && cat > "{t}.$$" && chmod +x "{t}.$$" && mv "{t}.$$" "{t}""#);
     if !have.contains('D') {
         stage(tx, "upload", Some(data.len() as u64));
-        let out = run_ssh(host, opts, &up(&target), &data).await?;
+        let out = run_ssh(host, opts, &upload_cmd(&target, &data), &data).await?;
         if !out.status.success() {
             return Err(format!("헬퍼 업로드 실패: {}", ssh_err(&out)));
         }
@@ -621,7 +655,7 @@ pub async fn ensure_remote_bin(
     }
     if let Some(t) = tmux.filter(|_| !have.contains('T')) {
         stage(tx, "upload", Some(t.len() as u64));
-        let out = run_ssh(host, opts, &up(&tmux_target), &t).await?;
+        let out = run_ssh(host, opts, &upload_cmd(&tmux_target, &t), &t).await?;
         if !out.status.success() {
             return Err(format!("tmux 업로드 실패: {}", ssh_err(&out)));
         }
@@ -629,7 +663,7 @@ pub async fn ensure_remote_bin(
     }
     if let Some(c) = cli.filter(|_| !have.contains('C')) {
         stage(tx, "upload", Some(c.len() as u64));
-        let cmd = format!(r#"{} && ln -sfn superlite "{dir}/cli/sl""#, up(&cli_target));
+        let cmd = format!(r#"{} && ln -sfn superlite "{dir}/cli/sl""#, upload_cmd(&cli_target, &c));
         let out = run_ssh(host, opts, &cmd, &c).await?;
         if !out.status.success() {
             return Err(format!("셸 심 업로드 실패: {}", ssh_err(&out)));
@@ -662,7 +696,12 @@ pub fn pipe_conn(host: &str, opts: &[String], bin: &str, tx: Option<&StageTx>) -
 /// 대상 host 는 원격 sshd 가 자기 네트워크에서 해석·접속하므로 localhost 뿐 아니라 원격에서만 닿는
 /// 내부망 주소·호스트명도 그대로 넣는다. 빈 포트는 호출자(forward.rs)가 얻어 명시한다 — `-L` 의 포트 0 은
 /// 할당 포트를 알려 주지 않는다 ("Allocated port" 는 -R 전용). `-N` 이라 성공하면 출력 없이 산다 —
-/// 준비 판정은 로컬 포트 접속 여부 (forward.rs). kill_on_drop — 레지스트리에서 빠지면 곧 프로세스 종료
+/// 준비 판정은 로컬 포트 접속 여부 (forward.rs). kill_on_drop — 레지스트리에서 빠지면 곧 프로세스 종료.
+///
+/// ControlMaster 를 쓰지 않는 자기 연결이다 (ticket url-tab-forward-unreliable). 마스터를 거치면 리스너가 마스터 안에
+/// 생겨 이 프로세스의 수명과 포워드의 수명이 갈린다 — 실측(OpenSSH 9.6): 이 프로세스를 죽여도 포트가 계속 열려 있고,
+/// 마스터가 없을 때는 이 프로세스가 마스터로 갈라져 나가며 0 으로 끝나 준비 판정이 실패하고 포워드가 고아로 남는다.
+/// 프로세스 = 포워드여야 forward.rs 의 생존 확인(try_wait)과 close 가 맞는다. 비용은 열 때 핸드셰이크 한 번 (Windows 와 같다)
 pub fn forward_cmd(ssh_host: &str, opts: &[String], local_port: u16, host: &str, port: u16) -> Result<Child, String> {
     if !host_ok(ssh_host) {
         return Err("잘못된 ssh host".into());
@@ -672,9 +711,13 @@ pub fn forward_cmd(ssh_host: &str, opts: &[String], local_port: u16, host: &str,
     }
     // IPv6 리터럴은 -L 표기에서 대괄호로 감싼다
     let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    let mut c = ssh_base(opts);
+    let mut c = ssh_base(opts, false);
     c.arg("-N").arg("-L").arg(format!("127.0.0.1:{local_port}:{host}:{port}"));
     c.arg("-o").arg("ExitOnForwardFailure=yes");
+    // 조용히 끊긴 연결(NAT·방화벽 유휴 만료 등)을 1분 안에 알아채 ssh 가 끝나게 한다 — 그래야 forward.rs 가 다음 open
+    // 에서 죽은 포워드를 걸러 다시 띄운다. 오가는 keepalive 가 유휴 만료 자체도 늦춘다. 고정 저장본 옵션이 먼저라 그쪽이 이긴다
+    c.arg("-o").arg("ServerAliveInterval=15");
+    c.arg("-o").arg("ServerAliveCountMax=3");
     c.arg(ssh_host);
     c.kill_on_drop(true);
     c.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))
@@ -824,11 +867,13 @@ pub async fn clean_remote(host: &str) -> Result<String, String> {
         return Err("잘못된 host".into());
     }
     let opts = ssh_opts(host);
-    let info = probe_remote(host, &opts, None).await?;
-    let bin = ensure_remote_bin(host, &opts, &info, None).await?;
-    let out = run_ssh(host, &opts, &format!(r#""{bin}" --clean"#), b"").await?;
+    // 정리 명령 전 단계(접속·헬퍼 배치)의 실패와 정리 명령 자체의 실패를 가른다 — 앞쪽이면 원격에 손이 닿지 않았다
+    let not_run = |e: String| format!("정리 명령을 실행하지 못함 (정리 안 됨): {e}");
+    let info = probe_remote(host, &opts, None).await.map_err(not_run)?;
+    let bin = ensure_remote_bin(host, &opts, &info, None).await.map_err(not_run)?;
+    let out = run_ssh(host, &opts, &format!(r#""{bin}" --clean"#), b"").await.map_err(not_run)?;
     if !out.status.success() {
-        return Err(format!("원격 정리 실패: {}", ssh_err(&out)));
+        return Err(format!("정리 명령이 원격에서 끝까지 실행되지 못함: {}", ssh_err(&out)));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
@@ -870,13 +915,10 @@ pub async fn ensure_remote_backend(host: &str, plugin_id: &str, local: &std::pat
     if !have.is_empty() && have != "MISSING" {
         return Ok(have);
     }
-    let cmd = format!(
-        r#"rm -rf "{dir}.$$" && mkdir -p "{dir}.$$" && tar xf - -C "{dir}.$$" && rm -rf "{dir}" && mv "{dir}.$$" "{dir}" && cd "{dir}" && pwd -P"#
-    );
     // run_ssh 와 같은 꼴이되 stdin 은 write_tar 가 흘린다 (tar 를 메모리에 만들지 않는다)
-    let mut child = ssh_cmd(host, &opts).arg(&cmd).spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
+    let mut child = ssh_cmd(host, &opts).arg(deploy_cmd(&dir, &hash)).spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
     let mut si = child.stdin.take().unwrap();
-    let sent = write_tar(&mut si, &entries).await;
+    let sent = write_tar(&mut si, &entries, &hash).await;
     let _ = si.shutdown().await;
     drop(si);
     let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
@@ -892,6 +934,16 @@ pub async fn ensure_remote_backend(host: &str, plugin_id: &str, local: &std::pat
         return Err("원격 업로드 뒤 경로를 못 받았다".into());
     }
     Ok(path)
+}
+
+/// 폴더 업로드 명령 — stdin 의 tar 를 임시 폴더(.$$)에 풀고 dir 로 옮긴다 (동시 접속 둘이 반쯤 풀린 폴더를 보지 않게). 끝 표식
+/// (DONE_MARK, 내용 = 해시)이 tar 의 마지막 항목이라 그것이 온전히 있어야 스트림이 끝까지 온 것이다 — tar 는 파일 경계에서 끊긴
+/// 스트림을 오류 없이 받는다 (GNU tar exit 0 확인, ticket remote-attach-drop-clean-fails — 요청이 끊기면 핸들러 future 가 drop 돼
+/// 헬퍼 업로드와 같은 꼴로 stdin 이 닫힌다). 표식이 없거나 tar 가 실패하면 임시 폴더를 지우고 실패. 성공하면 절대 경로를 찍는다
+fn deploy_cmd(dir: &str, hash: &str) -> String {
+    format!(
+        r#"rm -rf "{dir}.$$" && mkdir -p "{dir}.$$" && if tar xf - -C "{dir}.$$" && [ "$(cat "{dir}.$$/{DONE_MARK}" 2>/dev/null)" = "{hash}" ]; then rm -f "{dir}.$$/{DONE_MARK}" && rm -rf "{dir}" && mv "{dir}.$$" "{dir}" && cd "{dir}" && pwd -P; else rm -rf "{dir}.$$"; echo "받은 tar 가 끝까지 오지 않았거나 풀지 못함 (임시 폴더 지움)" >&2; false; fi"#
+    )
 }
 
 /// 올릴 항목 하나 — 상대 경로, 실제 경로, 메타데이터(심링크는 대상의 것)
@@ -995,9 +1047,13 @@ fn dir_hash(root: &std::path::Path) -> Result<(Vec<Entry>, String), String> {
     Ok((entries, hash))
 }
 
+/// 업로드 끝 표식 파일 이름 — tar 의 마지막 항목, 내용은 폴더 해시. 원격이 확인하고 지운다 (ensure_remote_backend)
+const DONE_MARK: &str = ".superlite-upload-done";
+
 /// 항목들을 ustar 스트림으로 w 에 흘린다 (외부 tar 없이 — Windows relay 도 같은 코드). 파일은 조각으로 복사해 메모리에 올리지
-/// 않는다 — 받은 바이너리 폴더는 400MB 다 (ticket plugin-fetch-deploy). 반환은 보낸 바이트 수
-async fn write_tar(w: &mut (impl tokio::io::AsyncWrite + Unpin), entries: &[Entry]) -> Result<u64, String> {
+/// 않는다 — 받은 바이너리 폴더는 400MB 다 (ticket plugin-fetch-deploy). 마지막 항목은 끝 표식(DONE_MARK, 내용 = mark).
+/// 반환은 보낸 바이트 수
+async fn write_tar(w: &mut (impl tokio::io::AsyncWrite + Unpin), entries: &[Entry], mark: &str) -> Result<u64, String> {
     use tokio::io::AsyncReadExt;
     let pipe = |e: std::io::Error| format!("업로드 스트림: {e}");
     let mut sent = 0u64;
@@ -1015,7 +1071,12 @@ async fn write_tar(w: &mut (impl tokio::io::AsyncWrite + Unpin), entries: &[Entr
         }
         sent += 512 + size.div_ceil(512) * 512;
     }
-    w.write_all(&[0u8; 1024]).await.map_err(pipe)?; // 끝 표식 — 빈 블록 둘
+    let mark = mark.as_bytes();
+    w.write_all(&tar_header(DONE_MARK, 0o644, false, mark.len() as u64)?).await.map_err(pipe)?;
+    w.write_all(mark).await.map_err(pipe)?;
+    w.write_all(&[0u8; 512][..(512 - mark.len() % 512) % 512]).await.map_err(pipe)?;
+    sent += 512 + (mark.len() as u64).div_ceil(512) * 512;
+    w.write_all(&[0u8; 1024]).await.map_err(pipe)?; // tar 끝 — 빈 블록 둘
     Ok(sent + 1024)
 }
 
@@ -1070,7 +1131,7 @@ mod backend_tests {
             HASHES.lock().unwrap().take(); // 내용 해시 자체를 본다 — 캐시는 따로
             let (e, h) = dir_hash(p).unwrap();
             let mut tar = Vec::new();
-            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(write_tar(&mut tar, &e)).unwrap();
+            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(write_tar(&mut tar, &e, &h)).unwrap();
             (tar, h)
         };
         let (tar, h1) = tar_dir(&src);
@@ -1091,11 +1152,94 @@ mod backend_tests {
         assert_eq!(std::fs::read_to_string(dst.join("server.js")).unwrap(), "console.log(1)\n");
         assert_eq!(std::fs::read(dst.join("lib/deep/a.txt")).unwrap().len(), 1000);
         assert!(!dst.join(".git").exists(), ".git 은 올리지 않는다");
+        assert_eq!(std::fs::read_to_string(dst.join(DONE_MARK)).unwrap(), h1, "마지막 항목은 끝 표식 (내용 = 해시)");
         std::fs::write(src.join("server.js"), "console.log(2)\n").unwrap();
         let (_, h2) = tar_dir(&src);
         assert_ne!(h1, h2, "내용이 바뀌면 해시가 바뀐다");
         std::fs::write(src.join("server.js"), "console.log(333)\n").unwrap();
         assert_ne!(dir_hash(&src).unwrap().1, h2, "캐시는 크기·mtime 이 바뀌면 무효");
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 원격 명령을 sh -c 로 돌린다 — stdin 에 input 을 다 써넣고 닫는다 (업로드가 끊기면 원격은 짧은 stdin 의 EOF 를 본다).
+    /// path 가 있으면 그 PATH 로 (sha256sum·shasum 없는 원격 흉내)
+    #[cfg(unix)]
+    fn sh(cmd: &str, input: &[u8], path: Option<&std::path::Path>) -> std::process::Output {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.arg("-c").arg(cmd).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        if let Some(p) = path {
+            c.env("PATH", p);
+        }
+        let mut child = c.spawn().unwrap();
+        std::io::Write::write_all(child.stdin.as_mut().unwrap(), input).unwrap();
+        drop(child.stdin.take());
+        child.wait_with_output().unwrap()
+    }
+
+    /// 업로드 명령은 받은 내용이 보낸 것과 같을 때만 정상 경로에 설치하고, 다르면 임시 파일까지 지운다 — sha256sum 이 있는
+    /// 원격과 없어서 크기로 물러나는 원격 둘 다 (ticket remote-attach-drop-clean-fails)
+    #[cfg(unix)]
+    #[test]
+    fn upload_installs_only_verified_content() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("superlite-up-{}", std::process::id()));
+        let bare = base.join("bare-bin");
+        std::fs::create_dir_all(&bare).unwrap();
+        for tool in ["mkdir", "dirname", "cat", "wc", "rm", "chmod", "mv"] {
+            let found = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(tool)).find(|p| p.is_file()).unwrap();
+            std::os::unix::fs::symlink(found, bare.join(tool)).unwrap();
+        }
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        for (name, path) in [("sha256", None), ("size", Some(bare.as_path()))] {
+            let t = base.join(name).join("bin/superlite-daemon");
+            let cmd = upload_cmd(t.to_str().unwrap(), &data);
+            let left = || std::fs::read_dir(t.parent().unwrap()).unwrap().count();
+            // 끊긴 전송 — 앞부분만 오고 EOF
+            let out = sh(&cmd, &data[..200_000], path);
+            assert!(!out.status.success(), "{name}: 잘린 업로드는 실패");
+            assert!(String::from_utf8_lossy(&out.stderr).contains("받은 내용이 보낸 것과 다름"), "{name}: {out:?}");
+            assert!(!t.exists(), "{name}: 잘린 파일이 정상 경로에 들어가지 않는다");
+            assert_eq!(left(), 0, "{name}: 임시 파일을 지운다");
+            if path.is_none() {
+                // 길이가 같아도 내용이 다르면 거부 — 크기가 아니라 해시를 본다
+                let mut other = data.clone();
+                other[1000] ^= 1;
+                assert!(!sh(&cmd, &other, path).status.success());
+                assert!(!t.exists() && left() == 0);
+            }
+            let out = sh(&cmd, &data, path);
+            assert!(out.status.success(), "{name}: {out:?}");
+            assert_eq!(std::fs::read(&t).unwrap(), data);
+            assert_ne!(t.metadata().unwrap().permissions().mode() & 0o111, 0, "{name}: 실행 비트");
+            assert_eq!(left(), 1, "{name}: 임시 파일 없이 정상본 하나");
+        }
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 폴더 업로드는 tar 끝 표식이 온 경우에만 옮긴다 — 항목 경계에서 끊긴 tar 는 tar 자체가 exit 0 으로 받는다
+    #[cfg(unix)]
+    #[test]
+    fn deploy_rejects_tar_cut_at_entry_boundary() {
+        let base = std::env::temp_dir().join(format!("superlite-deploy-{}", std::process::id()));
+        let src = base.join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("a.txt"), vec![b'a'; 1000]).unwrap();
+        std::fs::write(src.join("b.txt"), "b").unwrap();
+        let (e, h) = dir_hash(&src).unwrap();
+        let mut tar = Vec::new();
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(write_tar(&mut tar, &e, &h)).unwrap();
+        let dir = base.join("plugins").join(&h);
+        let cmd = deploy_cmd(dir.to_str().unwrap(), &h);
+        // 끝 표식 항목(헤더 512 + 내용 512) 과 tar 끝(1024) 직전 — 실제 파일은 다 왔지만 표식이 없다
+        let out = sh(&cmd, &tar[..tar.len() - 2048], None);
+        assert!(!out.status.success(), "{out:?}");
+        assert!(!dir.exists());
+        assert_eq!(std::fs::read_dir(base.join("plugins")).unwrap().count(), 0, "임시 폴더를 지운다");
+        let out = sh(&cmd, &tar, None);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), dir.canonicalize().unwrap().to_str().unwrap());
+        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap().len(), 1000);
+        assert!(!dir.join(DONE_MARK).exists(), "표식은 확인 뒤 지운다");
         std::fs::remove_dir_all(&base).ok();
     }
 }

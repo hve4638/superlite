@@ -16,6 +16,8 @@
 // 데몬 위치 접속 토글 (ticket remote-port-forward): 원격 세션의 앱에서만 보인다. 켜면 relay 포워드(model/forward)를 열어
 // 프레임에는 http://127.0.0.1:N/… 을 넣고 주소칸은 원래 URL 을 유지한다 — 원격 터미널의 localhost·내부망 주소가 사용자 PC
 // 에서 안 닿는 문제의 해법. 수명은 이 탭이 쥔다 (끄거나 닫히면 close). 세션 재접속 뒤에는 relay 가 거둔 뒤라 다시 연다.
+// 포워드 ssh 는 세션보다 먼저 죽을 수 있다 (ticket url-tab-forward-unreliable) — 죽음을 알려 주는 통로는 없고, 새로고침이
+// 포워드를 다시 연다. relay 는 ssh 가 살아 있으면 같은 포트를, 죽었으면 새로 띄운 포트를 준다.
 // https 는 인증서 이름 불일치라 토글 비활성 (후속 ticket). 외부 열기도 켜져 있으면 포워드 주소 — 사용자 PC 의 브라우저가
 // 원격 대상에 닿는 길은 그 포트뿐이다.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
@@ -73,6 +75,26 @@ function releaseForward(): void {
   held = null;
   fwdPort.value = null;
   fwdBusy.value = false;
+}
+/** 새로고침 때 쥔 포워드를 다시 연다 — 새 참조를 받은 뒤 쥐던 참조를 반납해 relay 참조 수는 그대로. 포트가 바뀌었으면
+ *  (ssh 가 죽어 relay 가 새로 띄웠다) 프레임 주소가 따라 바뀐다. 실패는 syncForward 와 같이 오류로 보인다 */
+async function refreshForward(): Promise<void> {
+  const want = held;
+  if (want === null) return;
+  const my = ++fwdSeq;
+  fwdBusy.value = true;
+  try {
+    const port = await openForward(session.session, want);
+    closeForward(session.session, want); // 기다리는 사이 반납·교체됐으면 방금 받은 참조, 아니면 쥐던 참조
+    if (my !== fwdSeq) return;
+    fwdPort.value = port;
+  } catch (e) {
+    if (my !== fwdSeq) return;
+    releaseForward();
+    error.value = `Port forward failed: ${errText(e)}`;
+  } finally {
+    if (my === fwdSeq) fwdBusy.value = false;
+  }
 }
 /** 원하는 상태(proxyOn·대상)와 쥔 포워드를 맞춘다 — 대상이 바뀌면 반납 후 새로 연다 */
 async function syncForward(): Promise<void> {
@@ -162,6 +184,8 @@ function submit(): void {
 async function reload(hard = false): Promise<void> {
   if (src.value === '') return;
   if (hard) await clearWebviewCache().catch((e: unknown) => notify('error', `Clearing cache failed: ${errText(e)}`));
+  // 포워드를 다시 연다 — 죽었으면 새 포트를 받고, 앞서 실패했으면 다시 시도한다. 여는 중이면 그 결과를 기다리지 않는다
+  if (proxyOn.value && !fwdBusy.value) await (held !== null ? refreshForward() : syncForward());
   onFrameGone(props.tabId);
   loaded.value = false;
   frameKey.value++;

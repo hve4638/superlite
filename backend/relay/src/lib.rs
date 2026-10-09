@@ -1684,7 +1684,13 @@ async fn relay(
             // 헬퍼 stderr 의 마지막 줄이 사유 — 아직 안 왔을 수 있으니 잠깐 기다린다
             tokio::time::sleep(Duration::from_millis(200)).await;
             let last = remote.as_ref().map(|r| r.stderr_last.lock().unwrap().clone()).unwrap_or_default();
-            let reason = if last.is_empty() { "데몬이 attach 전에 연결을 끊음".to_string() } else { last };
+            // stderr 가 비었으면 ssh 종료 코드로 — 헬퍼가 시그널로 죽었으면(잘린 바이너리의 SIGSEGV 등) 그렇게 알린다
+            let exited = remote.as_mut().and_then(|r| r.child.try_wait().ok().flatten());
+            let reason = match (last.is_empty(), exited) {
+                (false, _) => last,
+                (true, Some(st)) if !st.success() => format!("데몬이 attach 전에 끊김: {}", ssh::silent_exit(st)),
+                (true, _) => "데몬이 attach 전에 연결을 끊음".to_string(),
+            };
             eprintln!("backend: attach 전 끊김 ({root_str}): {reason}");
             close_with(&mut ws_tx, &mut ws_rx, 4502, &reason).await;
             return;
