@@ -209,9 +209,11 @@ async fn open_stream(link: Arc<Link>, svc: &Value) -> Result<tokio::io::DuplexSt
     Ok(ours)
 }
 
+/// 오류 응답 — 본문이 한글이라 charset 을 밝힌다 (없으면 iframe 이 UTF-8 로 읽지 않아 글자가 깨진다)
 fn status(code: StatusCode, msg: &str) -> Response<Body> {
     let mut r = Response::new(Body::from(msg.to_string()));
     *r.status_mut() = code;
+    r.headers_mut().insert("content-type", HeaderValue::from_static("text/plain; charset=utf-8"));
     r
 }
 
@@ -257,4 +259,16 @@ async fn proxy_inner(svc: &Svc, token: &str, rest: &str, req: &mut Request<Body>
         }
     }
     Ok(res.map(Body::new))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn unknown_token_is_utf8_text() {
+        let res = proxy(Arc::new(Svc::default()), "nope".into(), String::new(), Request::new(Body::empty())).await;
+        assert_eq!(res.status(), StatusCode::NOT_FOUND);
+        assert_eq!(res.headers()["content-type"], "text/plain; charset=utf-8");
+    }
 }
