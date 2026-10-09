@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { PluginViewCtx, PluginViewDef, ViewSlot } from '../../../../plugin-api';
 import type { PluginTab } from '../../model/editors';
 import { missingViewNote, viewDef } from '../../model/pluginViews';
+import { viewSessionApi } from '../../model/plugin';
 import { errText, notify } from '../../model/notifications';
 import CardNotices from './CardNotices.vue';
 import { maybeSessionScope } from './sessionScope';
@@ -11,7 +12,9 @@ import { maybeSessionScope } from './sessionScope';
 // 요소를 만들어 뷰 정의의 mount(el, ctx) 에 준다: 플러그인 CSS 가 앱 스타일과 갈리고(CSS 변수 --vscode-* 는 상속), 앱 CSS 도
 // 플러그인 DOM 에 닿지 않는다. 정의가 아직 없으면(플러그인 로드 전·꺼짐·오류) 안내만 그리고 정의가 오면(반응형 레지스트리)
 // mount 한다. 언마운트·정의 교체(재로드)면 unmount. tab 이 있으면(탭·카드) ctx.setState/setTitle/setIcon/setBadge 가 그 탭을
-// 고치고 알림 센터(CardNotices, card 키)를 우측 상단에 얹는다 — 사이드바는 tab 없음(tabId null, set* 무동작)
+// 고치고 알림 센터(CardNotices, card 키)를 우측 상단에 얹는다 — 사이드바는 tab 없음(tabId null, set* 무동작).
+// ctx 의 fs·proc·services·folder·platform 은 이 자리의 세션에 묶는다 — 탭·카드는 자기 세션(배경이어도), 사이드바는 활성 세션
+// (ticket plugin-api-card-session)
 const props = defineProps<{ pluginId?: string; viewId?: string; where: ViewSlot; tab?: PluginTab }>();
 
 const pluginId = computed(() => props.tab?.pluginId ?? props.pluginId ?? '');
@@ -31,6 +34,7 @@ function ctxFor(): PluginViewCtx {
   const tab = props.tab;
   const decks = tab ? scope?.ctx.decks : undefined;
   return {
+    ...viewSessionApi(pluginId.value, scope?.ctx ?? null),
     slot: props.where,
     tabId: tab?.id ?? null,
     card: tab ? (decks?.sidOf(tab) ?? tab.id) : null,

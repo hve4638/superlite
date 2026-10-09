@@ -20,6 +20,9 @@
 //
 // api.folder·api.platform (ticket plugin-fetch-deploy): 플러그인 폴더(호스트) 경로·파일 읽기, relay POST /plugins/fetch 로 URL 의
 // zip 을 폴더의 하위 폴더에 받기, 하위 폴더를 활성 세션의 데몬 머신으로 deploy(앱 backend/ 와 같은 길), 데몬 머신의 OS·아키텍처
+//
+// 세션 (ticket plugin-api-card-session): api.services·folder·platform 은 세션 getter(at)로 닫는다 — api.* 는 ctx(부를 때의 활성
+// 세션), 플러그인 뷰 ctx 의 것은 그 뷰의 세션 고정(plugin.viewSessionApi). 배경 세션의 카드가 자기 세션 데몬과 주고받게
 import { watch } from '@vue/reactivity';
 import type { AppConnection, AppInfo, FetchProgress, PluginAppDef, PluginApps, PluginFolder, PluginPlatform, PluginServices } from '../../../plugin-api';
 import type { ServiceEvent, ServiceInfo, ServiceRef, ThinBackend } from '../backend/types';
@@ -30,11 +33,11 @@ import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
 import { plugins, type PluginRecord } from './plugin';
 import { openView } from './pluginViews';
-import { allSessionCtxs, remoteHost, sessions } from './sessions';
+import { allSessionCtxs, remoteHost, sessionCtxOf, sessions } from './sessions';
 import type { SessionCtx } from './session';
 import { emitEvent, wakePlugins } from './pluginBus';
 import { registerVerb } from './verbs';
-import { connectService, listServices, onServiceMessage, onServiceState, openService, openServiceLog, sendService, servicesState, startService, stopService } from './services';
+import { connectService, listServices, onServiceMessage, onServiceState, openService, openServiceLog, sendService, servicesState, startService, stopService, watchServiceEvents } from './services';
 
 /** 매니페스트에서 읽은 앱 정의 한 장 — dir 은 relay 머신의 플러그인 폴더 */
 export interface AppDef {
@@ -81,15 +84,15 @@ export function appInfoOf(s: ServiceInfo): AppInfo {
   return { plugin: s.plugin, app: s.service, id: s.id, name: s.name, root: s.root, url: s.url, connected: s.connected, created: s.created };
 }
 
-/** 활성 세션 탭의 root 문자열 — 원격이면 ssh://host/… */
-function activeRoot(): string {
-  return sessions.list.find((t) => t.id === sessions.activeId)?.root ?? '';
+/** 세션의 탭 root 문자열 — 원격이면 ssh://host/…. 탭 root 는 뒤에 채워지기도 해서(빈 root 세션) 컨텍스트의 값이 아니라 탭을 본다 */
+function rootOf(s: SessionCtx): string {
+  return sessions.list.find((t) => sessionCtxOf(t.id) === s)?.root ?? '';
 }
 
 /** 원격 세션이면 플러그인 폴더의 sub(기본 backend/)를 원격에 올리고(relay, 내용 해시 폴더) 그 절대 경로를, 로컬이면 플러그인
  *  폴더의 sub 를 */
-async function backendCwd(d: { plugin: string; dir: string }, sub = 'backend'): Promise<string> {
-  const host = remoteHost(activeRoot());
+async function backendCwd(d: { plugin: string; dir: string }, s: SessionCtx, sub = 'backend'): Promise<string> {
+  const host = remoteHost(rootOf(s));
   if (host === null) return `${d.dir}/${sub}`;
   const url = backendApiUrl('/plugins/deploy', { host, id: d.plugin, dir: d.dir, sub });
   if (url === null) throw new Error('relay is not reachable — cannot upload the app backend');
@@ -133,8 +136,8 @@ async function runFetch(dir: string, url: string, sub: string, progress: (p: Fet
   return { manifest: r.manifest ?? null };
 }
 
-/** api.folder (ticket plugin-fetch-deploy) — 플러그인 레코드의 폴더(relay 머신 = 호스트) */
-export function createFolderApi(rec: PluginRecord): PluginFolder {
+/** api.folder (ticket plugin-fetch-deploy) — 플러그인 레코드의 폴더(relay 머신 = 호스트). deploy 만 세션(at)의 데몬 머신으로 */
+export function createFolderApi(rec: PluginRecord, at: () => SessionCtx = ctx): PluginFolder {
   return {
     path: rec.dir,
     async read(rel) {
@@ -162,13 +165,13 @@ export function createFolderApi(rec: PluginRecord): PluginFolder {
         if (l) job.listeners.delete(l);
       }
     },
-    deploy: (sub) => backendCwd({ plugin: rec.id, dir: rec.dir }, sub),
+    deploy: (sub) => backendCwd({ plugin: rec.id, dir: rec.dir }, at(), sub),
   };
 }
 
-/** api.platform (ticket plugin-fetch-deploy) — 활성 세션의 데몬 머신. 로컬 세션은 relay 머신 그 자체, 원격은 relay 가 ssh 로 uname */
-export async function platform(): Promise<PluginPlatform> {
-  const host = remoteHost(activeRoot());
+/** api.platform (ticket plugin-fetch-deploy) — s(기본 활성 세션)의 데몬 머신. 로컬 세션은 relay 머신 그 자체, 원격은 relay 가 ssh 로 uname */
+export async function platform(s: SessionCtx = ctx()): Promise<PluginPlatform> {
+  const host = remoteHost(rootOf(s));
   const u = backendApiUrl('/plugins/platform', host === null ? {} : { host });
   if (u === null) throw new Error('relay 에 닿을 수 없어 플랫폼을 알 수 없습니다');
   const res = await fetch(u);
@@ -179,7 +182,7 @@ export async function platform(): Promise<PluginPlatform> {
 /** 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수를 부른다. 데몬이 이미 돌고 있으면 거부한다 (serviceStart 는 attach-or-start 라
  *  started false 면 거부로 바꾼다 — api.apps 계약) */
 export async function startApp(d: AppDef): Promise<AppInfo> {
-  const cwd = await backendCwd(d);
+  const cwd = await backendCwd(d, ctx());
   const r = await startService({
     ...appRef(d.plugin, d.def.id), command: d.def.command, cwd, lifetime: 'persistent', channel: 'stdio', kind: 'app', url: d.def.url,
   });
@@ -362,8 +365,9 @@ export function createAppsApi(pluginId: string): PluginApps {
 }
 
 /** api.services (ticket background-service) — 플러그인 레코드로 닫는다. id 는 그 매니페스트의 services[].id. cwd 기본값은
- *  workspace·card 면 데몬이 세션 root 를, machine 이면 플러그인의 backend/ (원격 세션이면 원격에 올린 사본 — apps 와 같다) */
-export function createServicesApi(rec: PluginRecord): PluginServices {
+ *  workspace·card 면 데몬이 세션 root 를, machine 이면 플러그인의 backend/ (원격 세션이면 원격에 올린 사본 — apps 와 같다).
+ *  대상 세션은 at — 기본은 부를 때의 활성 세션, 뷰 ctx 의 것은 그 뷰의 세션 */
+export function createServicesApi(rec: PluginRecord, at: () => SessionCtx = ctx): PluginServices {
   const def = (id: string) => {
     const d = rec.manifest.services?.find((x) => x.id === id);
     if (!d) throw new Error(`plugin "${rec.id}" has no service "${id}" in its manifest`);
@@ -371,25 +375,34 @@ export function createServicesApi(rec: PluginRecord): PluginServices {
   };
   const ref = (id: string, owner?: string): ServiceRef => ({ plugin: rec.id, service: id, unit: def(id).unit ?? 'workspace', owner });
   // opts.command·cwd 는 매니페스트 값 대신 — 인스턴스마다 인자가 다른 서비스(에이전트 카드의 `slcode new <폴더>`, ticket agent-plugin-card 2026-10-04)
-  const spec = async (id: string, opts?: { owner?: string; command?: string; cwd?: string }) => {
+  const spec = async (id: string, s: SessionCtx, opts?: { owner?: string; command?: string; cwd?: string }) => {
     const d = def(id);
     const unit = d.unit ?? 'workspace';
-    const cwd = opts?.cwd ?? d.cwd ?? (unit === 'machine' ? await backendCwd({ plugin: rec.id, dir: rec.dir }) : undefined);
+    const cwd = opts?.cwd ?? d.cwd ?? (unit === 'machine' ? await backendCwd({ plugin: rec.id, dir: rec.dir }, s) : undefined);
     return { ...ref(id, opts?.owner), command: opts?.command ?? d.command, cwd, lifetime: d.lifetime, channel: d.channel, address: d.address, web: d.web, kind: 'service' as const };
   };
+  // 세션은 부를 때 한 번 정한다 — 기동 중(deploy 대기 등)에 활성 세션이 바뀌어도 한 호출은 한 데몬으로
   return {
-    start: async (id, opts) => startService(await spec(id, opts)),
-    stop: (id, opts) => stopService(ref(id, opts?.owner)),
-    list: async () => (await listServices()).filter((s) => s.plugin === rec.id && s.kind === 'service'),
-    send: (id, message, opts) => sendService(ref(id, opts?.owner), message),
-    connect: (id, opts) => connectService(ref(id, opts?.owner), opts?.timeoutMs),
-    open: async (id, opts) => openService(await spec(id, opts), opts?.timeoutMs),
+    async start(id, opts) {
+      const s = at();
+      return startService(await spec(id, s, opts), s);
+    },
+    stop: (id, opts) => stopService(ref(id, opts?.owner), at()),
+    list: async () => (await listServices(false, at())).filter((s) => s.plugin === rec.id && s.kind === 'service'),
+    send: (id, message, opts) => sendService(ref(id, opts?.owner), message, at()),
+    connect: (id, opts) => connectService(ref(id, opts?.owner), opts?.timeoutMs, at()),
+    async open(id, opts) {
+      const s = at();
+      return openService(await spec(id, s, opts), opts?.timeoutMs, s);
+    },
     // 연결과 무관한 선구독 — 데몬은 start 때 헬퍼와 링크하고 stdout 줄을 즉시 방송하므로, open() 이 돌려준 연결에 onMessage 를 걸면 그
-    // 사이의 첫 줄(동적 URL 통지 등)을 놓친다 (2026-10-04 실측 코드). start 전에 걸 수 있게 좌표(플러그인·서비스·unit·owner)만으로 거른다
+    // 사이의 첫 줄(동적 URL 통지 등)을 놓친다 (2026-10-04 실측 코드). start 전에 걸 수 있게 좌표(플러그인·서비스·unit·owner)만으로 거른다.
+    // 백엔드는 메시지마다 at() 과 견준다 — api.* 는 그때의 활성 세션, 뷰 ctx 의 것은 그 뷰의 세션 (배경이어도 받는다)
     onMessage(id, cb, opts) {
       const r = ref(id, opts?.owner);
+      watchServiceEvents(at().backend);
       return onServiceMessage((ev, b) => {
-        if (b === ctx().backend && ev.plugin === r.plugin && ev.service === r.service && ev.unit === r.unit && (r.unit !== 'card' || ev.owner === r.owner)) cb(ev.message);
+        if (b === at().backend && ev.plugin === r.plugin && ev.service === r.service && ev.unit === r.unit && (r.unit !== 'card' || ev.owner === r.owner)) cb(ev.message);
       });
     },
   };

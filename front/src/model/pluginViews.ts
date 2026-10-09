@@ -20,6 +20,7 @@ import { globToRegExp } from './glob';
 import { showViewlet, workbench } from './workbench';
 import { errText, notify } from './notifications';
 import { pushCardNotice, type CardNotice, type CardNoticeAction } from './terminal';
+import { activateSession, sessionCtxOf, sessions } from './sessions';
 
 // ---- 뷰 레지스트리
 
@@ -53,8 +54,8 @@ interface TabLoc {
   tab: Tab;
 }
 
-function findTab(id: string): TabLoc | null {
-  for (const g of editors.groups) {
+function findTab(id: string, groups = editors.groups): TabLoc | null {
+  for (const g of groups) {
     for (const t of g.tabs) {
       if (t.id === id) return { groupId: g.id, holder: g, tab: t };
       const c = t.kind === 'deck' ? t.cards.tabs.find((c) => c.id === id) : undefined;
@@ -235,7 +236,17 @@ export async function runPluginCardNotice(cardId: string, noticeId: number, acti
   if (action) await action.run();
 }
 
-/** api.notify — opts.card 가 살아 있는 탭·카드면 그 알림 센터에 항목으로 (터미널 카드는 terminal.ts 의 목록), 아니면 토스트 */
+/** 그 탭·카드가 든 세션 탭 id — 배경 세션 포함. 없으면 null */
+function sessionOfTab(id: string): string | null {
+  return sessions.list.find((t) => {
+    const c = sessionCtxOf(t.id);
+    return c !== null && findTab(id, c.editors.editors.groups) !== null;
+  })?.id ?? null;
+}
+
+/** api.notify — opts.card 가 살아 있는 탭·카드면 그 알림 센터에 항목으로 (터미널 카드는 terminal.ts 의 목록), 아니면 토스트.
+ *  플러그인 탭·카드가 배경 세션에 있으면 토스트도 — 지금 보는 세션에서 알아채게, 액션은 그 세션으로 옮긴 뒤 부른다
+ *  (ticket plugin-api-card-session, 사용자 확정 2026-10-09) */
 export function notifyFromPlugin(pluginId: string, severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): void {
   const card = opts?.card;
   if (card !== undefined) {
@@ -245,10 +256,16 @@ export function notifyFromPlugin(pluginId: string, severity: Severity, message: 
     };
     if (card.startsWith('terminal:')) {
       if (pushCardNotice(Number(card.slice('terminal:'.length)), notice)) return;
-    } else if (findTab(card) !== null) {
-      notices.set(card, [...(notices.get(card) ?? []), { id: nextNoticeId++, ...notice }]);
-      noticesCollapsed.delete(card);
-      return;
+    } else {
+      const sid = sessionOfTab(card);
+      if (sid !== null) {
+        notices.set(card, [...(notices.get(card) ?? []), { id: nextNoticeId++, ...notice }]);
+        noticesCollapsed.delete(card);
+        if (sid !== sessions.activeId) {
+          notify(severity, message, action && { label: action.label, run: () => { activateSession(sid); action.run(); } });
+        }
+        return;
+      }
     }
   }
   notify(severity, message, action);

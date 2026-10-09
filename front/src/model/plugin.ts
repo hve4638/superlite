@@ -8,13 +8,14 @@
 // + 플러그인 id 로 닫은 storage 이고, 나머지 멤버는 각 모듈(verbs·pluginBus·pluginViews·pluginApps)이 아래 조립 지점(createApi) 한 곳에서 채운다
 // (verbs 는 plugin-verbs 가 model/verbs.ts 로, views·sidebar·settings·commands·notify 의 카드 대상은 plugin-views 가 model/pluginViews.ts 로 채웠다). 타입은 repo 의 plugin-api/index.d.ts 가 원본이다.
 import { reactive } from '@vue/reactivity';
-import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule } from '../../../plugin-api';
+import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule, PluginViewCtx } from '../../../plugin-api';
 import { createVerbsApi } from './verbs';
 import { createAppsApi, createFolderApi, createServicesApi, platform } from './pluginApps';
 import { checkSourceUpdates, type SourceRecord } from './pluginSources';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
 import { ctx } from './ctx';
+import type { SessionCtx } from './session';
 import { activeLeaf, openFile, openFileAt } from './editors';
 import { showViewlet } from './workbench';
 import { backendApiUrl } from './host';
@@ -336,27 +337,28 @@ function scheduleDevPoll(): void {
 
 // ---- api 조립 — 각 모듈의 create*Api 를 여기서 한 번 모은다 (스텁 없음, plugin-apps 가 마지막 2026-09-24)
 
-const fs: PluginFs = {
+/** api.fs — at(세션 getter)의 백엔드 감싸기 */
+const createFs = (at: () => SessionCtx): PluginFs => ({
   async read(path) {
-    const r = await ctx().backend.readFile(path);
+    const r = await at().backend.readFile(path);
     if (r.unopenable !== undefined) throw new Error(`${path}: ${r.unopenable.kind === 'large' ? `too large (${r.unopenable.size} bytes)` : 'binary'}`);
     return r.content;
   },
   async write(path, text) {
-    const r = await ctx().backend.writeFile(path, text);
+    const r = await at().backend.writeFile(path, text);
     if (r.conflict) throw new Error(`${path}: write conflict`);
   },
   async stat(path) {
-    const s = await ctx().backend.stat(path, { dir: true });
+    const s = await at().backend.stat(path, { dir: true });
     return { kind: s.kind ?? 'file', size: s.size, etag: s.etag };
   },
   async readDir(path) {
-    return (await ctx().backend.readDir(path)).map((e) => ({ name: e.name, path: e.path, kind: e.kind }));
+    return (await at().backend.readDir(path)).map((e) => ({ name: e.name, path: e.path, kind: e.kind }));
   },
   search(query, opts) {
-    return ctx().backend.search(query, opts);
+    return at().backend.search(query, opts);
   },
-};
+});
 
 const editor: PluginEditor = {
   async open(path, opts) {
@@ -398,22 +400,41 @@ export function createStorage(id: string): PluginApi['storage'] {
   };
 }
 
-/** api.proc (와이어 v31) — 활성 세션 백엔드의 procRun 감싸기. 원격 세션이면 원격 머신에서 돈다 */
-const proc: PluginApi['proc'] = {
+/** api.proc (와이어 v31) — at(세션 getter) 백엔드의 procRun 감싸기. 원격 세션이면 원격 머신에서 돈다 */
+const createProc = (at: () => SessionCtx): PluginApi['proc'] => ({
   async run(command, opts) {
-    const be = ctx().backend;
+    const be = at().backend;
     if (!be.procRun) throw new Error('이 세션의 백엔드는 명령 실행을 지원하지 않는다');
     return await be.procRun(command, opts?.cwd);
   },
-};
+});
+
+/** 세션에 닿는 api 멤버 (ticket plugin-api-card-session, 사용자 확정 2026-10-09) — api.* 는 at = ctx(부를 때의 활성 세션),
+ *  플러그인 뷰 ctx 의 것은 그 뷰의 세션 고정. 그 밖의 멤버(apps·events·editor 등)는 활성 세션 기준 그대로. services·folder 는
+ *  레코드째 — activate 안에서 부르는 것이 보통인데 로더는 activate 가 끝난 뒤에야 plugins.list 를 채운다 */
+type SessionApi = Pick<PluginViewCtx, 'fs' | 'proc' | 'services' | 'folder' | 'platform'>;
+function sessionApi(rec: PluginRecord, at: () => SessionCtx): SessionApi {
+  return { fs: createFs(at), proc: createProc(at), services: createServicesApi(rec, at), folder: createFolderApi(rec, at), platform: () => platform(at()) };
+}
+
+/** createApi 가 본 레코드 — 뷰 ctx 조립(viewSessionApi)이 쓴다. plugins.list 는 activate 뒤에야 차서 그 사이 mount 된 뷰가 못 찾는다 */
+const records = new Map<string, PluginRecord>();
+
+/** 플러그인 뷰 ctx 의 세션 묶음 — 탭·카드는 그 뷰의 세션(배경 세션이어도), 사이드바(session null)는 활성 세션 */
+export function viewSessionApi(pluginId: string, session: SessionCtx | null): SessionApi {
+  const rec = records.get(pluginId);
+  if (rec === undefined) throw new Error(`plugin "${pluginId}" is not loaded`);
+  return sessionApi(rec, session === null ? ctx : () => session);
+}
 
 function createApi(rec: PluginRecord): PluginApi {
   const id = rec.id;
+  records.set(id, rec);
   return {
     plugins: { get: <T>(other: string) => loaded.get(other)?.exports as T | undefined },
     storage: createStorage(id),
     notify: (severity, message, action, opts) => notifyFromPlugin(id, severity, message, action, opts),
-    fs,
+    ...sessionApi(rec, ctx),
     editor,
     events: createEvents(id),
     views: createViewsApi(id),
@@ -421,12 +442,7 @@ function createApi(rec: PluginRecord): PluginApi {
     settings: createSettingsApi(id),
     verbs: createVerbsApi(id),
     apps: createAppsApi(id),
-    // 레코드째 — activate 안에서 부르는 것이 보통인데 로더는 activate 가 끝난 뒤에야 plugins.list 를 채운다
-    services: createServicesApi(rec),
-    proc,
     commands: createCommandsApi(id),
-    folder: createFolderApi(rec),
-    platform,
   };
 }
 

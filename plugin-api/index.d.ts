@@ -156,7 +156,8 @@ export interface ServiceStartOptions extends ServiceOptions {
   cwd?: string;
 }
 
-/** api.services — id 는 이 플러그인 매니페스트 services[].id. 활성 세션의 데몬(원격이면 원격)에 띄운다 */
+/** api.services — id 는 이 플러그인 매니페스트 services[].id. 활성 세션의 데몬(원격이면 원격)에 띄운다. 탭·카드 뷰 안에서는
+ *  PluginViewCtx.services(그 뷰의 세션)를 쓴다 — 사용자가 다른 세션 탭을 보는 동안에도 자기 세션의 데몬과 주고받는다 */
 export interface PluginServices {
   /** attach-or-start — 이미 돌면 그것(started false), 없으면 띄운다 */
   start(id: string, opts?: ServiceStartOptions): Promise<ServiceInfo & { started: boolean }>;
@@ -210,7 +211,7 @@ export interface SearchResult {
   matches: SearchMatch[];
 }
 
-/** 활성 세션의 파일 — 데몬 와이어를 타므로 원격 세션이면 원격 머신의 파일이다. 경로는 워크스페이스 상대 또는 절대 */
+/** 활성 세션의 파일 (뷰의 ctx.fs 는 그 뷰의 세션) — 데몬 와이어를 타므로 원격 세션이면 원격 머신의 파일이다. 경로는 워크스페이스 상대 또는 절대 */
 export interface PluginFs {
   /** 텍스트로 읽는다. 크기 초과·이진이면 거부(reject) */
   read(path: string): Promise<string>;
@@ -255,8 +256,22 @@ export interface PluginCommands {
 export type ViewSlot = 'tab' | 'card' | 'sidebar';
 
 /** mount 가 받는 컨텍스트 — 자기 자리(탭·카드)의 state·메타를 바꾼다 (사용자 확정 2026-09-24: ctx 개별 함수).
- *  사이드바 뷰릿은 탭이 없어 tabId 가 null 이고 set* 은 무동작이다 */
+ *  사이드바 뷰릿은 탭이 없어 tabId 가 null 이고 set* 은 무동작이다.
+ *  fs·proc·services·folder·platform 은 api 의 같은 이름과 꼴이 같고, 대상 세션만 다르다 (ticket plugin-api-card-session, 사용자 확정
+ *  2026-10-09): 탭·카드는 그 뷰가 든 세션에 묶여 사용자가 다른 세션 탭을 보는 동안에도(뷰는 숨겨질 뿐 살아 있다) 자기 세션의 데몬과
+ *  주고받는다. 사이드바는 세션이 없어 api 와 같이 부를 때의 활성 세션이다. api 의 것은 늘 활성 세션이라, 탭·카드 뷰에서 api.services
+ *  를 쓰면 배경일 때 요청이 다른 세션 데몬으로 가고 자기 세션의 메시지는 받지 못한다 */
 export interface PluginViewCtx {
+  /** 이 뷰의 세션 파일 (원격 세션이면 원격) */
+  fs: PluginFs;
+  /** 이 뷰의 세션 데몬 머신에서 명령 실행 */
+  proc: PluginProc;
+  /** 이 뷰의 세션 데몬의 백그라운드 서비스 — onMessage 도 이 세션에서 온 메시지만, 배경이어도 받는다 */
+  services: PluginServices;
+  /** api.folder 와 같고 deploy 만 이 뷰의 세션 데몬 머신으로 */
+  folder: PluginFolder;
+  /** 이 뷰의 세션 데몬 머신 OS·아키텍처 */
+  platform(): Promise<PluginPlatform>;
   slot: ViewSlot;
   /** 이 뷰가 든 탭·카드의 id — notify 의 card 대상, views.open 의 deck 자리 등에 쓴다. 사이드바는 null */
   tabId: string | null;
@@ -526,7 +541,8 @@ export interface PluginApi {
   plugins: { get<T = unknown>(id: string): T | undefined };
   storage: PluginStorage;
   /** 토스트 알림. opts.card 가 있으면 토스트 대신 그 탭·카드(id — ctx.tabId 또는 터미널 카드 'terminal:N')의 알림 센터에 항목으로
-   *  (ticket card-notification-center). 없는 id 면 토스트 */
+   *  (ticket card-notification-center). 없는 id 면 토스트. 그 탭·카드가 다른 세션(배경)에 있으면 알림 센터에 넣고 토스트도 띄운다 —
+   *  토스트의 action 은 그 세션으로 옮긴 뒤 불린다 (ticket plugin-api-card-session) */
   notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): void;
   fs: PluginFs;
   editor: PluginEditor;

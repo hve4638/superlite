@@ -1,12 +1,14 @@
 // 백그라운드 서비스의 프론트 쪽 (와이어 v33, ticket background-service — 사용자 결정 2026-09-25). 데몬이 tmux 세션 안에서 띄우는
 // 상주 프로세스를 켜고(attach-or-start)·끄고·나열하고·붙는다. 플러그인 앱(pluginApps)은 이 모듈 위에서 "workspace·stdio·persistent,
-// kind app" 서비스로 돈다. 대상은 활성 세션의 데몬(원격이면 원격 — 소켓 연결도 원격 데몬이 중계한다).
+// kind app" 서비스로 돈다. 대상은 활성 세션의 데몬(원격이면 원격 — 소켓 연결도 원격 데몬이 중계한다). 마지막 인자로 세션을 주면
+// 그 세션의 데몬 — 플러그인 뷰 ctx 의 services 가 뷰의 세션을 넘긴다 (ticket plugin-api-card-session, 배경 세션의 카드).
 // 이벤트: 백엔드의 onServiceEvent 는 단일 슬롯이라 이 모듈이 백엔드마다 한 번 받아(watchServiceEvents) 나눠 준다 — 상태는
 // onServiceState 구독자에게, stdio 메시지는 `<plugin>/<service>` 키 구독자에게, 소켓 data·closed 는 그 연결(connectService)에게.
 // 이 모듈은 최상위 부작용이 없다 — host.ts 가 부팅 끝에 initServices 를 부른다 (pluginApps 와 같은 순환 TDZ 규칙)
 import { reactive, watch } from '@vue/reactivity';
 import type { ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, TerminalInfo, ThinBackend } from '../backend/types';
 import { activeCtx, ctx } from './ctx';
+import type { SessionCtx } from './session';
 import { attachTerminal } from './terminal';
 import { onCardRemoved } from './decks';
 import { backendApiUrl } from './host';
@@ -26,12 +28,12 @@ function serviceBackend(backend: ThinBackend = ctx().backend): ServiceBackend {
 export const keyOf = (plugin: string, service: string): string => `${plugin}/${service}`;
 
 /** attach-or-start — 같은 좌표가 이미 돌면 그것(started false), 없으면 띄운다 */
-export function startService(spec: ServiceSpec): Promise<ServiceInfo & { started: boolean }> {
-  return serviceBackend().serviceStart(spec);
+export function startService(spec: ServiceSpec, s: SessionCtx = ctx()): Promise<ServiceInfo & { started: boolean }> {
+  return serviceBackend(s.backend).serviceStart(spec);
 }
 
-export function stopService(ref: ServiceRef): Promise<void> {
-  return serviceBackend().serviceStop(ref);
+export function stopService(ref: ServiceRef, s: SessionCtx = ctx()): Promise<void> {
+  return serviceBackend(s.backend).serviceStop(ref);
 }
 
 /** 카드 제거 때 — 그 카드의 owned 서비스를 전부 끝낸다 (deck-card-model 의 card 제거 이벤트가 부른다) */
@@ -40,12 +42,12 @@ export function releaseCardServices(owner: string, backend?: ThinBackend): Promi
 }
 
 /** 살아 있는 서비스 — 이 세션에 보이는 것 (all 이면 그 데몬 서버 전부) */
-export function listServices(all = false): Promise<ServiceInfo[]> {
-  return serviceBackend().serviceList(all);
+export function listServices(all = false, s: SessionCtx = ctx()): Promise<ServiceInfo[]> {
+  return serviceBackend(s.backend).serviceList(all);
 }
 
-export function sendService(ref: ServiceRef, message: unknown): Promise<void> {
-  return serviceBackend().serviceSend(ref, message);
+export function sendService(ref: ServiceRef, message: unknown, s: SessionCtx = ctx()): Promise<void> {
+  return serviceBackend(s.backend).serviceSend(ref, message);
 }
 
 // ---- Sessions 뷰 others 절의 원장 — 활성 세션에 보이는 서비스(앱 포함). 갱신은 refreshServices: 뷰가 열릴 때·뷰가 열려 있는 동안
@@ -160,9 +162,9 @@ function closeWeb(token: string): void {
   if (api !== null) void fetch(api, { method: 'POST' }).catch(() => {});
 }
 
-/** 준비될 때까지 기다려 붙는다 (stdio 는 헬퍼 링크, 소켓은 접속 성공 — timeoutMs 기본 10초). 활성 세션의 백엔드 */
-export async function connectService(ref: ServiceRef, timeoutMs?: number): Promise<ServiceConnection> {
-  const { backend, session } = ctx();
+/** 준비될 때까지 기다려 붙는다 (stdio 는 헬퍼 링크, 소켓은 접속 성공 — timeoutMs 기본 10초). s 의 백엔드 (기본 활성 세션) */
+export async function connectService(ref: ServiceRef, timeoutMs?: number, s: SessionCtx = ctx()): Promise<ServiceConnection> {
+  const { backend, session } = s;
   const be = serviceBackend(backend);
   watchServiceEvents(backend);
   const { conn, channel } = await be.serviceConnect(ref, timeoutMs);
@@ -218,15 +220,15 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number): Promi
 }
 
 /** attach-or-start 뒤 연결 — 카드 하나의 입구 (없으면 띄우고, 있으면 붙는다). 기존 것에 붙으려던 사이 그것이 끝났으면(종료
- *  직후의 틈) 한 번 더 띄워 붙는다 */
-export async function openService(spec: ServiceSpec, timeoutMs?: number): Promise<ServiceConnection> {
-  const r = await startService(spec);
+ *  직후의 틈) 한 번 더 띄워 붙는다. 세션은 부른 때 한 번 정한다 — 도중에 활성 세션이 바뀌어도 start·connect 가 같은 데몬으로 */
+export async function openService(spec: ServiceSpec, timeoutMs?: number, s: SessionCtx = ctx()): Promise<ServiceConnection> {
+  const r = await startService(spec, s);
   try {
-    return await connectService(spec, timeoutMs);
+    return await connectService(spec, timeoutMs, s);
   } catch (e) {
     if (r.started) throw e;
-    await startService(spec);
-    return connectService(spec, timeoutMs);
+    await startService(spec, s);
+    return connectService(spec, timeoutMs, s);
   }
 }
 

@@ -22,8 +22,11 @@ export fn appDefs() -> AppDef[] {
 export fn resolveApp(ref) -> AppDef {
   role: `<plugin>/<app>` 또는 앱 id 만(하나에만 맞을 때) → 정의. 없거나 여럿이면 에러 (후보를 나열)
 }
-fn backendCwd(d, sub?) -> cwd {
-  role: 원격 세션이면 relay /plugins/deploy 로 sub(기본 backend/)를 올리고 원격 절대 경로를, 로컬이면 `<dir>/<sub>`. api.folder.deploy 도 이것
+fn rootOf(s) -> root {
+  role: 세션 컨텍스트의 탭 root (원격이면 ssh://host/…) — 탭 root 는 뒤에 채워지기도 해서 컨텍스트 값이 아니라 sessions 탭을 본다
+}
+fn backendCwd(d, s, sub?) -> cwd {
+  role: 세션 s 가 원격 세션이면 relay /plugins/deploy 로 sub(기본 backend/)를 올리고 원격 절대 경로를, 로컬이면 `<dir>/<sub>`. api.folder.deploy 도 이것
 }
 export fn readNdjson(res, progress) -> result {
   role: relay 의 NDJSON 작업 응답(POST /plugins/fetch·/plugins/github/*)을 읽는다 — 진행 줄({phase})은 progress 로, 마지막 줄 {ok: true, …} 가 결과·{error} 는 reject. 시작 전 거부(400·409)는 응답 본문이 사유. 마지막 줄 없이 끝나면 끊김으로 reject. model/plugin 의 GitHub 설치도 쓴다 (ticket plugin-github-install)
@@ -31,11 +34,11 @@ export fn readNdjson(res, progress) -> result {
 fn runFetch(dir, url, sub, progress) -> result {
   role: relay POST /plugins/fetch 를 readNdjson 으로 — 결과는 {manifest}(없으면 null)
 }
-export fn createFolderApi(rec) -> PluginFolder {
-  role: api.folder (ticket plugin-fetch-deploy) — 레코드의 폴더(relay 머신 = 호스트). path 는 rec.dir, read 는 relay /plugins/file(404 → null), fetch 는 runFetch — 같은 페이지 안 같은 `<dir>\n<sub>` 는 진행 중인 것에 합친다(fetching 맵, 진행 구독자 집합) — 개발 폴더 플러그인이 받는 도중 재로드돼 다시 불러도 relay 409 를 보지 않게. deploy 는 backendCwd(sub)
+export fn createFolderApi(rec, at?) -> PluginFolder {
+  role: api.folder (ticket plugin-fetch-deploy) — 레코드의 폴더(relay 머신 = 호스트). path 는 rec.dir, read 는 relay /plugins/file(404 → null), fetch 는 runFetch — 같은 페이지 안 같은 `<dir>\n<sub>` 는 진행 중인 것에 합친다(fetching 맵, 진행 구독자 집합) — 개발 폴더 플러그인이 받는 도중 재로드돼 다시 불러도 relay 409 를 보지 않게. deploy 는 backendCwd(at(), sub) — at 은 세션 getter(기본 활성 세션, 뷰 ctx 의 것은 그 뷰의 세션)
 }
-export fn platform() -> PluginPlatform {
-  role: api.platform (ticket plugin-fetch-deploy) — 활성 세션의 데몬 머신 {os, arch} (Rust std 표기). relay GET /plugins/platform — 로컬 세션은 host 없이(relay 머신), 원격은 ?host=
+export fn platform(s?) -> PluginPlatform {
+  role: api.platform (ticket plugin-fetch-deploy) — s(기본 활성 세션)의 데몬 머신 {os, arch} (Rust std 표기). relay GET /plugins/platform — 로컬 세션은 host 없이(relay 머신), 원격은 ?host=
 }
 fn appRef(plugin, app) -> ServiceRef {
   role: 앱의 서비스 좌표 — workspace 단위
@@ -68,8 +71,8 @@ export fn onAppState(cb) -> unsubscribe {
 fn watchAppEvents() {
   role: services.onServiceMessage·onServiceState 를 한 번 구독해 앱 것만 받는다 — message(workspace 단위)는 `<plugin>/<app>` 구독자에게(핸들러 예외는 console.error 로 격리), state(serviceKind app)는 started 면 wakePlugins(`app:<id>`) + emitEvent(app.started), stopped 면 emitEvent(app.stopped) + urlPending·urlKnown 정리 + 그 백엔드에서 closeUrlApp, 그리고 onAppState 구독자에게. message 에 문자열 url 이 있으면 urlKnown 에 적고 urlPending 의 세션이 있으면 그 세션에 openUrlApp
 }
-export fn createServicesApi(rec) -> PluginServices {
-  role: api.services (ticket background-service, 와이어 v33) — 플러그인 레코드로 닫는다 (매니페스트 services[] 를 레코드에서 바로 — activate 중에도). start(attach-or-start)·stop·list(이 플러그인의 kind service 만)·send·connect(띄우지 않고 붙기)·open(start 뒤 connect = services.openService)·onMessage(연결 없는 선구독). opts.owner 는 card 단위의 카드 id. start·open 의 opts.command·cwd 는 매니페스트 값 대신(인스턴스별 인자 — 에이전트 카드의 `slcode new <폴더>`, ticket agent-plugin-card 2026-10-04). cwd 기본값: opts.cwd, 선언의 cwd, 없으면 workspace·card 는 생략(데몬이 세션 root), machine 은 backendCwd(플러그인 backend/ — 원격이면 올린 사본). onMessage(id, cb, {owner}) 는 services.onServiceMessage 를 좌표(플러그인·서비스·unit·owner, 활성 백엔드)로 걸러 start 전에도 건다 — 데몬이 start 때 링크해 즉시 방송하므로 open() 뒤 연결 객체의 onMessage 는 첫 줄(동적 URL 통지)을 놓친다
+export fn createServicesApi(rec, at?) -> PluginServices {
+  role: api.services (ticket background-service, 와이어 v33) — 플러그인 레코드로 닫는다 (매니페스트 services[] 를 레코드에서 바로 — activate 중에도). start(attach-or-start)·stop·list(이 플러그인의 kind service 만)·send·connect(띄우지 않고 붙기)·open(start 뒤 connect = services.openService)·onMessage(연결 없는 선구독). opts.owner 는 card 단위의 카드 id. start·open 의 opts.command·cwd 는 매니페스트 값 대신(인스턴스별 인자 — 에이전트 카드의 `slcode new <폴더>`, ticket agent-plugin-card 2026-10-04). cwd 기본값: opts.cwd, 선언의 cwd, 없으면 workspace·card 는 생략(데몬이 세션 root), machine 은 backendCwd(플러그인 backend/ — 원격이면 올린 사본). 대상 세션은 at(세션 getter, 기본 ctx — 부를 때의 활성 세션; 뷰 ctx 의 것은 그 뷰의 세션 고정, ticket plugin-api-card-session)이고 start·open 은 한 호출 안에서 세션을 한 번 정한다. onMessage(id, cb, {owner}) 는 services.onServiceMessage 를 좌표(플러그인·서비스·unit·owner, 메시지마다 at() 의 백엔드)로 걸러 — 구독 때 at() 백엔드를 watchServiceEvents 로 건다 — start 전에도 건다 — 데몬이 start 때 링크해 즉시 방송하므로 open() 뒤 연결 객체의 onMessage 는 첫 줄(동적 URL 통지)을 놓친다
 }
 export fn initPluginApps() {
   role: 부팅 끝(host.ts, 내장 동사·initServices 뒤)에 한 번 — registerAppVerbs + watchAppEvents + installAppCommands
