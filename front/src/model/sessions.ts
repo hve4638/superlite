@@ -267,6 +267,7 @@ function removeLocal(id: string): void {
   untrackWorkspace(id);
   broadcastPriority(id, null); // 다른 창이 옛 순위를 믿고 이 창으로 열기를 넘기지 않게
   if (idx !== -1) sessions.list.splice(idx, 1);
+  ctx.linked.dispose();
   ctx.backend.dispose?.();
 }
 
@@ -505,6 +506,7 @@ function replaceLocal(tab: SessionTab): void {
   if (idx !== -1) sessions.list.splice(idx, 1);
   ctxs.delete(tab.id);
   if (old) sessionDisposer?.(old);
+  old?.linked.dispose();
   old?.backend.dispose?.();
   const ctx = addLocal(tab);
   ctx.editors.editors.groups.forEach((g, i) => {

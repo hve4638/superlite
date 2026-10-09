@@ -12,6 +12,8 @@ serde_json = "1"
 portable-pty = "0.8"
 notify = "8.2.0"
 ignore = "0.4.33"
+# stat hash(와이어 v38) — Open Externally 연결이 원본 내용을 비교한다 (relay 와 같은 crate)
+sha2 = "0.10"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

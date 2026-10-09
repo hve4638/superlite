@@ -10,6 +10,7 @@ import { activeCtx } from './ctx';
 import { createEditors, type EditorsSnapshot } from './editors';
 import { createFileops } from './fileops';
 import { createFiles, type FilesSnapshot } from './files';
+import { createLinked } from './linked';
 import { createScm, type ScmSnapshot } from './scm';
 import { createSearch } from './search';
 import { createTerminals, type TerminalSnapshot } from './terminal';
@@ -45,6 +46,8 @@ export interface SessionCtx {
   decks: ReturnType<typeof createDecks>;
   fileops: ReturnType<typeof createFileops>;
   watch: ReturnType<typeof createWatch>;
+  /** Open Externally 연결 (ticket external-shared-link) — 감시·업로드 엔진은 'full'(메인 창) 세션만 */
+  linked: ReturnType<typeof createLinked>;
   /** 초기 로드 (워크스페이스 정보·트리·SCM) + 감시 구독 — 멱등 (한 번만 실행) */
   init(): Promise<void>;
   /** 트리·SCM 첫 로드 — 멱등. 'full' 은 init 이 부르고, 'lazy'(서브 창) 는 사이드바를 펼치거나
@@ -80,6 +83,7 @@ export function createSessionCtx(
   // 미룬 로드를 그대로 되살린다 (루트 refreshDir·refreshScm). 편집기 재로드·검색 재실행은 그대로
   let workspaceLoaded = false;
   const watch = createWatch(backend, editors, files, scm, search, () => mode !== 'lazy' || workspaceLoaded, isActive);
+  const linked = createLinked(backend, ident.root, watch, mode === 'full');
   let workP: Promise<void> | null = null;
   const loadWorkspace = (): Promise<void> => {
     if (workP === null) {
@@ -110,7 +114,7 @@ export function createSessionCtx(
   let initP: Promise<void> | null = null;
   let connectionInit = false;
   const sessionCtx: SessionCtx = {
-    backend, root: ident.root, session: ident.session, files, editors, scm, search, workbench, terminals, decks, fileops, watch, loadWorkspace,
+    backend, root: ident.root, session: ident.session, files, editors, scm, search, workbench, terminals, decks, fileops, watch, linked, loadWorkspace,
     init: () => {
       if (initP === null) {
         // 연결 상태 구독은 한 번 — 재시도 init 이 핸들러를 다시 걸 필요는 없다
@@ -122,7 +126,11 @@ export function createSessionCtx(
           ? workbench.initWorkbench()
           : mode === 'lazy'
             ? workbench.initWorkbench().then(() => watch.initWatch())
-            : Promise.all([workbench.initWorkbench(), Promise.race([loadWorkspace(), restoredP])]).then(() => watch.initWatch());
+            : Promise.all([workbench.initWorkbench(), Promise.race([loadWorkspace(), restoredP])]).then(() => {
+              watch.initWatch();
+              // 연결 기록 맞추기는 초기 로드를 붙잡지 않는다 (실패는 linked 가 알린다)
+              void linked.init();
+            });
         // 실패(원격 접속 실패로 첫 요청이 reject)하면 다음 init 이 처음부터 다시 — Retry 가
         // 백엔드를 다시 연 뒤 init 을 재호출한다 (ticket remote-connect-retry)
         initP.catch(() => {

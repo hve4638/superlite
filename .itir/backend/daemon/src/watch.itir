@@ -3,8 +3,11 @@ import { wire_rel } from '.'
 
 role: 연결별 파일 감시 — 재귀 워처(inotify/ReadDirectoryChangesW), 75ms 집계, 경로별 coalesce, 상한 초과 시 overflow 강등
 
+// 필터(event_allowed)를 건너뛰는 루트 상대 경로 집합 — 연결 스코프, 와이어 v38 watchPaths 가 통째로 교체 (Open Externally 연결 파일이 산출물 폴더 깊은 곳에 있어도 바깥 변경을 받는다, ticket external-shared-link)
+val WatchExtra
+
 fn start_watcher() {
-  role: 감시 시작 — 등록(트리 walk)은 blocking 태스크, 워처는 slot 에 담겨 연결 종료와 함께 drop. 심링크 미추적 (루트 봉쇄와 일관)
+  role: 감시 시작 — 등록(트리 walk)은 blocking 태스크, 워처는 slot 에 담겨 연결 종료와 함께 drop. 심링크 미추적 (루트 봉쇄와 일관). extra(WatchExtra)에 든 경로는 event_allowed 가 거부해도 낸다 — 재귀 워처가 이미 그 폴더까지 등록돼 있어 이벤트는 오고 있다
 }
 fn coalesce() {
   role: 같은 창 안 이벤트 접기 — create+delete 상쇄, delete+create 는 change

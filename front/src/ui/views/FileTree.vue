@@ -5,7 +5,8 @@ import { activeLeaf, baseName, editors, openFile } from '../../model/editors';
 import { openFolder } from '../../model/host';
 import { clearExplorerClipboard, createDir, createFile, deleteEntry, explorerClipboard, pasteClipboard, renameEntry, saveClipboardImage, setExplorerClipboard, transferEntries, undoFileOp } from '../../model/fileops';
 import { decorationFor } from '../../model/scm';
-import { DND_FILE, multiWindow, remoteHost, sessionRoot, sessions } from '../../model/sessions';
+import { DND_FILE, multiWindow, remoteHost, sessionRoot, sessions, sessionsKind } from '../../model/sessions';
+import { openExternally } from '../../model/linked';
 import { windowLabel } from '../../model/window';
 import { downloadNow } from '../../model/downloads';
 import { uploadDropped, type DroppedEntry } from '../../model/transfer';
@@ -185,6 +186,11 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
     // 폴더 행 — 그 폴더를 root 로 하는 새 세션 탭 (이미 열린 세션이면 포커스만, 원격이면 그 호스트의 경로)
     ...(node.kind === 'directory' && !multi
       ? [{ label: 'Open in New Session', run: () => openFolder(toAbsPath(node.path, workbench.rootPath)) }, { separator: true }]
+      : []),
+    // 파일 행 — 이 PC 의 기본 앱으로 열고 저장을 원본에 올린다 (ticket external-shared-link, 앱 전용). 편집기 안내 화면과
+    // 달리 확장자를 가리지 않는다 (txt 등, 사용자 요청 2026-10-07)
+    ...(node.kind === 'file' && sessionsKind() === 'app'
+      ? [{ label: 'Open Externally', enabled: !multi, run: () => void openExternally(node.path) }, { separator: true }]
       : []),
     { label: 'New File...', run: () => void startCreate('createFile', node) },
     { label: 'New Folder...', run: () => void startCreate('createDir', node) },

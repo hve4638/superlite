@@ -1,4 +1,4 @@
-role: ThinBackend 계약 — 와이어 프로토콜(백엔드 /ws JSON-RPC, v6 부터 대형 readFile 응답은 바이너리 payload 프레임 — 계약 표면(content=string)은 불변, 복원은 ws.ts 몫. v10 adoptTerminal — 세션 간 터미널 이동. v11 readFile 범위 읽기 offset + stat size — hex 뷰어 청크. v12 listFiles → quickOpen: 빠른 열기 목록을 나르지 않고 데몬 캐시에서 검색. v14 writeFile append — 청크 업로드. v16 readDir 절대 경로 + 항목 mtime·size — 폴더 탭의 워크스페이스 밖 탐색·자세히 보기 (v15 는 폐기된 termd 분리 빌드가 소켓 충돌 방지로 건너뛴 번호). v17 내장 tmux — createTerminal attach·listTerminals·killTerminal·renameTerminal·applyTmuxConf·onTerminalMode·TerminalSession.onTmux. v19 copy — 탐색기 드래그 복사. v20 gitCommitFiles + gitOriginalContent rev — SCM 커밋 상세(ticket scm-commit-detail). v21 termCwd + stat dir — 터미널 경로 링크(ticket terminal-path-links): 상대 경로의 기준 cwd 와 디렉토리 실존 확인. v22 attach 응답 terms — 세션에 살아 있는 터미널 id 목록, 같은 session id 로 새 프론트가 붙을 때 term id 충돌 방지(ticket multi-client-terminal-crosstalk, WsBackend 내부 소비라 계약 표면 불변). v23 listAgents·registerAgent + request 이벤트 params.tmux — 에이전트 등록부(ticket superlite-agent-registry). v25 createTerminal cwd·host·captureTerminal·sendTerminal + TerminalInfo.cwd — 카드 제어(ticket superlite-card-control, v24 는 agent-hooks-status). v24 termAgent 이벤트 + listTerminals agent + agentHooks — 에이전트 상태(ticket agent-hooks-status). v26 attach params.grace — 세션 detach 유예(초), relay 가 단독 bin 에서만 싣는다 (relay 내부라 계약 표면 불변, ticket web-remote-access). v27 pasteImage — 터미널에 붙여넣은 클립보드 이미지를 데몬 머신의 임시 폴더에 저장(ticket terminal-image-paste). v28 groupTerminal + TerminalInfo.group + terminalInfo — 카드 그룹·세션 한 장 조회(ticket card-hierarchy, 세션 환경 SUPERLITE_TMUX_GROUP). v29 덱은 일급 객체(사용자 결정 2026-09-22, ticket card-hierarchy): TerminalInfo.host 삭제 → deck(덱 id, 세션 환경 SUPERLITE_TMUX_DECK_ID, 늘 있다)·deckName(SUPERLITE_TMUX_DECK, 구성원 전부에), createTerminal 의 host → deck, killTerminal 은 세션 하나로 복귀 + killDeck{deck}, deckTerminal → renameDeck{deck,name?}). v32 gitAuthTerminal{id,mode} + TerminalInfo.gitAuth·TerminalSelf.gitAuth + credential 요청 params.terminal·gitAuth — 터미널 git 의 자격 증명 모드 allow|deny|ask(ticket git-auth-link-toggle, 세션 환경 SUPERLITE_GIT_AUTH; 판정은 model/gitauth, 전역 스위치는 settings)의 TS 사영. v35 createTerminal plain — 하단 패널 임시 터미널은 tmux 를 거치지 않는다(ticket scratch-terminal-keys). v36 storeDeckUpdate + StoreDeck.multi·unlinked + StoreCard.name·storeCardUpdate name — 덱·card 표시 이름과 single/multi 상태(ticket deck-unify-all-tabs). 와이어 쪽 대응은 daemon/src 참조
+role: ThinBackend 계약 — 와이어 프로토콜(백엔드 /ws JSON-RPC, v6 부터 대형 readFile 응답은 바이너리 payload 프레임 — 계약 표면(content=string)은 불변, 복원은 ws.ts 몫. v10 adoptTerminal — 세션 간 터미널 이동. v11 readFile 범위 읽기 offset + stat size — hex 뷰어 청크. v12 listFiles → quickOpen: 빠른 열기 목록을 나르지 않고 데몬 캐시에서 검색. v14 writeFile append — 청크 업로드. v16 readDir 절대 경로 + 항목 mtime·size — 폴더 탭의 워크스페이스 밖 탐색·자세히 보기 (v15 는 폐기된 termd 분리 빌드가 소켓 충돌 방지로 건너뛴 번호). v17 내장 tmux — createTerminal attach·listTerminals·killTerminal·renameTerminal·applyTmuxConf·onTerminalMode·TerminalSession.onTmux. v19 copy — 탐색기 드래그 복사. v20 gitCommitFiles + gitOriginalContent rev — SCM 커밋 상세(ticket scm-commit-detail). v21 termCwd + stat dir — 터미널 경로 링크(ticket terminal-path-links): 상대 경로의 기준 cwd 와 디렉토리 실존 확인. v22 attach 응답 terms — 세션에 살아 있는 터미널 id 목록, 같은 session id 로 새 프론트가 붙을 때 term id 충돌 방지(ticket multi-client-terminal-crosstalk, WsBackend 내부 소비라 계약 표면 불변). v23 listAgents·registerAgent + request 이벤트 params.tmux — 에이전트 등록부(ticket superlite-agent-registry). v25 createTerminal cwd·host·captureTerminal·sendTerminal + TerminalInfo.cwd — 카드 제어(ticket superlite-card-control, v24 는 agent-hooks-status). v24 termAgent 이벤트 + listTerminals agent + agentHooks — 에이전트 상태(ticket agent-hooks-status). v26 attach params.grace — 세션 detach 유예(초), relay 가 단독 bin 에서만 싣는다 (relay 내부라 계약 표면 불변, ticket web-remote-access). v27 pasteImage — 터미널에 붙여넣은 클립보드 이미지를 데몬 머신의 임시 폴더에 저장(ticket terminal-image-paste). v28 groupTerminal + TerminalInfo.group + terminalInfo — 카드 그룹·세션 한 장 조회(ticket card-hierarchy, 세션 환경 SUPERLITE_TMUX_GROUP). v29 덱은 일급 객체(사용자 결정 2026-09-22, ticket card-hierarchy): TerminalInfo.host 삭제 → deck(덱 id, 세션 환경 SUPERLITE_TMUX_DECK_ID, 늘 있다)·deckName(SUPERLITE_TMUX_DECK, 구성원 전부에), createTerminal 의 host → deck, killTerminal 은 세션 하나로 복귀 + killDeck{deck}, deckTerminal → renameDeck{deck,name?}). v32 gitAuthTerminal{id,mode} + TerminalInfo.gitAuth·TerminalSelf.gitAuth + credential 요청 params.terminal·gitAuth — 터미널 git 의 자격 증명 모드 allow|deny|ask(ticket git-auth-link-toggle, 세션 환경 SUPERLITE_GIT_AUTH; 판정은 model/gitauth, 전역 스위치는 settings)의 TS 사영. v35 createTerminal plain — 하단 패널 임시 터미널은 tmux 를 거치지 않는다(ticket scratch-terminal-keys). v36 storeDeckUpdate + StoreDeck.multi·unlinked + StoreCard.name·storeCardUpdate name — 덱·card 표시 이름과 single/multi 상태(ticket deck-unify-all-tabs). v38 stat hash(FileStat.mtime·hash) + replaceFile(rename overwrite·etag, ReplaceResult) + watchPaths — Open Externally 연결의 바깥 변경 판정·원자적 교체·깊은 폴더 감시(ticket external-shared-link). 와이어 쪽 대응은 daemon/src 참조
 
 export class TerminalMode {
   role: 데몬의 터미널 방식 (attach 응답, 와이어 v17) — 'tmux'(내장 tmux 서버) | 'plain'(unix 인데 tmux 를 못 써 PTY 직접 — 경고 배지) | 'unsupported'(Windows — 아이콘 없음)
@@ -35,8 +35,8 @@ port ThinBackend {
   fn readFile(path, maxBytes?, encoding?, offset?) -> FileContent {
     role: 파일 내용 + 그 시점 디스크 etag. 크기 초과(maxBytes 또는 데몬 기본 상한 50MB)·이진/비 UTF-8 은 에러가 아니라 unopenable(사유 kind·실측 size)로 반환 — 탭은 열리고 편집기 자리에 안내 화면이 뜬다 (etag 는 이때도 온다 — orphan 재검증·재로드용). 실존하지 않는 경로 등 실제 실패만 에러. maxBytes 는 undo 캡처 등 호출측 상한 (초과 파일을 읽어 나르지 않는다). encoding='base64' 면 UTF-8 검증 없이 바이트를 base64 content 로 나른다 (이미지 뷰어 등 — writeFile 이진 통로와 대칭, binary unopenable 은 안 생기고 크기 상한만 남는다). offset 이 있으면(base64 전용, 와이어 v11) 범위 읽기 — 크기 상한 없이 offset 부터 maxBytes 만큼, EOF 넘어가면 짧게 (hex 뷰어 청크). 루트 상대 외에 절대 경로도 허용 — 워크스페이스 밖 파일 열기 (OS 드롭, VS Code 파리티)
   }
-  fn stat(path, dir?) -> FileStat {
-    role: 내용 없이 실존·변경만 확인하는 경량 etag 스냅샷 + 바이트 크기 size(와이어 v11, hex 뷰어의 범위 읽기 기준) — 정규 파일 전용(디렉토리는 에러). orphan 재검증용. readFile 과 같이 절대 경로 허용. dir=true(와이어 v21)면 디렉토리도 받아 kind('file'|'directory')를 함께 돌려준다 — 터미널 경로 링크의 실존 필터 (파일·디렉토리 구분이 열기 동작을 가른다). 기존 호출자(orphan 재검증·드롭 판정)는 dir 없이 종전 의미 그대로
+  fn stat(path, dir?, hash?) -> FileStat {
+    role: hash=true(와이어 v38)면 mtime(ms)·내용 sha256(hash)도 — 파일 전체를 읽으므로 etag 가 바뀌었을 때만 묻는다 (Open Externally 연결의 바깥 변경 판정, ticket external-shared-link). 내용 없이 실존·변경만 확인하는 경량 etag 스냅샷 + 바이트 크기 size(와이어 v11, hex 뷰어의 범위 읽기 기준) — 정규 파일 전용(디렉토리는 에러). orphan 재검증용. readFile 과 같이 절대 경로 허용. dir=true(와이어 v21)면 디렉토리도 받아 kind('file'|'directory')를 함께 돌려준다 — 터미널 경로 링크의 실존 필터 (파일·디렉토리 구분이 열기 동작을 가른다). 기존 호출자(orphan 재검증·드롭 판정)는 dir 없이 종전 의미 그대로
   }
   fn writeFile(path, content, etag?, encoding?, append?) -> WriteResult {
     role: 저장. etag 제시 시 낙관적 충돌 검사 — stale 이면 미기록으로 conflict 반환, 생략 시 무조건 쓰기. readFile 과 같이 절대 경로 허용. encoding='base64' 면 content 를 이진으로 디코드해 쓴다 (클립보드 이미지 저장 등 — 텍스트 전제 와이어의 이진 통로). append=true(와이어 v14)면 etag 검사 없이 기존 파일 끝에 덧붙인다 — 청크 업로드(transfer)의 후속 조각, 첫 조각은 append 없이 써 파일을 새로 만든다
@@ -59,6 +59,9 @@ port ThinBackend {
   fn rename(from, to) {
     role: 이름 변경/이동 — 대상이 이미 존재하면 에러
   }
+  fn replaceFile(from, to, etag?) -> ReplaceResult {
+    role: from(임시 파일)으로 to 를 원자적으로 교체 (와이어 v38 — 데몬 rename 의 overwrite·etag, 옵셔널 — WsBackend 만). etag 를 주면 to 의 etag 가 같을 때만(확인과 교체가 데몬 FS_LOCK 한 안), 다르거나 to 가 없으면 conflict — 이때 from 은 데몬이 지운다. 생략하면 무조건(없으면 새로 생긴다). writeFile 처럼 절대 경로도 받는다. 권한 비트는 to 의 것을 잇고 심링크 to 는 에러. 성공이면 새 etag·mtime. Open Externally 연결의 업로드 (ticket external-shared-link)
+  }
   fn copy(from, to) {
     role: 파일·디렉토리 복사 (와이어 v19, 디렉토리 재귀) — 대상이 이미 존재하거나 자기 하위면 에러. 탐색기 Ctrl+드래그 복사 (explorer-multiselect-dnd)
   }
@@ -69,7 +72,7 @@ port ThinBackend {
     role: 워크스페이스 안 git 저장소 자동 탐색 (와이어 v13) — 루트 포함, 루트 상대 디렉토리 목록(루트는 ''). 깊이·개수 상한은 데몬 몫 — 더 깊은 저장소는 readDir 의 repo 표식(트리 펼침)으로 닿는다. 이하 git* 의 repo 는 이 목록의 원소, path 계열 인자·결과는 그 저장소 기준 상대 경로
   }
   fn gitStatus(repo) -> GitStatus {
-    role: 브랜치 + HEAD 커밋 해시 + 변경 목록 (항목마다 staged 플래그 — 한 파일이 인덱스·워킹트리 양쪽에 변경이 있으면 항목 둘). head 는 diff original 캐시 무효화 키 — 앱 밖 커밋(터미널 git)도 잡는다. 저장소가 아니면 branch·head 둘 다 '' (unborn 은 branch 가 있다)
+    role: 브랜치 + HEAD 커밋 해시 + 변경 목록 (항목마다 staged 플래그 — 한 파일이 인덱스·워킹트리 양쪽에 변경이 있으면 항목 둘). head 는 diff original 캐시 무효화 키 — 앱 밖 커밋(터미널 git)도 잡는다. 저장소가 아니면 branch·head 둘 다 '' (unborn 은 branch 가 있다). ahead(와이어 v39) 는 업스트림보다 앞선 커밋 수 — 업스트림이 없으면 0, 구 데몬은 생략
   }
   fn gitOriginalContent(repo, path, rev?) -> content {
     role: diff 의 original 쪽 — rev(기본 HEAD) 시점 내용. rev 는 커밋 해시 또는 '<hash>^' 만 (와이어 v20, 커밋 diff 의 양쪽). 그 시점에 없으면 빈 문자열
@@ -242,6 +245,9 @@ port ThinBackend {
   fn onFsChanges(cb) {
     role: 외부 파일 변경 배치 구독 (옵셔널 — mock 은 외부 변경이 없다)
   }
+  fn watchPaths(paths) {
+    role: 감시 필터를 건너뛸 루트 상대 경로 목록 교체 (와이어 v38, 옵셔널 — WsBackend 만). 데몬은 node_modules·dist 등 산출물 폴더 깊은 곳의 이벤트를 버리는데 여기 준 경로는 그래도 fsChanges 로 낸다 — Open Externally 연결 파일의 바깥 변경 (ticket external-shared-link). 연결 스코프라 재접속 뒤 다시 보낸다
+  }
   fn onConnection(cb) {
     role: 연결 상태 변화 구독 (옵셔널 — mock 은 끊길 일이 없다). 재연결 시 true — 구독자가 전체 리프레시로 재동기화한다. error 동반 false = 영구 실패(원격 ssh 접속 실패, close 4502) — 재연결하지 않는다
   }
@@ -282,6 +288,8 @@ export type Unopenable
 export type FileStat
 export type TermCwd
 export type WriteResult
+// replaceFile 결과 (와이어 v38) — {etag, mtime} 또는 {conflict}
+export type ReplaceResult
 export type TerminalSession
 export type GitAuthMode
 // 서비스 공유 범위 machine|workspace|card (와이어 v33)

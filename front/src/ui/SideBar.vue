@@ -9,7 +9,7 @@ import { activeSessionEmpty } from '../model/sessions';
 import { createTerminal, refreshTerminals } from '../model/terminal';
 import { openSshConfig, openTmuxConf } from '../model/configfiles';
 import { loadPlugins } from '../model/plugin';
-import { openSettings } from '../model/editors';
+import { openSettings, setFocusHold } from '../model/editors';
 import SideBarTitle from './SideBarTitle.vue';
 import ExplorerView from './views/ExplorerView.vue';
 import SearchView from './views/SearchView.vue';
@@ -124,6 +124,24 @@ function onKeyDown(e: KeyboardEvent): void {
   hideFloatingSideBar();
 }
 
+// ---- 사이드바 안 단일 클릭으로 연 것(파일·diff·터미널 탭 등)은 사이드바 뒤에서 열리고 포커스는 사이드바에 남는다 — 떠 있는
+// 채로 이어서 고를 수 있게 (사용자 요청 2026-10-07). 더블클릭·키보드로 연 것은 종전대로 편집기가 포커스를 가져가 접힌다 (VS Code
+// 목록의 단일 클릭 preserveFocus 규칙). 판정은 editors 의 포커스 요청 한 곳(requestFocus)이 setFocusHold 로 묻는다
+let clickedInside = false;
+
+function onMouseDown(e: MouseEvent): void {
+  if (spawnedOverlay()) return; // 사이드바가 띄운 메뉴·확인 창 안 클릭은 사이드바 안으로 친다
+  clickedInside = e.detail < 2 && e.target instanceof Node && !!rootEl.value?.contains(e.target);
+}
+
+function onAnyKey(): void {
+  clickedInside = false;
+}
+
+function holdsFocus(): boolean {
+  return clickedInside && !sideBarPinned() && !!rootEl.value?.contains(document.activeElement);
+}
+
 /** 떠 있는 동안 포커스는 사이드바가 쥔다 — 뷰가 자기 입력에 이미 줬으면(SearchView) 그대로 둔다 */
 async function focusSelf(): Promise<void> {
   if (sideBarPinned()) return;
@@ -137,11 +155,18 @@ async function focusSelf(): Promise<void> {
 onMounted(() => {
   document.addEventListener('focusin', onFocusIn);
   document.addEventListener('keydown', onKeyDown);
+  // 캡처 — 안쪽이 전파를 막아도 마지막 입력이 무엇이었는지는 알아야 한다
+  document.addEventListener('mousedown', onMouseDown, true);
+  document.addEventListener('keydown', onAnyKey, true);
+  setFocusHold(holdsFocus);
   void focusSelf();
 });
 onBeforeUnmount(() => {
   document.removeEventListener('focusin', onFocusIn);
   document.removeEventListener('keydown', onKeyDown);
+  document.removeEventListener('mousedown', onMouseDown, true);
+  document.removeEventListener('keydown', onAnyKey, true);
+  setFocusHold(() => false);
 });
 watch([() => workbench.activeViewlet, () => sideBarPinned()], () => void focusSelf());
 </script>

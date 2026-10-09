@@ -28,6 +28,8 @@ export interface ScmRepo {
   branch: string;
   /** HEAD 커밋 해시 — diff original 캐시 무효화 키. 백엔드가 주므로 앱 밖 커밋도 잡는다 */
   head: string;
+  /** 업스트림보다 앞선 커밋 수 — 변경이 없을 때 SCM 뷰의 Commit 버튼이 Push 로 바뀐다 */
+  ahead: number;
   dirty: boolean;
   changes: ScmChange[];
   commitMessage: string;
@@ -110,7 +112,7 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
 
   function insertRepo(path: string): ScmRepo {
     const repo: ScmRepo = {
-      path, name: path.slice(path.lastIndexOf('/') + 1), branch: '', head: '', dirty: false,
+      path, name: path.slice(path.lastIndexOf('/') + 1), branch: '', head: '', ahead: 0, dirty: false,
       changes: [], commitMessage: '', log: [], syncing: '',
     };
     scm.repos.push(repo);
@@ -131,6 +133,7 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
     const headChanged = repo.head !== status.head || repo.branch !== status.branch;
     repo.branch = status.branch;
     repo.head = status.head;
+    repo.ahead = status.ahead ?? 0;
     repo.dirty = status.dirty;
     repo.changes = status.changes.map((c) => {
       // 중첩 저장소는 부모 저장소에 'vendor/nested/' 처럼 슬래시로 끝나는 untracked 디렉토리 한 항목으로
@@ -229,6 +232,19 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
    *  경로로 바꿔 넘긴다 — 중첩 저장소의 파일도 repoOf 가 그 저장소를 찾는다 */
   async function openCommitFile(repo: ScmRepo, hash: string, file: GitCommitFile): Promise<void> {
     await openDiff(wsPath(repo.path, file.path), { commit: hash, from: file.from && wsPath(repo.path, file.from) });
+  }
+
+  /** 커밋 변경 파일 행의 "Open File" 액션 (ticket scm-graph-open-file) — 커밋 시점 내용이 아니라 작업 트리의 지금
+   *  파일을 연다 (이름 변경은 새 경로). 그 뒤 지워져 없으면 탭을 띄우지 않고 알린다 */
+  async function openCommitFileInTree(repo: ScmRepo, file: GitCommitFile): Promise<void> {
+    const path = wsPath(repo.path, file.path);
+    try {
+      await backend.stat(path);
+    } catch {
+      notify('warning', `'${file.path}' no longer exists in the working tree`);
+      return;
+    }
+    await openFile(path);
   }
 
   /** staged 항목만 커밋 — staged 가 없으면 no-op (UI 는 버튼을 비활성화한다) */
@@ -334,7 +350,7 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
 
   return {
     scm, refreshScm, snapshot, restore, rescanRepos, noteDirEntries, repoOf, relPath, activeRepo, selectRepo, openChange, openChangeFile, commit,
-    commitFiles, openCommitFile, decorationFor, stage, unstage, requestDiscard, branches, checkout, sync,
+    commitFiles, openCommitFile, openCommitFileInTree, decorationFor, stage, unstage, requestDiscard, branches, checkout, sync,
   };
 }
 
@@ -365,6 +381,8 @@ export const commit = (repo: ScmRepo): Promise<void> => ctx().scm.commit(repo);
 export const commitFiles = (repo: ScmRepo, hash: string): Promise<GitCommitFile[]> => ctx().scm.commitFiles(repo, hash);
 export const openCommitFile = (repo: ScmRepo, hash: string, file: GitCommitFile): Promise<void> =>
   ctx().scm.openCommitFile(repo, hash, file);
+export const openCommitFileInTree = (repo: ScmRepo, file: GitCommitFile): Promise<void> =>
+  ctx().scm.openCommitFileInTree(repo, file);
 export const decorationFor = (path: string, isDir: boolean): { letter: string; color: string } | null =>
   ctx().scm.decorationFor(path, isDir);
 export const stage = (changes?: ScmChange[]): Promise<void> => ctx().scm.stage(changes);

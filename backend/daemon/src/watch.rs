@@ -1,6 +1,6 @@
 //! 연결별 파일 감시 — root 재귀 inotify, 75ms 집계·경로별 coalesce, 상한 초과 시 overflow 강등.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -11,6 +11,11 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 /// 워처 슬롯 — 등록(트리 walk)이 blocking 태스크에서 끝나면 여기 담긴다.
 /// 연결 종료로 이 Arc 가 떨어지면 워처(및 집계 태스크)도 함께 정리된다.
 pub(crate) type WatcherSlot = Arc<Mutex<Option<notify::RecommendedWatcher>>>;
+
+/// 필터(event_allowed)를 건너뛰는 경로 — 루트 상대 와이어 경로. 연결 스코프 (와이어 v38 watchPaths,
+/// ticket external-shared-link): Open Externally 연결 파일이 node_modules·dist 깊은 곳에 있어도 바깥 변경을 받는다.
+/// 재귀 워처가 이미 그 폴더까지 등록돼 있어 이벤트는 오고 있다 — 버리지 않을 뿐이다
+pub(crate) type WatchExtra = Arc<Mutex<HashSet<String>>>;
 
 /// 워처 이벤트 배치 상한 — 넘으면 경로 나열 대신 overflow(전체 리프레시 신호)로 강등.
 /// 대량 변경(브랜치 전환 등)은 경로를 다 나르는 것보다 전체 리프레시가 싸다.
@@ -24,7 +29,7 @@ const WATCH_BATCH_CAP: usize = 1_000;
 ///           같은 폴더를 연 창이 N 개면 등록도 N 배다 (다중 창은 이미 있다). 고갈 시 start 실패는
 ///           eprintln 뿐이라 프론트에 통지가 없다. 문제되면 디렉터리 단위 비재귀 watch + 제외
 ///           목록으로 전환 (ws docs/BACKLOG.md 의 inotify 감시 규모 항목).
-pub(crate) fn start_watcher(root: PathBuf, tx: UnboundedSender<String>, slot: WatcherSlot) {
+pub(crate) fn start_watcher(root: PathBuf, tx: UnboundedSender<String>, slot: WatcherSlot, extra: WatchExtra) {
     use notify::event::{EventKind, ModifyKind};
     use notify::Watcher as _;
 
@@ -44,7 +49,7 @@ pub(crate) fn start_watcher(root: PathBuf, tx: UnboundedSender<String>, slot: Wa
         for p in &ev.paths {
             let Ok(rel) = p.strip_prefix(&cb_root) else { continue };
             let rel = crate::wire_rel(&rel.to_string_lossy());
-            if rel.is_empty() || !event_allowed(&rel) {
+            if rel.is_empty() || !(event_allowed(&rel) || extra.lock().unwrap().contains(&rel)) {
                 continue;
             }
             // rename/불명 이벤트는 존재하면 create, 없으면 delete 로 — 프론트는 둘 다 처리한다

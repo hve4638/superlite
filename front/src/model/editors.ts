@@ -560,6 +560,13 @@ export function setViewOpener(fn: (path: string) => Promise<boolean>): void {
   viewOpener = fn;
 }
 
+/** 열기가 편집기 포커스를 요청하지 말아야 하는가 — 창의 UI 가 등록한다 (SideBar: 플로팅 사이드바 안 단일 클릭으로 연 것은
+ *  사이드바 뒤에서 열리고 포커스는 사이드바에 남는다, 사용자 요청 2026-10-07). 창 단위 판정이라 세션 무관 모듈 전역 */
+let focusHold: () => boolean = () => false;
+export function setFocusHold(fn: () => boolean): void {
+  focusHold = fn;
+}
+
 export function createEditors(backend: ThinBackend) {
   let nextGroupId = 1;
   const applyExternalEditHook = (path: string, content: string) => applyExternalEdit?.(editors, path, content);
@@ -698,7 +705,7 @@ export function createEditors(backend: ThinBackend) {
     deck.cards.activeTabId = id;
     activate(group, deck.id);
     editors.activeGroupId = group.id;
-    if (focus) editors.pendingFocus = true;
+    if (focus) requestFocus();
     return true;
   }
 
@@ -864,7 +871,7 @@ export function createEditors(backend: ThinBackend) {
     found.tab.cards.activeTabId = cardId;
     activate(found.group, found.tab.id);
     editors.activeGroupId = groupId;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   /** 카드 자리 옮기기 (ticket card-hierarchy) — 카드 목록 안 재배치. target 은 기준 카드와 앞뒤(after), null 이면 맨 앞.
@@ -939,7 +946,7 @@ export function createEditors(backend: ThinBackend) {
     if (!group.tabs.some((t) => t.id === tab.id)) group.tabs.splice(openIndex(group), 0, tab);
     activate(group, tab.id);
     editors.activeGroupId = group.id;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   /** 덱에 카드 붙이기 (ticket plugin-views — views.open as:'card') — deck 은 덱 탭 id('deck:N') 또는 덱 이름(deckName). 못 찾거나
@@ -995,6 +1002,12 @@ export function createEditors(backend: ThinBackend) {
         else closeTab(groupId, t.id, true);
       }
     }
+  }
+
+  /** 편집기 포커스 요청 — 열기·탭 활성화의 포커스는 전부 이 한 곳을 지난다. 창의 focusHold 가 서 있으면 세우지 않고, 앞서
+   *  소비되지 않은 요청도 지운다 (보류한 열기 뒤에 묵은 요청이 포커스를 가져가지 않게) */
+  function requestFocus(): void {
+    editors.pendingFocus = !focusHold();
   }
 
   function activeGroup(): EditorGroup {
@@ -1123,7 +1136,7 @@ export function createEditors(backend: ThinBackend) {
       if (!opts?.preview) existing.preview = false;
       activate(group, existing.id);
       editors.activeGroupId = group.id;
-      if (opts?.focus !== false) editors.pendingFocus = true;
+      if (opts?.focus !== false) requestFocus();
       return true;
     }
     // 이 그룹의 덱 안 card 로 열려 있으면 그 card 를 보인다 (중복 열기 규칙은 그룹 안 — 덱의 card 도 그 그룹의 것)
@@ -1146,7 +1159,7 @@ export function createEditors(backend: ThinBackend) {
     }
     activate(group, tab.id);
     editors.activeGroupId = group.id;
-    if (opts?.focus !== false) editors.pendingFocus = true;
+    if (opts?.focus !== false) requestFocus();
 
     if (doc === undefined) {
       try {
@@ -1197,7 +1210,7 @@ export function createEditors(backend: ThinBackend) {
     }
     activate(group, id);
     editors.activeGroupId = group.id;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   /** hex 뷰어 탭 열기 — 활성 그룹에 고정 탭. 바이트 로드는 HexView 가 ensureHex 로 한다
@@ -1217,7 +1230,7 @@ export function createEditors(backend: ThinBackend) {
     group.tabs.splice(openIndex(group), 0, tab);
     activate(group, id);
     editors.activeGroupId = group.id;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   /** 주소칸 확정 — 탭의 url·name 을 바꾼다 (iframe 교체는 UrlView 가 url 을 지켜보다 한다) */
@@ -1246,7 +1259,7 @@ export function createEditors(backend: ThinBackend) {
     group.tabs.splice(openIndex(group), 0, { kind: 'settings', id, path: '', name: 'Settings', dirty: false, preview: false });
     activate(group, id);
     editors.activeGroupId = group.id;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   /** 다운로드 기록 탭 (ticket cli-control-discussion) — 설정 탭과 같이 창에 하나 */
@@ -1260,7 +1273,7 @@ export function createEditors(backend: ThinBackend) {
     group.tabs.splice(openIndex(group), 0, { kind: 'downloads', id, path: '', name: 'Downloads', dirty: false, preview: false });
     activate(group, id);
     editors.activeGroupId = group.id;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   function openHex(path: string): void {
@@ -1292,7 +1305,7 @@ export function createEditors(backend: ThinBackend) {
     }
     activate(group, id);
     editors.activeGroupId = group.id;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   /** 빈 새 그룹을 refGroupId 상하좌우에 만든다 — 가장자리 드롭(폴더·새 터미널)의 공통 몸체.
@@ -1481,7 +1494,7 @@ export function createEditors(backend: ThinBackend) {
     if (!group) return;
     activate(group, tabId);
     editors.activeGroupId = groupId;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   /** preview 탭 고정 — 탭 더블클릭 (VS Code 동일) */
@@ -1739,7 +1752,7 @@ export function createEditors(backend: ThinBackend) {
     }
     activate(to, tab.id);
     editors.activeGroupId = toGroupId;
-    editors.pendingFocus = true;
+    requestFocus();
     collapseIfEmpty(fromGroupId);
   }
 
@@ -1756,7 +1769,7 @@ export function createEditors(backend: ThinBackend) {
     editors.groups.splice(editors.groups.indexOf(ref) + 1, 0, group);
     insertIntoLayout(refGroupId, group.id, side);
     editors.activeGroupId = group.id;
-    editors.pendingFocus = true;
+    requestFocus();
     if (!selfSplit) collapseIfEmpty(fromGroupId);
   }
 
@@ -2056,7 +2069,7 @@ export function createEditors(backend: ThinBackend) {
     nextGroupId = Math.max(nextGroupId, s.nextGroupId);
     editors.docs = new Map(s.docs);
     editors.orphaned.clear();
-    editors.pendingFocus = true;
+    requestFocus();
     for (const id of emptied) collapseIfEmpty(id);
   }
 
@@ -2175,7 +2188,7 @@ export function createEditors(backend: ThinBackend) {
       }
       activate(group, deck.id);
       editors.activeGroupId = group.id;
-      editors.pendingFocus = true;
+      requestFocus();
       return;
     }
     const legacy = legacyCards(h.tab);
@@ -2204,11 +2217,11 @@ export function createEditors(backend: ThinBackend) {
     }
     activate(group, tab.id);
     editors.activeGroupId = group.id;
-    editors.pendingFocus = true;
+    requestFocus();
   }
 
   return {
-    editors, activeGroup, openTarget, activeTab, openFile, openFileAt, openDiff, openHex, openUrl, navigateUrlTab, setUrlTabProxy, openSettings, openDownloads, ensureHex, loadHexChunk, openHtmlPreview, toggleHtmlPreview, setActiveTab, pinTab,
+    editors, requestFocus, activeGroup, openTarget, activeTab, openFile, openFileAt, openDiff, openHex, openUrl, navigateUrlTab, setUrlTabProxy, openSettings, openDownloads, ensureHex, loadHexChunk, openHtmlPreview, toggleHtmlPreview, setActiveTab, pinTab,
     openFolderTab, openFolderTabSplit, navigateFolderTab, addGroupBeside, setFolderStyle, setFolderSort,
     openFileSplit, closeTab,
     reopenClosedEditor, moveTabToGroup, moveTabSplit,

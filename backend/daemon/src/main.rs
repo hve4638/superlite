@@ -887,6 +887,7 @@ async fn handle_conn(
 
     let mut cleanup = ConnCleanup { session: None, named: false, tx: tx.clone(), sessions: sessions.clone() };
     let watcher_slot = watch::WatcherSlot::default();
+    let watch_extra = watch::WatchExtra::default();
     let mut lines = BufReader::new(read_half).lines();
     loop {
         // 백엔드는 30초마다 ping 을 보낸다 — 10분 무입력이면 산 척하는 죽은 연결로 보고 닫는다
@@ -1086,7 +1087,7 @@ async fn handle_conn(
                         // watch:false (와이어 v7) 는 탐색 전용 attach — 원격 빈 세션이 폴더 열기
                         // 퀵인풋으로 이 머신을 탐색만 하는 동안 홈 전체에 재귀 워처를 걸지 않는다
                         if req["params"]["watch"].as_bool() != Some(false) {
-                            watch::start_watcher(r, tx.clone(), watcher_slot.clone());
+                            watch::start_watcher(r, tx.clone(), watcher_slot.clone(), watch_extra.clone());
                         }
                         cleanup.session = Some(s);
                         // terminal (와이어 v17): 이 데몬의 터미널 방식 — 프론트가 사이드바 아이콘·경고를 정한다
@@ -1100,6 +1101,13 @@ async fn handle_conn(
                         break; // 루트 없는 연결은 쓸모없다 — 닫아서 실패를 드러낸다
                     }
                 }
+            }
+            // 감시 필터 통과 목록 교체 (와이어 v38, ticket external-shared-link) — 프론트가 Open Externally 연결 파일
+            // 전체를 매번 통째로 보낸다(멱등, 재접속 뒤 다시 보낸다). 연결 스코프라 attach 전에도 받아 둔다
+            "watchPaths" => {
+                let paths = req["params"]["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).map(wire_rel).collect());
+                *watch_extra.lock().unwrap() = paths.unwrap_or_default();
+                let _ = tx.send(json!({"id": req["id"], "result": {"ok": true}}).to_string());
             }
             // 터미널 계열은 입력 순서 보장이 필요해 read 루프에서 즉시 처리 (전부 논블로킹)
             "createTerminal" | "termWrite" | "termResize" | "termAck" | "disposeTerminal" => {

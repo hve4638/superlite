@@ -26,8 +26,11 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "t
 base64 = "0.22"
 # 터미널 링크·URL 탭의 외부 열기를 OS 기본 브라우저로 (open_url) — plugin-opener 대신 rfd 처럼 커맨드 안에서 직접
 # (같은 일을 하던 tauri-plugin-opener 는 ticket user-settings 에서 제거).
-# 편집기 "Open Externally"(ticket open-externally, open_externally) 도 같은 crate 로 임시 사본을 OS 기본 앱으로
+# 편집기 "Open Externally"(ticket open-externally·external-shared-link, linked::open_externally) 도 같은 crate 로 사본을 OS 기본 앱으로
 open = "5"
+# Open Externally 연결 (ticket external-shared-link, linked.rs) — 사본 폴더 감시(데몬과 같은 crate)와 사본·경로 해시
+notify = "8.2.0"
+sha2 = "0.10"
 
 # OS 드롭 경로 수신 (WebMessageObjects) — tauri/wry 가 쓰는 것과 같은 버전 계열이어야
 # with_webview 로 받은 COM 인터페이스 타입이 일치한다

@@ -71,6 +71,8 @@ export interface GitStatus {
   branch: string;
   /** HEAD 커밋 해시 — diff original 캐시 무효화 키 (앱 밖 커밋도 잡는다). unborn/비 git 은 '' */
   head: string;
+  /** 업스트림보다 앞선 커밋 수 (와이어 v39) — 업스트림이 없으면 0. 구 데몬은 생략 */
+  ahead?: number;
   /** 워킹트리에 변경이 있으면 true (브랜치명 옆 '*' 표시용) */
   dirty: boolean;
   changes: GitChange[];
@@ -99,6 +101,9 @@ export interface FileStat {
   size: number;
   /** 파일·디렉토리 구분 (와이어 v21) — stat 에 dir:true 를 줬을 때만 디렉토리가 온다. 구 데몬은 생략 */
   kind?: 'file' | 'directory';
+  /** 수정 시각(ms)·내용 sha256 (와이어 v38) — stat 에 hash:true 를 줬을 때만 온다 (Open Externally 연결의 바깥 변경 판정) */
+  mtime?: number;
+  hash?: string;
 }
 
 /** 터미널의 현재 작업 디렉토리 (와이어 v21 termCwd) — 터미널 경로 링크의 상대 경로·`~` 기준 */
@@ -112,6 +117,11 @@ export interface TermCwd {
 /** conflict 면 쓰지 않았다 — etag 시점 이후 디스크가 바뀌었고 내용도 다르다. */
 export type WriteResult =
   | { etag: string; conflict?: undefined }
+  | { etag?: undefined; conflict: true };
+
+/** replaceFile 결과 (와이어 v38) — conflict 면 교체하지 않았다 (대상 etag 가 달랐거나 대상이 사라졌다) */
+export type ReplaceResult =
+  | { etag: string; mtime: number; conflict?: undefined }
   | { etag?: undefined; conflict: true };
 
 /** PTY 세션 핸들 — 세 구현체 공용 계약 (WsBackend 는 데몬 PTY, mock 은 가짜 셸, empty 는 만들지 않는다). */
@@ -380,8 +390,9 @@ export interface ThinBackend {
    *  (폴더 탭의 밖 탐색 — 데몬은 '..' 만 거부). */
   readFile(path: string, opts?: { maxBytes?: number; encoding?: 'base64'; offset?: number }): Promise<FileContent>;
   /** 내용 없이 실존·변경만 확인하는 경량 검사 — 정규 파일 전용(디렉토리는 reject). orphan 재검증용. 절대 경로 허용.
-   *  dir:true(와이어 v21)면 디렉토리도 받아 kind 로 구분 — 터미널 경로 링크의 실존 필터 */
-  stat(path: string, opts?: { dir?: boolean }): Promise<FileStat>;
+   *  dir:true(와이어 v21)면 디렉토리도 받아 kind 로 구분 — 터미널 경로 링크의 실존 필터.
+   *  hash:true(와이어 v38)면 mtime·내용 sha256 도 — 파일 전체를 읽으므로 etag 가 바뀌었을 때만 묻는다 */
+  stat(path: string, opts?: { dir?: boolean; hash?: boolean }): Promise<FileStat>;
   /**
    * etag 를 주면 낙관적 충돌 검사 — 불일치(+내용 상이) 시 쓰지 않고 conflict. 생략 시 무조건 쓴다.
    * encoding: 'base64' 면 content 를 이진으로 디코드해 쓴다 (클립보드 이미지 저장 등) —
@@ -396,6 +407,12 @@ export interface ThinBackend {
   createDir(path: string): Promise<void>;
   /** 이름 변경/이동 — 대상이 이미 존재하면 reject */
   rename(from: string, to: string): Promise<void>;
+  /**
+   * from(임시 파일)으로 to 를 원자적으로 교체 (와이어 v38 rename overwrite, 옵셔널 — WsBackend 만). etag 를 주면 to 의
+   * etag 가 같을 때만 — 다르거나 to 가 없으면 conflict(from 은 데몬이 지운다). 생략하면 무조건(없으면 새로 생긴다). 권한
+   * 비트는 to 의 것을 잇고 심링크 to 는 reject. writeFile 처럼 절대 경로도 받는다. Open Externally 연결의 업로드 (ticket external-shared-link)
+   */
+  replaceFile?(from: string, to: string, etag?: string): Promise<ReplaceResult>;
   /** 파일·디렉토리 복사 (와이어 v19, 디렉토리는 재귀) — 대상이 이미 존재하거나 자기 하위면 reject */
   copy(from: string, to: string): Promise<void>;
   /** 파일·디렉토리 겸용 삭제 (디렉토리는 재귀, 휴지통 없음) */
@@ -567,6 +584,12 @@ export interface ThinBackend {
    * 있고 전체 리프레시가 필요하다. mock 은 미구현 — 구독 자체가 없으면 감시도 없다.
    */
   onFsChanges?(cb: (changes: FsChange[], overflow: boolean) => void): void;
+  /**
+   * 감시 필터를 건너뛸 경로 목록 교체 (와이어 v38, 옵셔널 — WsBackend 만). 데몬은 node_modules·dist 등 산출물
+   * 폴더 깊은 곳의 이벤트를 버리는데, 여기 준 루트 상대 경로는 그래도 fsChanges 로 낸다 — Open Externally 연결
+   * 파일의 바깥 변경 (ticket external-shared-link). 연결 스코프라 재접속 뒤 다시 보낸다
+   */
+  watchPaths?(paths: string[]): Promise<void>;
   /**
    * 연결 상태 변화 구독 (mock 은 끊길 일이 없어 미구현). 재연결 시 true — 끊김 중 놓친
    * 변경은 복구할 수 없으므로 구독자가 전체 리프레시로 재동기화해야 한다.

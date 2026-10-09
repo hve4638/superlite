@@ -126,6 +126,23 @@ export function createWatch(
     if (isActive()) emitEvent(ev);
   }
 
+  /** 바뀐 경로 구독 (Open Externally 연결의 원본 감시, ticket external-shared-link) — 300ms 창으로 모은 경로 집합,
+   *  overflow 면 전체(재접속·창 포커스 안전망 포함). .git 경로는 뺀다 */
+  function onFileChanged(cb: (paths: Set<string>, overflow: boolean) => void): void {
+    bus.on({ kind: 'file.changed', debounce: 300 }, (evs) => {
+      const paths = new Set<string>();
+      for (const ev of evs) for (const c of ev.changes) if (!isGitPath(c.path)) paths.add(c.path);
+      cb(paths, evs.some((ev) => ev.overflow));
+    });
+  }
+
+  /** 앱이 직접 바꾼 경로를 감시 이벤트와 같은 길로 (Open Externally 업로드, ticket external-shared-link) —
+   *  fileops 의 즉시 반영과 같은 이유로 데몬 이벤트를 기다리지 않는다. 포커스를 쥔 채 올린 변경이 열린 편집기에
+   *  안 보였다 (사용자 실기 2026-10-07 — 비포커스면 포커스 안전망이 덮었다). 뒤따라오는 이벤트는 같은 내용이라 무해 */
+  function changed(paths: string[]): void {
+    onBatch(paths.map((path) => ({ path, kind: 'change' as const })), false);
+  }
+
   /** 안전망 — overflow 배치와 같다 (트리 전체·git·검색·열린 문서 전부 재검증) */
   function fullRefresh(): void {
     onBatch([], true);
@@ -191,7 +208,7 @@ export function createWatch(
     // 파일 목록·git 은 폴링하지 않는다 — 이벤트 + 포커스 안전망이 전부다
   }
 
-  return { connection, initConnection, initWatch };
+  return { connection, initConnection, initWatch, onFileChanged, changed };
 }
 
 /** 접속 단계 → 진행 표시 라벨 (상태바·시작 페이지) */

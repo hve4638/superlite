@@ -4,6 +4,8 @@ import { addExtraRoot, files, mainTree, moveExtraRoot, removeExtraRoot, toAbsPat
 import { retryActiveConnection } from '../../model/host';
 import { activeSessionEmpty } from '../../model/sessions';
 import { cancelDownload, clearDownload, confirmAllDownloads, confirmDownload, downloads, orderedDownloads, pendingDownloads, showAllDownloads, type DownloadState } from '../../model/downloads';
+import { activeCtx } from '../../model/ctx';
+import type { LinkItem, LinkState } from '../../model/linked';
 import Sash from '../widgets/Sash.vue';
 import { connection, failureLabel, stageLabel } from '../../model/watch';
 import { openQuickInput, workbench } from '../../model/workbench';
@@ -12,7 +14,7 @@ import ProgressBar from '../widgets/ProgressBar.vue';
 import FileTree from './FileTree.vue';
 import ExtraRootTree from './ExtraRootTree.vue';
 
-// 탐색기 사이드바 — 위에서부터 메인 워크스페이스 트리, 추가 탐색기 섹션들, Download 뷰. 트리 자체(행·선택·
+// 탐색기 사이드바 — 위에서부터 메인 워크스페이스 트리, 추가 탐색기 섹션들, Opened Externally(항목이 있을 때만), Download 뷰. 트리 자체(행·선택·
 // 파일 조작·드롭)는 FileTree 가 맡고 여기서는 배치와 섹션 목록만 다룬다. 메인은 위, Download 는 아래 고정이고
 // 그 사이 섹션들만 헤더 드래그로 순서를 바꾼다 (ticket explorer-extra-roots, 사용자 결정 2026-09-14)
 
@@ -52,6 +54,33 @@ const DL_LABEL: Record<DownloadState, string> = {
   failed: '실패',
 };
 
+// ---- Opened Externally (ticket external-shared-link) — 활성 세션의 Open Externally 연결. 항목이 있을 때만 Download 위에
+// 보이고 새 항목이 오면 펼친다. 행을 누르면 충돌·끊긴 연결은 대화상자(Workbench 의 LinkedDialog), 그 밖은 사본을
+// 외부 앱으로 다시 연다
+const linked = computed(() => activeCtx.value?.linked ?? null);
+const links = computed(() => linked.value?.state.items ?? []);
+const linksOpen = ref(true);
+watch(
+  () => links.value.length,
+  (n, prev) => {
+    if (n > prev) linksOpen.value = true;
+  },
+);
+const LK_LABEL: Record<LinkState, string> = {
+  opening: '받는 중',
+  synced: '동기화됨',
+  changed: '변경됨',
+  uploading: '올리는 중',
+  conflict: '충돌', // 원본이 이 연결 밖에서 바뀌었다 ('바깥 변경' 은 어색하다, 사용자 결정 2026-10-07)
+  failed: '실패',
+  broken: '끊긴 연결',
+};
+// 상태 글자 대신 버튼 자리에 서는 상태 — 동기화됨은 꺼진 동기화 버튼이, 충돌·끊긴 연결은 대화상자를 여는 버튼이 말한다
+const LK_BUTTON_STATES: LinkState[] = ['synced', 'conflict', 'broken'];
+function lkTitle(l: LinkItem): string {
+  return `${l.path}\n사본: ${l.file}${l.error ? `\n${l.error}` : ''}`;
+}
+
 // ---- 추가 탐색기 섹션 (ticket explorer-extra-roots) — 폴더 행(탐색기·섹션·폴더 탭)을 끄는 동안만 트리 하단에
 // 겹치는 드롭 띠가 살아 있고, 포인터가 실제로 들어왔을 때만 문구 없이 영역 표시를 한다 (사용자 요청 2026-09-13).
 // 놓으면 그 폴더를 루트로 하는 섹션이 Download 뷰 위에 쌓인다. 워크스페이스 밖 폴더는 addExtraRoot 가 조용히
@@ -83,7 +112,7 @@ function onViewDragOverCapture(e: DragEvent): void {
     if (e.dataTransfer) e.dataTransfer.dropEffect = reorderAbs.value !== null ? 'move' : 'copy';
     return;
   }
-  if (reorderAbs.value === null && t.closest('.main-card, .xr-pane, .dl-pane')) {
+  if (reorderAbs.value === null && t.closest('.main-card, .xr-pane, .lk-pane, .dl-pane')) {
     insertAt.value = null; // 폴더 끌기 — 카드 본문은 트리 몫
     return;
   }
@@ -104,7 +133,7 @@ function onViewDragLeave(e: DragEvent): void {
 function onViewDrop(e: DragEvent): void {
   if (!dragging.value || insertAt.value === null) return;
   const t = e.target as HTMLElement;
-  if (reorderAbs.value === null && !t.closest('.xr-ghost') && t.closest('.main-card, .xr-pane, .dl-pane')) return;
+  if (reorderAbs.value === null && !t.closest('.xr-ghost') && t.closest('.main-card, .xr-pane, .lk-pane, .dl-pane')) return;
   e.preventDefault();
   e.stopPropagation();
   if (reorderAbs.value !== null) {
@@ -225,6 +254,56 @@ defineExpose({
       </template>
       <!-- 맨 아래 자리 (Download 바로 위) -->
       <div v-if="split && insertAt === files.extraRoots.length" class="xr-ghost acrylic" />
+    </div>
+    <!-- Opened Externally (ticket external-shared-link) — Open Externally 연결 목록. 행 = 사본 이름 바로 옆 모드 아이콘(누르면
+         실시간 반영 ↔ 감지, 뜻은 툴팁), 상태 글자, 늘 떠 있는 동기화 버튼(모드 무관 — 실시간 감시가
+         저장을 놓쳤을 때의 수동 안전망. 올릴 것이 없으면 '동기화됨' 으로 꺼진 색, 그래도 누르면 사본을 다시 잰다 —
+         상태 글자는 숨긴다). 충돌·끊긴 연결은 동기화 버튼 자리에 그 이름의 버튼(대화상자를 연다)이 서고 상태
+         글자는 숨긴다. 연결 끊기. 사용자 지적 2026-10-07. 헤더의 폴더 아이콘은 이 워크스페이스의 사본 폴더를 연다 -->
+    <div v-if="links.length > 0" class="lk-pane" :class="{ acrylic: split }">
+      <div class="pane-header collapsed" @click="linksOpen = !linksOpen">
+        <span class="codicon twisty" :class="linksOpen ? 'codicon-chevron-down' : 'codicon-chevron-right'" />
+        <span class="title">Opened Externally</span>
+        <span class="spacer" />
+        <span class="codicon codicon-folder-opened action" title="사본 폴더 열기" @click.stop="linked?.revealDir()" />
+      </div>
+      <div v-if="linksOpen" class="links">
+        <div v-for="l in links" :key="l.path" class="dl-row lk-row" :title="lkTitle(l)" @click="linked?.activate(l)">
+          <span class="codicon" :class="l.state === 'conflict' || l.state === 'broken' ? 'codicon-warning lk-warn' : 'codicon-file'" />
+          <span class="dl-name lk-name">{{ l.name }}</span>
+          <span
+            class="codicon lk-mode"
+            :class="l.mode === 'live' ? 'codicon-zap' : 'codicon-eye'"
+            :title="l.mode === 'live' ? '실시간 반영 (클릭하면 감지로)' : '감지: 저장해도 올리지 않고 표시만 (클릭하면 실시간 반영으로)'"
+            @click.stop="l.state !== 'opening' && linked?.setMode(l, l.mode === 'live' ? 'detect' : 'live')"
+          />
+          <span class="lk-gap" />
+          <span v-if="!LK_BUTTON_STATES.includes(l.state)" class="dl-state" :class="l.state">{{ LK_LABEL[l.state] }}{{ l.percent !== null ? ` ${l.percent}%` : '' }}</span>
+          <button
+            v-if="l.state === 'conflict' || l.state === 'broken'"
+            class="dl-btn lk-sync lk-alert"
+            :title="l.state === 'conflict' ? '원본이 다른 곳에서 바뀜' : '올리지 않은 변경이 남은 채 연결이 끊김'"
+            @click.stop="linked?.activate(l)"
+          >
+            {{ LK_LABEL[l.state] }}
+          </button>
+          <button
+            v-else
+            class="dl-btn lk-sync"
+            :class="{ disabled: l.state !== 'changed' && l.state !== 'failed' }"
+            :title="l.state === 'synced' ? '클릭하면 사본을 다시 확인' : undefined"
+            @click.stop="linked?.sync(l)"
+          >
+            {{ l.state === 'synced' ? '동기화됨' : '동기화' }}
+          </button>
+          <span
+            class="codicon codicon-debug-disconnect dl-close"
+            :class="{ 'lk-off': l.state === 'opening' || l.state === 'uploading' }"
+            title="연결 끊기"
+            @click.stop="linked?.disconnect(l)"
+          />
+        </div>
+      </div>
     </div>
     <!-- Download 뷰 (ticket cli-control-discussion) — 셸 심 `superlite download` 요청의 확인·상태와 탐색기 Download 의
          진행·결과(ticket explorer-download-in-sidebar — 완료 행의 폴더 아이콘이 앱의 Open Folder).
@@ -378,6 +457,61 @@ defineExpose({
   outline-offset: -6px;
   opacity: 0.7;
   pointer-events: auto;
+}
+/* ===== Opened Externally — Download 칸과 같은 행, 내용 높이(6행 넘으면 스크롤) ===== */
+.lk-pane {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.links {
+  max-height: 132px;
+  overflow-y: auto;
+  font-size: 13px;
+}
+.lk-row {
+  cursor: pointer;
+}
+.lk-warn,
+.dl-state.conflict,
+.dl-state.broken {
+  color: var(--vscode-editorWarning-foreground);
+}
+.dl-state.changed {
+  color: var(--vscode-gitDecoration-modifiedResourceForeground);
+}
+/* 모드 아이콘은 이름 바로 옆 — 이름은 내용 폭만, 남는 자리는 lk-gap 이 */
+.dl-name.lk-name {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+.lk-gap {
+  flex: 1;
+}
+.lk-mode {
+  cursor: pointer;
+  font-size: 14px;
+  opacity: 0.8;
+}
+/* 동기화·동기화됨·충돌·끊긴 연결 글자 길이가 달라도 행마다 버튼 위치가 같게 */
+.lk-sync {
+  min-width: 72px;
+}
+/* 올릴 변경이 있는 동기화 버튼 — 시그니처 색(--sl-accent, stable 파랑·dev 보라). 꽉 찬 primary 는 너무 튄다는
+   지적(2026-10-07)이라 옅은 바탕 + 테두리 */
+.dl-btn.lk-sync:not(.disabled):not(.lk-alert) {
+  border-color: var(--sl-accent);
+  background: var(--sl-accent-soft);
+  color: var(--vscode-button-foreground);
+}
+.dl-btn.lk-alert {
+  color: var(--vscode-editorWarning-foreground);
+}
+.lk-sync.disabled,
+.lk-off {
+  opacity: 0.4;
+  cursor: default;
 }
 /* ===== Download 뷰 행 ===== */
 .pane-header .count {

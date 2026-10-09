@@ -12,14 +12,34 @@ use crate::err;
 
 /// (mtime_ms, size) 기반 etag — VS Code 와 동일한 구성. 내용 해시가 아니라 stat 스냅샷이다.
 fn file_etag(meta: &std::fs::Metadata) -> String {
-    let mtime = meta
-        .modified()
+    // mtime 미지원 fs 에선 0 — etag 가 크기 전용으로 강등된다 (리눅스에선 사실상 없음)
+    format!("{}-{}", file_mtime(meta), meta.len())
+}
+
+/// 수정 시각(ms) — 못 읽으면 0. etag 의 앞 절반이고, stat hash(와이어 v38)·rename overwrite 응답이 따로 싣는다
+fn file_mtime(meta: &std::fs::Metadata) -> u64 {
+    meta.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_millis())
-        // mtime 미지원 fs 에선 0 — etag 가 크기 전용으로 강등된다 (리눅스에선 사실상 없음)
-        .unwrap_or(0);
-    format!("{mtime}-{}", meta.len())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 파일 내용 sha256(16진) — stat hash(와이어 v38). 1MB 단위로 흘려 읽는다
+fn file_sha256(path: &Path) -> std::io::Result<String> {
+    use sha2::Digest as _;
+    use std::io::Read as _;
+    let mut f = std::fs::File::open(path)?;
+    let mut h = sha2::Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(format!("{:x}", h.finalize()))
 }
 
 // WHY: 요청은 태스크로 병렬 처리된다 — etag 검사→쓰기가 다른 쓰기와 끼어들면 검사가 무의미.
@@ -230,7 +250,21 @@ pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<V
                 return Err("정규 파일이 아니다".into());
             }
             // size(와이어 v11) — hex 뷰어가 범위 읽기 전에 전체 길이를 안다
-            Ok(json!({"etag": file_etag(&meta), "size": meta.len(), "kind": "file"}))
+            let out = json!({"etag": file_etag(&meta), "size": meta.len(), "kind": "file"});
+            if p["hash"].as_bool() != Some(true) {
+                return Ok(out);
+            }
+            // hash(와이어 v38, ticket external-shared-link) — Open Externally 연결이 원본의 바깥 변경을 내용으로
+            // 판정한다 (etag 만 바뀐 touch·같은 내용 checkout 은 변경이 아니다). mtime 은 비교 대화상자 표시용.
+            // WHY: 해시는 FS_LOCK 밖 — 큰 파일을 읽는 동안 다른 fs 요청을 막지 않는다. 그 사이 바뀌면 etag 와
+            //      hash 가 어긋날 수 있지만, 그 변경의 감시 이벤트가 다시 묻는다
+            drop(_g);
+            let mtime = file_mtime(&meta);
+            let hash = tokio::task::spawn_blocking(move || file_sha256(&path)).await.map_err(err)?.map_err(err)?;
+            let mut out = out;
+            out["mtime"] = json!(mtime);
+            out["hash"] = json!(hash);
+            Ok(out)
         }
         "writeFile" => {
             // WHY: content 누락을 "" 로 해석하면 깨진 요청이 파일을 비운다 — 명시적 에러
@@ -332,6 +366,45 @@ pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<V
             let to_rel = p["to"].as_str().ok_or("to 필요")?;
             if from_rel.is_empty() || to_rel.is_empty() {
                 return Err("빈 경로 — 루트는 rename 대상이 아니다".into());
+            }
+            // overwrite(와이어 v38, ticket external-shared-link) — 임시 파일로 원본을 원자적으로 교체한다 (Open
+            // Externally 연결의 업로드). etag 를 주면 대상의 etag 가 같을 때만 — 확인과 교체가 FS_LOCK 한 구간이라
+            // 데몬 자신의 쓰기는 끼지 못한다 (터미널의 vim·git 같은 바깥 프로세스는 락 밖이라 그 마이크로초 틈은 열려
+            // 있다). 다르거나 대상이 없으면 {conflict}. etag 없으면 무조건(없는 대상은 새로 생긴다). 권한 비트는 원본
+            // 것을 옮긴다. 심링크(rename 은 링크를 일반 파일로 바꿔 버린다)·비정규·읽기 전용 대상은 거부. 교체하지 않고
+            // 끝나면 임시 파일(from)은 여기서 지운다. 경로는 writeFile 과 같이 절대 경로도 받는다 (워크스페이스 밖 파일의 연결)
+            if p["overwrite"].as_bool() == Some(true) {
+                let from = file_path(root, from_rel)?;
+                let to = file_path(root, to_rel)?;
+                let _g = FS_LOCK.lock().await;
+                let discard = |out: Result<Value, String>| {
+                    let _ = std::fs::remove_file(&from);
+                    out
+                };
+                match std::fs::symlink_metadata(&to) {
+                    Ok(m) if m.file_type().is_symlink() => return discard(Err(format!("심볼릭 링크는 교체하지 않는다: {to_rel}"))),
+                    Ok(m) if !m.is_file() => return discard(Err(format!("정규 파일이 아니다: {to_rel}"))),
+                    Ok(m) if m.permissions().readonly() => return discard(Err(format!("읽기 전용 파일은 교체하지 않는다: {to_rel}"))),
+                    Ok(m) => {
+                        if p["etag"].as_str().is_some_and(|e| e != file_etag(&m)) {
+                            return discard(Ok(json!({"conflict": true})));
+                        }
+                        if let Err(e) = std::fs::set_permissions(&from, m.permissions()) {
+                            return discard(Err(err(e)));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        if p["etag"].is_string() {
+                            return discard(Ok(json!({"conflict": true})));
+                        }
+                    }
+                    Err(e) => return discard(Err(err(e))),
+                }
+                if let Err(e) = std::fs::rename(&from, &to) {
+                    return discard(Err(err(e)));
+                }
+                let m = std::fs::metadata(&to).map_err(err)?;
+                return Ok(json!({"etag": file_etag(&m), "mtime": file_mtime(&m)}));
             }
             let from = safe_join(root, from_rel)?;
             let to = safe_join(root, to_rel)?;
@@ -640,6 +713,7 @@ async fn git_status(root: &Path) -> Result<Value, String> {
     let out = run(root, "git", &["status", "--porcelain=v2", "--branch", "-uall", "-z"]).await?;
     let mut branch = String::new();
     let mut head = String::new();
+    let mut ahead = 0u64;
     let mut changes = Vec::new();
     let mut entries = out.split('\0');
     while let Some(entry) = entries.next() {
@@ -650,6 +724,11 @@ async fn git_status(root: &Path) -> Result<Value, String> {
         // HEAD 커밋 해시 — 프론트 diff original 캐시의 무효화 키. unborn 은 "(initial)" → 빈 문자열
         if let Some(o) = entry.strip_prefix("# branch.oid ") {
             head = if o == "(initial)" { String::new() } else { o.to_string() };
+            continue;
+        }
+        // 업스트림보다 앞선 커밋 수 (와이어 v39) — "+<ahead> -<behind>". 업스트림이 없으면 줄이 없어 0
+        if let Some(ab) = entry.strip_prefix("# branch.ab +") {
+            ahead = ab.split(' ').next().and_then(|n| n.parse().ok()).unwrap_or(0);
             continue;
         }
         if let Some(rest) = entry.strip_prefix("? ") {
@@ -676,7 +755,7 @@ async fn git_status(root: &Path) -> Result<Value, String> {
             }
         }
     }
-    Ok(json!({"branch": branch, "head": head, "dirty": !changes.is_empty(), "changes": changes}))
+    Ok(json!({"branch": branch, "head": head, "ahead": ahead, "dirty": !changes.is_empty(), "changes": changes}))
 }
 
 /// quickOpen 걷기의 파일 수 상한 — 규칙을 다 적용해도 이 위로는 (gitignore 없는 홈 디렉터리 등)

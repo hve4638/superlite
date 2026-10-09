@@ -25,7 +25,8 @@
 #                             app/tauri.dev.conf.json 을 얹고(productName "Superlite-Dev"·identifier·
 #                             exe 이름) SUPERLITE_CHANNEL=dev 로 common 을 구워(소켓·파이프·캐시·
 #                             설정 폴더 이름 접미) stable 설치본과 한 PC 에 공존한다 (ticket
-#                             release-channel). 산출물은 Superlite-Dev_<ver>_x64-setup.exe
+#                             release-channel). 산출물은 Superlite-Dev_<ver>-<짧은 해시>_x64-setup.exe —
+#                             stable 이 아닌 채널은 설치본 버전에 커밋을 붙인다 (아래 버전 절)
 #   ./build.sh --stable       stable 채널 빌드 — 내부 배포용. 산출물은 Superlite_<ver>_x64-setup.exe
 #   ./build.sh --channel X    다른 채널 overlay(app/tauri.X.conf.json)
 #   ./build.sh --clean        자기 출력 폴더 정리만 하고 종료 — 워크트리에서는
@@ -80,6 +81,24 @@ if [ "$channel" != stable ]; then
     tauri_cfg="$tauri_cfg --config tauri.$channel.conf.json"
 fi
 
+# 버전 — 단일 출처인 루트 Cargo.toml [workspace.package]. stable 이 아닌 채널은 설치본 버전에 커밋을 붙인다:
+# 0.13.0-<짧은 해시>[-dirty] (사용자 결정 2026-10-09) — 같은 x.y.z 의 dev 빌드끼리 설치 파일 이름·제어판 버전으로
+# 갈린다. 바꾸는 것은 번들러에 얹는 version 하나뿐 — Cargo.toml·바이너리의 --version·About 은 그대로 x.y.z (커밋은
+# common/build.rs 가 따로 굽는다, 해시·-dirty 규칙도 거기와 같다). identifier 는 채널 overlay 그대로라 설치는
+# 기존 dev 를 대체한다 — NSIS 는 semver 로 비교해 해시끼리는 올림·내림이 무작위지만 둘 다 "제거 후 설치" 가 기본
+# 선택이고, Windows 숫자 버전(VIProductVersion)은 프리릴리스를 버린 x.y.z.0 이다.
+# 해시가 숫자로만 되고 0 으로 시작하면 semver 프리릴리스 규칙(숫자 식별자 앞자리 0 금지)에 걸려 g 를 붙인다
+ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\([^"]*\)".*/\1/p}' Cargo.toml)
+if [ "$channel" != stable ]; then
+    hash=$(git rev-parse --short HEAD)
+    case $hash in *[!0-9]*) ;; 0*) hash=g$hash ;; esac
+    [ -z "$(git status --porcelain --untracked-files=no)" ] || hash=$hash-dirty
+    ver=$ver-$hash
+    mkdir -p target
+    printf '{ "version": "%s" }\n' "$ver" > target/tauri.version.conf.json
+    tauri_cfg="$tauri_cfg --config ../target/tauri.version.conf.json"
+fi
+
 # 정적 tmux — mjakob-gh/build-static-tmux 릴리스(musl·ncurses·libevent 정적, ISC/BSD/MIT — THIRD-PARTY.md)
 # 를 고정 버전·해시로 내려받아 target/tmux/ 에 둔다. 버전을 올릴 때는 해시와 THIRD-PARTY.md 도 함께
 tmux_ver=3.7b
@@ -124,10 +143,11 @@ cp target/x86_64-unknown-linux-musl/release/superlite-cli target/cli/cli-linux-x
 mkdir -p "$out"
 # 번들러 산출물 이름은 <productName>_<ver>_x64-setup.exe — 채널별 productName 과 현재 버전으로
 # 경로를 고정한다. 버전 자리를 글로브로 두면 nsis/ 에 남은 옛 버전 파일까지 잡혀 cp 가 깨진다
-# (0.1.0→0.2.0 인상 때 실제로 발생). 버전은 단일 출처인 루트 Cargo.toml [workspace.package] 에서 읽는다
-ver=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version = "\([^"]*\)".*/\1/p}' Cargo.toml)
+# (0.1.0→0.2.0 인상 때 실제로 발생). 버전은 위 버전 절의 값 (채널이면 커밋이 붙은 것)
 src=target/x86_64-pc-windows-gnu/release/bundle/nsis/"$product"_"$ver"_x64-setup.exe
 [ -f "$src" ] || { echo "산출물 없음: $src" >&2; exit 2; }
 dst=$out/$(basename "$src")
+# 채널 빌드는 커밋마다 이름이 바뀐다 — 같은 채널의 옛 설치 파일을 지워 출력 폴더에 하나만 둔다 (stable 은 종전대로)
+[ "$channel" = stable ] || rm -f "$out/$product"_*_x64-setup.exe
 cp "$src" "$dst"
 echo "→ $dst — $(target/x86_64-unknown-linux-musl/release/superlite-daemon --version | sed 's/^superlite-daemon //')"

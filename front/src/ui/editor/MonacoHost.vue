@@ -195,6 +195,9 @@ onMounted(() => {
   // 카드에서 탭 자신으로 돌아올 때(활성 탭은 그대로, 이 목록이 다시 활성) 포커스 요청을 소비하려면 active 변화도 sync 감이다
   // (ticket terminal-tab-panes)
   watch(() => props.active, (on) => { if (on) void sync(); }, { flush: 'post' });
+  // 이미 활성인 탭에 다시 온 포커스 요청(사이드바 더블클릭 등)도 바로 소비한다 — 남겨 두면 다음 탭 전환이 뒤늦게 포커스를
+  // 가져간다 (UrlView·FolderView·TerminalView 의 pendingFocus 워처와 같은 몫)
+  watch(() => editors.pendingFocus && props.active, (want) => { if (want) void sync(); }, { flush: 'post' });
   // HEAD 가 움직이면(앱 밖 커밋 포함) 열려 있는 diff 탭의 original 도 갈아끼운다 —
   // 탭 재활성화를 기다리지 않는다. 파일 탭이면 sync 는 모델 동일성 검사로 no-op
   watch(() => scm.head, () => void sync(), { flush: 'post' });

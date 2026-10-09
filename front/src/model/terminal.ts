@@ -304,7 +304,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     }
     const id = focusOrder[0] ?? tabs[tabs.length - 1].id;
     editorsM.focusTerminalTab(id);
-    editorsM.editors.pendingFocus = true;
+    editorsM.requestFocus();
   }
 
   /** 사이드바 목록의 세션에 붙는다 — 이 창에 이미 열려 있으면 그 탭을 앞으로 (같은 세션을 두 탭으로

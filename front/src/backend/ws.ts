@@ -15,7 +15,7 @@
  */
 import type {
   AgentInfo, AgentStatus,
-  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, ProcResult, QuickOpenResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, ProcResult, QuickOpenResult, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
 } from './types';
 
 interface Pending {
@@ -502,8 +502,8 @@ export class WsBackend implements ThinBackend {
   readFile(path: string, opts?: { maxBytes?: number; encoding?: 'base64'; offset?: number }): Promise<FileContent> {
     return this.call('readFile', { path, maxBytes: opts?.maxBytes, encoding: opts?.encoding, offset: opts?.offset });
   }
-  stat(path: string, opts?: { dir?: boolean }): Promise<FileStat> {
-    return this.call('stat', { path, dir: opts?.dir });
+  stat(path: string, opts?: { dir?: boolean; hash?: boolean }): Promise<FileStat> {
+    return this.call('stat', { path, dir: opts?.dir, hash: opts?.hash });
   }
   writeFile(path: string, content: string, etag?: string, encoding?: 'base64', append?: boolean): Promise<WriteResult> {
     // etag/encoding 이 undefined 면 JSON.stringify 가 키를 떨군다 — 데몬은 부재로 본다
@@ -517,6 +517,12 @@ export class WsBackend implements ThinBackend {
   }
   rename(from: string, to: string): Promise<void> {
     return this.call('rename', { from, to });
+  }
+  replaceFile(from: string, to: string, etag?: string): Promise<ReplaceResult> {
+    return this.call('rename', { from, to, overwrite: true, etag });
+  }
+  watchPaths(paths: string[]): Promise<void> {
+    return this.call('watchPaths', { paths });
   }
   copy(from: string, to: string): Promise<void> {
     return this.call('copy', { from, to });

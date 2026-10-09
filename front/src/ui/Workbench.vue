@@ -6,6 +6,7 @@ import { sessionCtxOf, sessions } from '../model/sessions';
 import type { SessionCtx } from '../model/session';
 import { trackForeignDrag } from './editor/tabDnd';
 import { answerConfirm, dialog } from '../model/dialog';
+import { linkDialog } from '../model/linked';
 import { gitAuth } from '../model/gitauth';
 import { version } from '../model/version';
 import TitleBar from './TitleBar.vue';
@@ -17,6 +18,7 @@ import QuickInput from './QuickInput.vue';
 import ContextMenu from './ContextMenu.vue';
 import Sash from './widgets/Sash.vue';
 import ConfirmDialog from './widgets/ConfirmDialog.vue';
+import LinkedDialog from './widgets/LinkedDialog.vue';
 import GitAuthDialog from './views/GitAuthDialog.vue';
 import AboutDialog from './widgets/AboutDialog.vue';
 import ConflictToast from './widgets/ConflictToast.vue';
@@ -126,6 +128,8 @@ const editorAreas = computed(() =>
       @secondary="answerConfirm('secondary')"
       @cancel="answerConfirm('cancel')"
     />
+    <!-- Open Externally 연결 대화상자 (ticket external-shared-link) — 바깥 변경·끊긴 연결 항목을 누르면. 그 상태를 벗어나면 닫힌다 -->
+    <LinkedDialog v-if="linkDialog.item && (linkDialog.item.state === 'conflict' || linkDialog.item.state === 'broken')" />
     <!-- git 자격 대화상자 (credential 프롬프트·GitHub device flow·수동 등록) — 사이드바가 아니라 여기서: 플로팅 사이드바 안에서는
          backdrop-filter 가 fixed 의 기준이 돼 사이드바 폭에 잘리고, Teleport 로 빼면 포커스가 사이드바를 떠나 뷰째 닫혔다 (2026-09-25 사용자 보고) -->
     <GitAuthDialog v-if="gitAuth.prompt !== null || gitAuth.device !== null || gitAuth.manual" />

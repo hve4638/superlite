@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue';
 import {
   scm, activeRepo, selectRepo, openChange, openChangeFile, commit, refreshScm, rescanRepos, stage, unstage,
-  requestDiscard, branches, checkout, sync, commitFiles, openCommitFile, CHANGE_LETTER, CHANGE_COLOR,
+  requestDiscard, branches, checkout, sync, commitFiles, openCommitFile, openCommitFileInTree, CHANGE_LETTER, CHANGE_COLOR,
   type ScmChange, type ScmRepo,
 } from '../../model/scm';
 import type { GitCommitFile } from '../../backend/types';
@@ -31,6 +31,12 @@ const unstaged = computed(() => repo.value?.changes.filter((c) => !c.staged) ?? 
 const canCommit = computed(() => staged.value.length > 0);
 function doCommit(): void {
   if (repo.value && canCommit.value) void commit(repo.value);
+}
+/** 커밋할 변경이 하나도 없고 업스트림보다 앞서 있으면 Commit 버튼이 Push 로 바뀐다 (VS Code 의 Sync Changes 자리 —
+ *  unstaged 만 남은 상태도 커밋할 것이 있는 것으로 본다, VS Code 기본 suggestSmartCommit 과 같다) */
+const canPush = computed(() => !!repo.value && repo.value.changes.length === 0 && repo.value.ahead > 0);
+function doPush(): void {
+  if (repo.value) void sync(repo.value, 'push');
 }
 
 // ---- 접기 — 'repos'·'changes'·'graph' pane, 's'·'u' 그룹. 세션 전환·재마운트에 초기화 (ponytail)
@@ -293,7 +299,11 @@ onMounted(() => {
           </div>
         </div>
         <div class="button-row">
-          <div class="commit-button" :class="{ disabled: !canCommit }" :title="canCommit ? '' : 'Stage changes to commit'" @click="doCommit()">
+          <div v-if="canPush" class="commit-button" :class="{ disabled: !!repo.syncing }" :title="`Push ${repo.ahead} commit(s)`" @click="doPush()">
+            <span class="codicon" :class="repo.syncing === 'push' ? 'codicon-loading codicon-modifier-spin' : 'codicon-repo-push'" />
+            <span>Push {{ repo.ahead }}↑</span>
+          </div>
+          <div v-else class="commit-button" :class="{ disabled: !canCommit }" :title="canCommit ? '' : 'Stage changes to commit'" @click="doCommit()">
             <span class="codicon codicon-check" />
             <span>Commit</span>
           </div>
@@ -419,6 +429,10 @@ onMounted(() => {
               <FileIcon :name="fileName(f.path)" />
               <span class="res-name">{{ fileName(f.path) }}</span>
               <span v-if="fileDir(f.path)" class="res-desc">{{ fileDir(f.path) }}</span>
+              <!-- 액션을 글자 앞에 둔다 — deleted 는 액션이 없어 hover 에도 글자가 남는다 (.row-actions + .letter) -->
+              <div v-if="f.kind !== 'deleted'" class="row-actions">
+                <span class="action codicon codicon-go-to-file" title="Open File" @click.stop="openCommitFileInTree(repo, f)" />
+              </div>
               <span class="letter" :style="{ color: `var(${CHANGE_COLOR[f.kind]})` }">{{ CHANGE_LETTER[f.kind] }}</span>
             </div>
           </template>
@@ -644,13 +658,13 @@ onMounted(() => {
 }
 /* VS Code button disabled: opacity .4, 클릭 불가 */
 .commit-button.disabled,
-.action.git-auth-off {
-  color: var(--vscode-editorWarning-foreground);
-}
 .action.disabled {
   opacity: 0.4;
   cursor: default;
   pointer-events: none;
+}
+.action.git-auth-off {
+  color: var(--vscode-editorWarning-foreground);
 }
 .commit-button .codicon {
   font-size: 16px;
@@ -750,11 +764,13 @@ onMounted(() => {
   align-items: center;
   flex: none;
 }
-/* VS Code 동작: hover 시 상태 글자 대신 액션 아이콘 노출 */
-.resource-row:hover .letter {
+/* VS Code 동작: hover 시 상태 글자 대신 액션 아이콘 노출 (Graph 커밋 펼침 파일 행도 같은 규칙, deleted 는 액션이 없어 글자 유지) */
+.resource-row:hover .letter,
+.commit-file:hover .row-actions + .letter {
   display: none;
 }
-.resource-row:hover .row-actions {
+.resource-row:hover .row-actions,
+.commit-file:hover .row-actions {
   display: flex;
 }
 

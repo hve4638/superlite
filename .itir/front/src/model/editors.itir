@@ -187,6 +187,9 @@ export fn openCardInDeck(card, deck?) {
 export fn setViewOpener(fn) {
   role: 플러그인 뷰로 열기 훅 (ticket plugin-views, 모듈 전역 — 플러그인은 세션 무관) — openFile 이 편집기 탭을 만들기 전에 path 를 묻고 true 면 그쪽이 열었다 (source 열기는 묻지 않는다). model/pluginViews 가 등록
 }
+export fn setFocusHold(fn) {
+  role: 열기의 편집기 포커스 보류 판정 훅 (모듈 전역 — 창 단위 UI 판정) — 열기·탭 활성화의 포커스 요청(pendingFocus)은 전부 팩토리 안 requestFocus 한 곳을 지나고(terminal.focusTerminal 도 반환된 requestFocus), 판정이 참이면 세우지 않는다. ui/SideBar 가 등록: 플로팅 사이드바 안 단일 클릭으로 연 것은 사이드바 뒤에서 열리고 포커스는 사이드바에 남는다 (더블클릭·키보드는 종전대로 편집기로, 사용자 요청 2026-10-07)
+}
 export fn deckHasTerminal(deck) -> Bool {
   role: 덱에 터미널 카드가 있는가 — 저장·복원(restore·workspaceState.serialize)이 터미널 항목으로 되돌리는 덱(참)과 탭 그대로 싣는 덱(거짓 — 플러그인 카드만; 복원 때 nextDeckId 를 그 id 너머로 올린다)을 가른다
 }

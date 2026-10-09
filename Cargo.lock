@@ -4426,10 +4426,12 @@ version = "0.13.0"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
+ "notify",
  "open",
  "rfd",
  "serde",
  "serde_json",
+ "sha2",
  "superlite-backend",
  "superlite-common",
  "tauri",
@@ -4485,6 +4487,7 @@ dependencies = [
  "notify",
  "portable-pty",
  "serde_json",
+ "sha2",
  "superlite-common",
  "tokio",
 ]

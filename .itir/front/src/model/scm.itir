@@ -47,6 +47,9 @@ export fn commitFiles(repo, hash) -> GitCommitFile[] {
 export fn openCommitFile(repo, hash, file) {
   role: 커밋 변경 파일 클릭 — 저장소 상대 경로를 워크스페이스 경로로 바꿔 editors.openDiff(path, {commit: hash, from}) 로 부모 대비 diff 탭 (양쪽 git 내용, 읽기 전용). 이름 변경은 from 이 original 쪽 경로
 }
+export fn openCommitFileInTree(repo, file) {
+  role: 커밋 변경 파일 행의 Open File 액션 (ticket scm-graph-open-file) — 커밋 시점 내용이 아니라 작업 트리의 지금 파일(이름 변경은 새 경로)을 editors.openFile 로 연다. 먼저 backend.stat 으로 확인해 그 뒤 지워져 없으면 탭 없이 notify
+}
 export fn commit(repo) {
   role: 저장소의 staged 항목만 커밋 — staged 가 없으면 no-op (ScmView 가 버튼·Ctrl+Enter 를 비활성화). 후 상태 재조회, 실패는 notify
 }

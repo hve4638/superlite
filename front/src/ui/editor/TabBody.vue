@@ -3,7 +3,7 @@ import { computed } from 'vue';
 import type { Doc, TabHolder } from '../../model/editors';
 import { sessionsKind } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
-import { canOpenExternally, openExternally } from '../../model/transfer';
+import { canOpenExternally, openExternally } from '../../model/linked';
 import { downloadNow } from '../../model/downloads';
 import MonacoHost from './MonacoHost.vue';
 import UrlView from './UrlView.vue';

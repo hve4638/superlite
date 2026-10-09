@@ -53,6 +53,8 @@ use std::sync::{Arc, Mutex};
 use superlite_backend::SessionRoots;
 use tauri::{Emitter, Manager};
 
+mod linked;
+
 /// 세션 레지스트리 — 순서가 곧 탭 순서 (relay 의 SessionRoots::Registry 와 공유).
 /// root None = 루트 없는 빈 세션 (시작 페이지 탭, ticket app-empty-session) —
 /// 백엔드 연결 없이 front 에만 그려지고, 폴더를 열면 그 자리가 교체된다
@@ -309,6 +311,15 @@ fn sync_open(state: &AppState) {
             })
             .collect()
     };
+    // Open Externally 연결 — 닫힌 세션 root 의 사본 감시를 내린다 (ticket external-shared-link, 기록은 남는다)
+    let roots: std::collections::HashSet<String> = state
+        .sessions
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|(_, r)| r.as_ref().map(|r| r.to_string_lossy().into_owned()))
+        .collect();
+    linked::prune(&roots);
     let mut p = state.persisted.lock().unwrap();
     if p.open != open {
         p.open = open;
@@ -1580,42 +1591,6 @@ fn reveal_in_folder(path: String) -> Result<(), String> {
     cmd.spawn().map(|_| ()).map_err(|e| format!("파일 관리자 실행 실패: {e}"))
 }
 
-/// "Open Externally"(ticket open-externally) 사본 폴더 — OS 임시 폴더 아래 superlite-open.
-/// 앱 시작 시 통째로 지운다 (외부 앱이 잠근 파일은 남는다 — 오류 무시)
-fn open_externally_dir() -> PathBuf {
-    std::env::temp_dir().join("superlite-open")
-}
-
-/// 편집기 "Open Externally" 의 로컬 사본 경로 — <임시>/superlite-open/<key 해시>/<name>. key 는
-/// 원격 파일 경로라 같은 파일을 다시 열면 같은 자리에 덮어쓰고, 이름이 같은 다른 파일과는
-/// 섞이지 않는다. name 은 파일명 한 조각이어야 한다 (구분자·'..' 거부 — 사본 폴더 밖으로 못
-/// 나간다). 전송은 front 가 local_write 로 조각마다 넘긴다
-#[tauri::command]
-fn open_externally_target(key: String, name: String) -> Result<String, String> {
-    use std::hash::{Hash as _, Hasher as _};
-    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
-        return Err(format!("파일명이 아니다: '{name}'"));
-    }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    key.hash(&mut h);
-    let dir = open_externally_dir().join(format!("{:016x}", h.finish()));
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join(name).to_string_lossy().into_owned())
-}
-
-/// 사본을 OS 기본 앱으로 연다 (open crate — Windows ShellExecute·macOS open·Linux xdg-open).
-/// open_externally_target 이 준 사본 폴더 안의 경로만 받는다 — 임의 로컬 파일 실행 통로가
-/// 되지 않게. 종료는 기다리지 않는다
-#[tauri::command]
-fn open_externally(path: String) -> Result<(), String> {
-    let p = Path::new(&path).canonicalize().map_err(|e| format!("사본이 없다: {e}"))?;
-    let root = open_externally_dir().canonicalize().map_err(|e| format!("사본 폴더가 없다: {e}"))?;
-    if !p.starts_with(&root) {
-        return Err(format!("사본 폴더 밖의 경로다: {path}"));
-    }
-    open::that_detached(&p).map_err(|e| format!("외부 앱 실행 실패: {e}"))
-}
-
 /// front 폴더 퀵인풋(Ctrl+O)이 확정한 절대 경로로 이 창에 새 세션 탭 추가. 경로 지목 통로
 /// 개방의 근거는 ws docs/decision/web-folder-open.md 개정 — webview 는 이미 /ws 로 셸을
 /// 가지므로 권한 확대가 아니고, 검증·세션 등록은 여전히 여기(native)가 소유한다.
@@ -2781,8 +2756,15 @@ fn main() {
             local_mkdir,
             reveal_in_folder,
             open_url,
-            open_externally_target,
-            open_externally
+            linked::linked_list,
+            linked::linked_begin,
+            linked::linked_add,
+            linked::linked_put,
+            linked::linked_watch,
+            linked::linked_remove,
+            linked::linked_read,
+            linked::linked_snapshot,
+            linked::open_externally
         ])
         // 창 닫힘(X·close_if_empty) = 그 창의 세션만 정리 (메인 창이면 서브 창도 함께 닫는다)
         .on_window_event(|window, event| {
@@ -2816,8 +2798,8 @@ fn main() {
             }
         })
         .setup(move |app| {
-            // 지난 실행의 "Open Externally" 사본 정리 — 외부 앱이 아직 연 파일은 못 지우므로 무시
-            let _ = std::fs::remove_dir_all(open_externally_dir());
+            // "Open Externally" 사본 정리 — 정리 대기 7일·워크스페이스 30일 규칙 (ticket external-shared-link)
+            linked::cleanup(app.handle());
             // 시작은 항상 빈 세션(시작 페이지)이다 — 마지막 워크스페이스 복원은 하지
             // 않는다 (2026-09-02 사용자 결정, ticket app-empty-session). 명시 argv 로 준
             // 폴더("Superlite로 열기"·인자 실행)만 그 폴더를 연다. 명시 인자의 경로 오류는 즉시 실패.
