@@ -248,7 +248,7 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
           <div v-if="lookupState.pending" class="note">Searching {{ lookupState.label }}…</div>
           <div v-else-if="lookupState.error" class="note err">{{ lookupState.error }}</div>
           <div v-if="!lookupState.pending && groups[0].rows.length === 0" class="empty-note">
-            No plugins found. To look up a GitHub repository, type github:owner/repo or paste its URL. For a git repository on this machine, type local:/absolute/path.
+            No plugins found. To look up a GitHub repository, type github:owner/repo or paste its URL. For a git repository on this machine, type local:/absolute/path. For one on the connected remote host, type remote:/absolute/path.
           </div>
         </template>
         <div v-else-if="plugins.list.length === 0 && !plugins.loading" class="empty-note">

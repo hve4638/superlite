@@ -484,6 +484,19 @@ async fn run_ssh(host: &str, opts: &[String], cmd: &str, stdin_data: &[u8]) -> R
     child.wait_with_output().await.map_err(|e| e.to_string())
 }
 
+/// 원격에서 sh 스크립트 1회 — `ssh <host> sh -s` 의 stdin 으로 보낸다 (로그인 셸이 sh 계열이 아니어도 같은 문법, 인자 인용은
+/// 스크립트 안에서). 고정 저장본 옵션(ssh_opts)으로, 접속은 10초 안에 — 닿지 않는 호스트의 플러그인 출처 확인이 오래 붙잡히지
+/// 않게 (ticket plugin-remote-source-install). 종료 코드 255 는 ssh 자신의 실패(접속·인증)다
+#[cfg_attr(test, allow(dead_code))] // remote.rs 테스트는 ssh 없이 sh 로 돈다
+pub async fn exec(host: &str, script: &str) -> Result<std::process::Output, String> {
+    if !host_ok(host) {
+        return Err("잘못된 host".into());
+    }
+    let mut opts = vec!["ConnectTimeout=10".to_string()];
+    opts.extend(ssh_opts(host));
+    run_ssh(host, &opts, "sh -s", script.as_bytes()).await
+}
+
 fn ssh_err(out: &std::process::Output) -> String {
     let stderr = String::from_utf8_lossy(&out.stderr);
     let last = stderr.lines().last().unwrap_or("").trim();

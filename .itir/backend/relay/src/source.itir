@@ -2,15 +2,16 @@ import { plugins_dir, SOURCE_RECORD } from './conf'
 import { claim, client, download, extract, send, Claim } from './fetch'
 import { archive_url, parse_src, resolve, lookup } from './github'
 import { parse, resolve, archive, lookup } from './local'
+import { parse, resolve, archive, lookup } from './remote'
 
-role: 외부 출처 플러그인 설치 공통 (ticket plugin-github-install, plugin-local-source-install) — 출처의 소스 폴더를 zip 으로 받아 `config_dir()/plugins/<plugin.json id>/` 에 둔다. 빌드·의존성 설치 없음 — node_modules 없이 도는 플러그인만 대상. 출처는 Kind 하나씩: github(github.rs — HTTP 만, git 을 실행하지 않는다)와 local(local.rs — 호스트 git 저장소의 커밋, relay 가 git 을 실행한다). 다른 출처(자체 마켓 등)는 Kind 와 모듈 하나를 더한다 (프론트 model/pluginSources 와 짝, relay 경로 `/plugins/<출처>/lookup·install·update·check` — lib.rs). 받은 출처는 설치본 안 출처 기록(conf::SOURCE_RECORD)에 적는다 — 이 파일이 외부 출처 설치본의 표식(제거·업데이트 허용 근거)이고 GET /plugins 항목의 source 로 프론트에 간다. 업데이트는 같은 ref 를 다시 해석해 커밋이 바뀌었을 때만 받고, 지난 설치가 놓지 않은 최상위 항목(플러그인이 만든 bin/·.fetch/ 등)은 새 설치본으로 옮겨 남긴다(하위 폴더 안에서 만든 것은 남지 않는다). 새 버전 확인은 출처마다의 간격 안이면 기록 그대로 — 사용자가 요청한 확인(force)만 예외 (사용자 결정 2026-10-05). 받기·풀기는 fetch.rs 의 download·extract 를 그대로 쓰고(경로 가둠·심링크 거부·실행 비트), 같은 플러그인 폴더를 받기(fetch)와 동시에 건드리지 않게 fetch::claim 으로 자리를 잡는다
+role: 외부 출처 플러그인 설치 공통 (ticket plugin-github-install, plugin-local-source-install, plugin-remote-source-install) — 출처의 소스 폴더를 zip 으로 받아 `config_dir()/plugins/<plugin.json id>/` 에 둔다. 빌드·의존성 설치 없음 — node_modules 없이 도는 플러그인만 대상. 출처는 Kind 하나씩: github(github.rs — HTTP 만, git 을 실행하지 않는다)·local(local.rs — 호스트 git 저장소의 커밋, relay 가 git 을 실행한다)·remote(remote.rs — ssh 원격 git 저장소의 커밋, 원격에서 git 을 실행한다). 다른 출처(자체 마켓 등)는 Kind 와 모듈 하나를 더한다 (프론트 model/pluginSources 와 짝, relay 경로 `/plugins/<출처>/lookup·install·update·check` — lib.rs). 받은 출처는 설치본 안 출처 기록(conf::SOURCE_RECORD)에 적는다 — 이 파일이 외부 출처 설치본의 표식(제거·업데이트 허용 근거)이고 GET /plugins 항목의 source 로 프론트에 간다. 업데이트는 같은 ref 를 다시 해석해 커밋이 바뀌었을 때만 받고, 지난 설치가 놓지 않은 최상위 항목(플러그인이 만든 bin/·.fetch/ 등)은 새 설치본으로 옮겨 남긴다(하위 폴더 안에서 만든 것은 남지 않는다). 새 버전 확인은 출처마다의 간격 안이면 기록 그대로 — 사용자가 요청한 확인(force)만 예외 (사용자 결정 2026-10-05). 받기·풀기는 fetch.rs 의 download·extract 를 그대로 쓰고(경로 가둠·심링크 거부·실행 비트), 같은 플러그인 폴더를 받기(fetch)와 동시에 건드리지 않게 fetch::claim 으로 자리를 잡는다
 
 val TMP
 export class Kind {
-  role: 출처 종류 (rust enum Github | Local) — name(기록의 source 값이자 relay 경로 이름)·from_name·check_every_ms(github 6시간 — 과도한 확인을 막는다, local 0 — 호스트 git 한 번이라 매번)·parse(설치 인자 → Src)·resolve(ref → (받을 ref 이름, 커밋), 없으면 None)·archive(그 커밋의 소스를 zip 으로 — github 는 archive_url 을 fetch::download, local 은 git archive)·lookup(검색 결과) 를 출처 모듈로 나눠 보낸다
+  role: 출처 종류 (rust enum Github | Local | Remote) — name(기록의 source 값이자 relay 경로 이름)·from_name·check_every_ms(github 6시간 — 과도한 확인을 막는다, local 0 — 호스트 git 한 번이라 매번, remote 0 — ssh 왕복이지만 원격 체크아웃의 커밋을 바로 보려고, 사용자 결정 2026-10-09)·parse(설치 인자 → Src)·resolve(ref → (받을 ref 이름, 커밋), 없으면 None)·archive(그 커밋의 소스를 zip 으로 — github 는 archive_url 을 fetch::download, local 은 git archive, remote 는 원격 git archive 의 stdout)·lookup(검색 결과) 를 출처 모듈로 나눠 보낸다
 }
 export class Src {
-  role: 출처 — repo(출처 안 저장소: github 는 owner/name, local 은 git 저장소 최상위 절대 경로)·ref(빈 값 = 출처의 기본 규칙 — github 최신 release, local HEAD)·path(저장소 안 플러그인 폴더, 빈 값 = 최상위)
+  role: 출처 — repo(출처 안 저장소: github 는 owner/name, local 은 git 저장소 최상위 절대 경로, remote 는 `ssh://<host>/<저장소 최상위>` — 기록이 호스트를 담아 Update·확인이 설치한 호스트로 간다)·ref(빈 값 = 출처의 기본 규칙 — github 최신 release, local·remote HEAD)·path(저장소 안 플러그인 폴더, 빈 값 = 최상위)
 }
 fn show(src) -> text {
   role: 사람이 읽는 출처 — repo[/path][@ref]
@@ -31,7 +32,7 @@ export fn ref_ok(r) -> bool {
   role: ref(브랜치·태그·커밋) 글자 — 영숫자·-·_·.·/·+, `..`·선행 `/`·`-`·끝 `/` 거부 (git 인자·URL 경로로 그대로 쓴다)
 }
 fn resolve_or_err(kind, src) -> resolved_and_commit {
-  role: Kind::resolve 의 None 을 사람이 읽는 사유로 (설치·업데이트·확인) — github 는 없거나 비공개 repo·없는 ref, local 은 없는 ref
+  role: Kind::resolve 의 None 을 사람이 읽는 사유로 (설치·업데이트·확인) — github 는 없거나 비공개 repo·없는 ref, local·remote 는 없는 ref
 }
 export class Found {
   role: 검색 결과 하나 (GET /plugins/<출처>/lookup JSON, camelCase) — src(그 출처의 install 에 그대로 넘길 인자)·repo·path(저장소 안 플러그인 폴더 — 설치본 기록의 repo·path 와 같으면 같은 플러그인의 다른 버전, 프론트가 Upgrade·Downgrade 를 가른다)·resolved·commit·manifest(plugin.json 원문)·description·url(외부 페이지, 없는 출처는 빈 문자열)
@@ -62,7 +63,7 @@ fn work(job, tmp, tx) -> result {
   role: 진행 {"phase":"resolve"} → resolve_or_err. 업데이트이고 커밋이 같으면 받지 않고 기록(확인 시각·latest)만 고쳐 unchanged. 아니면 Kind::archive(github 는 download 진행, local 은 {"phase":"archive"}) → extract(spawn_blocking) → single_dir 로 최상위 폴더를 벗기고 path 로 내려가 plugin.json 의 id(manifest_id) → 업데이트면 id 가 폴더 이름과 같아야 한다 → 대상 자리 잡기(설치는 여기서 claim) → 대상이 이미 있으면 기록이 있고 같은 출처·repo(대소문자 무시)·path 여야 한다(아니면 거부 — 동봉·수동 설치본·다른 출처를 덮지 않는다) → place → 새 기록 쓰기
 }
 fn single_dir(out) -> path {
-  role: 풀린 폴더의 유일한 최상위 폴더 (GitHub archive 는 `<repo>-<커밋>/`, local 의 git archive 는 `src/` 하나) — 아니면 거부
+  role: 풀린 폴더의 유일한 최상위 폴더 (GitHub archive 는 `<repo>-<커밋>/`, local·remote 의 git archive 는 `src/` 하나) — 아니면 거부
 }
 export fn manifest_id(text) -> id {
   role: plugin.json 의 id — 폴더 이름이 된다. 로더(front parseManifest)와 같은 규칙(영숫자로 시작, 영숫자·-·_·.)

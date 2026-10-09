@@ -1,8 +1,8 @@
-//! 외부 출처 플러그인 설치 공통 (ticket plugin-github-install, plugin-local-source-install) — 출처의 소스 폴더를 zip 으로 받아
-//! `config_dir()/plugins/<id>/` 에 둔다. id 는 받은 plugin.json 의 id 다. 빌드·의존성 설치는 없다 — node_modules 없이 도는 플러그인만
-//! 대상이다. 출처는 Kind 하나씩이다: github(github.rs — HTTP 만, git 을 실행하지 않는다)와 local(local.rs — 호스트 git 저장소의 커밋,
-//! relay 가 git 을 실행한다). 다른 출처(자체 마켓 등)는 Kind 와 모듈 하나를 더한다 (프론트 model/pluginSources 와 짝, relay 경로
-//! `/plugins/<출처>/lookup·install·update·check`).
+//! 외부 출처 플러그인 설치 공통 (ticket plugin-github-install, plugin-local-source-install, plugin-remote-source-install) — 출처의 소스
+//! 폴더를 zip 으로 받아 `config_dir()/plugins/<id>/` 에 둔다. id 는 받은 plugin.json 의 id 다. 빌드·의존성 설치는 없다 — node_modules
+//! 없이 도는 플러그인만 대상이다. 출처는 Kind 하나씩이다: github(github.rs — HTTP 만, git 을 실행하지 않는다), local(local.rs — 호스트
+//! git 저장소의 커밋, relay 가 git 을 실행한다), remote(remote.rs — ssh 원격 git 저장소의 커밋, 원격에서 git 을 실행한다). 다른
+//! 출처(자체 마켓 등)는 Kind 와 모듈 하나를 더한다 (프론트 model/pluginSources 와 짝, relay 경로 `/plugins/<출처>/lookup·install·update·check`).
 //!
 //! 받은 출처(source·repo·ref·path·받은 ref·커밋·설치한 최상위 항목)는 설치본 안 출처 기록(conf::SOURCE_RECORD)에 적는다. 업데이트는
 //! 같은 ref 를 다시 해석해 커밋이 바뀌었을 때만 받고, 지난 설치가 놓지 않은 최상위 항목(플러그인이 만든 bin/·.fetch/ 등)은 새
@@ -27,6 +27,7 @@ const TMP: &str = ".source-install";
 pub enum Kind {
     Github,
     Local,
+    Remote,
 }
 
 impl Kind {
@@ -34,6 +35,7 @@ impl Kind {
         match s {
             "github" => Some(Kind::Github),
             "local" => Some(Kind::Local),
+            "remote" => Some(Kind::Remote),
             _ => None,
         }
     }
@@ -42,14 +44,16 @@ impl Kind {
         match self {
             Kind::Github => "github",
             Kind::Local => "local",
+            Kind::Remote => "remote",
         }
     }
 
-    /// 자동 확인 간격 — github 는 6시간(과도한 확인을 막는다, 사용자 결정 2026-10-05), local 은 호스트 git 한 번이라 매번
+    /// 자동 확인 간격 — github 는 6시간(과도한 확인을 막는다, 사용자 결정 2026-10-05), local 은 호스트 git 한 번이라 매번, remote 는
+    /// ssh 왕복이지만 원격 체크아웃의 커밋을 바로 보려고 매번 (사용자 결정 2026-10-09)
     fn check_every_ms(self) -> u64 {
         match self {
             Kind::Github => 6 * 3600 * 1000,
-            Kind::Local => 0,
+            Kind::Local | Kind::Remote => 0,
         }
     }
 
@@ -58,6 +62,7 @@ impl Kind {
         match self {
             Kind::Github => crate::github::parse_src(q),
             Kind::Local => crate::local::parse(q).await,
+            Kind::Remote => crate::remote::parse(q).await,
         }
     }
 
@@ -66,6 +71,7 @@ impl Kind {
         match self {
             Kind::Github => crate::github::resolve(&fetch::client()?, &src.repo, &src.r#ref).await,
             Kind::Local => crate::local::resolve(src).await,
+            Kind::Remote => crate::remote::resolve(src).await,
         }
     }
 
@@ -74,6 +80,7 @@ impl Kind {
         match self {
             Kind::Github => fetch::download(&fetch::client()?, &crate::github::archive_url(&src.repo, commit), zip, tx).await.map(|_| ()),
             Kind::Local => crate::local::archive(src, commit, zip, tx).await,
+            Kind::Remote => crate::remote::archive(src, commit, zip, tx).await,
         }
     }
 
@@ -81,12 +88,13 @@ impl Kind {
         match self {
             Kind::Github => crate::github::lookup(q).await,
             Kind::Local => crate::local::lookup(q).await,
+            Kind::Remote => crate::remote::lookup(q).await,
         }
     }
 }
 
-/// 출처 — repo(출처 안 저장소: github 는 owner/name, local 은 git 저장소 최상위 절대 경로), ref(빈 값 = 출처의 기본 규칙), path(저장소 안
-/// 플러그인 폴더, 빈 값 = 최상위)
+/// 출처 — repo(출처 안 저장소: github 는 owner/name, local 은 git 저장소 최상위 절대 경로, remote 는 `ssh://<host>/<저장소 최상위>`),
+/// ref(빈 값 = 출처의 기본 규칙), path(저장소 안 플러그인 폴더, 빈 값 = 최상위)
 #[derive(Debug, PartialEq)]
 pub struct Src {
     pub repo: String,
@@ -109,7 +117,8 @@ pub struct Latest {
 }
 
 /// 출처 기록(conf::SOURCE_RECORD)의 내용 — GET /plugins 항목의 source 로 프론트에 그대로 간다. 출처 공통 칸은 source·resolved·
-/// checkedAt·checkError (프론트 SourceRecord). repo 는 출처 안 저장소 — github 는 owner/name, local 은 git 저장소 최상위 절대 경로
+/// checkedAt·checkError (프론트 SourceRecord). repo 는 출처 안 저장소 — github 는 owner/name, local 은 git 저장소 최상위 절대 경로,
+/// remote 는 `ssh://<host>/<저장소 최상위>` (Update·확인이 설치한 호스트로 간다)
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Record {
@@ -168,7 +177,7 @@ pub(crate) fn ref_ok(r: &str) -> bool {
 async fn resolve_or_err(kind: Kind, src: &Src) -> Result<(String, String), String> {
     kind.resolve(src).await?.ok_or_else(|| match kind {
         Kind::Github => format!("{} 를 찾지 못했다 (없거나 비공개 repo, 또는 없는 ref)", show(src)),
-        Kind::Local => format!("{} 를 찾지 못했다 (없는 ref)", show(src)),
+        Kind::Local | Kind::Remote => format!("{} 를 찾지 못했다 (없는 ref)", show(src)),
     })
 }
 
@@ -326,7 +335,7 @@ async fn work(job: Job, tmp: &Path, tx: &Sender<String>) -> Result<Value, String
     Ok(json!({ "id": id, "resolved": resolved, "commit": commit }))
 }
 
-/// 풀린 폴더의 유일한 최상위 폴더 (GitHub archive 는 `<repo>-<커밋>/`, local 의 git archive 는 `src/` 하나)
+/// 풀린 폴더의 유일한 최상위 폴더 (GitHub archive 는 `<repo>-<커밋>/`, local·remote 의 git archive 는 `src/` 하나)
 fn single_dir(out: &Path) -> Result<PathBuf, String> {
     let items: Vec<PathBuf> = std::fs::read_dir(out).map_err(|e| format!("{}: {e}", out.display()))?.flatten().map(|e| e.path()).collect();
     match items.as_slice() {

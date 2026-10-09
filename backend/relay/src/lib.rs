@@ -39,10 +39,12 @@ mod conf;
 // 플러그인 받기 (/plugins/fetch) — URL 의 zip 을 플러그인 폴더의 하위 폴더에 푼다 (ticket plugin-fetch-deploy)
 mod fetch;
 // 외부 출처 플러그인 검색·설치·업데이트 (/plugins/<출처>/*) — 출처의 소스 폴더를 설치 폴더로. 공통 흐름은 source, 출처는 github(HTTP 만)·
-// local(호스트 git 저장소 — git 실행) (ticket plugin-github-install, plugin-local-source-install)
+// local(호스트 git 저장소 — git 실행)·remote(ssh 원격 git 저장소 — 원격에서 git 실행) (ticket plugin-github-install,
+// plugin-local-source-install, plugin-remote-source-install)
 mod source;
 mod github;
 mod local;
+mod remote;
 
 #[cfg(unix)]
 type DaemonStream = tokio::net::UnixStream;
@@ -580,8 +582,8 @@ async fn source_job(job: impl std::future::Future<Output = Result<source::Job, S
 }
 
 /// GET /plugins/<출처>/lookup?q=<검색어> → source::Found JSON — Plugins 뷰 검색의 출처 결과 (github: GitHub repo, local: 호스트 git
-/// 저장소). 검색어가 그 출처로 읽히고 저장소와 그 ref 의 plugin.json 이 있을 때만 200, 아니면 404 (결과 없음). 출처 조회 실패(접속·git)는
-/// 502 + 사유
+/// 저장소, remote: ssh 원격 git 저장소). 검색어가 그 출처로 읽히고 저장소와 그 ref 의 plugin.json 이 있을 때만 200, 아니면 404 (결과
+/// 없음). 출처 조회 실패(접속·git)는 502 + 사유 — remote 는 없는 폴더·ref·plugin.json 도 사유로 (remote.rs lookup)
 async fn plugin_source_lookup_get(
     State(app): State<App>,
     axum::extract::Path(name): axum::extract::Path<String>,
@@ -604,7 +606,8 @@ async fn plugin_source_lookup_get(
 
 /// POST /plugins/<출처>/install?src=<그 출처의 설치 인자> — 저장소의 소스 폴더를 받아 config_dir/plugins/<plugin.json id>/ 에 둔다
 /// (source.rs). github 는 `[github:]owner/repo[/하위 경로][@ref]` 또는 github.com URL(ref 가 없으면 최신 release 태그, 없으면 기본
-/// 브랜치), local 은 `local:<절대 경로>[@ref]`(ref 가 없으면 HEAD). 같은 출처의 설치본이 이미 있으면 업데이트와 같이 갈아 끼운다
+/// 브랜치), local 은 `local:<절대 경로>[@ref]`(ref 가 없으면 HEAD), remote 는 `remote:ssh://<host>/<절대 경로>[@ref]`(local 과 같은 규칙을
+/// 원격에서). 같은 출처의 설치본이 이미 있으면 업데이트와 같이 갈아 끼운다
 /// (플러그인이 만든 항목은 남김). 응답은 /plugins/fetch 와 같은 NDJSON — 진행 {"phase":"resolve"|"archive"|"download"|"extract"} 뒤 마지막
 /// 줄 {"ok":true,"id","resolved","commit"} 또는 {"error"}. 시작 전 거부는 400(src 형식)·404(모르는 출처)·409(다른 설치·업데이트 중).
 /// 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
@@ -645,7 +648,7 @@ async fn plugin_source_update_post(
 }
 
 /// POST /plugins/<출처>/check?name=<설치본 폴더 이름>(&force=1) → {"record": 출처 기록, "checked": 이번에 출처에 물었는지} — 새 버전
-/// 확인. force 가 없으면 출처의 간격(github 6시간, local 매번) 안일 때 기록 그대로 (프론트가 플러그인 로드마다 부른다). 출처 실패는
+/// 확인. force 가 없으면 출처의 간격(github 6시간, local·remote 매번) 안일 때 기록 그대로 (프론트가 플러그인 로드마다 부른다). 출처 실패는
 /// record.checkError
 async fn plugin_source_check_post(
     State(app): State<App>,

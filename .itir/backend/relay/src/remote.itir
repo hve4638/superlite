@@ -1,0 +1,36 @@
+import { send } from './fetch'
+import { manifest_id, ref_ok, Found, Src } from './source'
+import { exec, parse_remote } from './ssh'
+
+role: 원격 git 저장소 출처 (source::Kind::Remote, ticket plugin-remote-source-install) — `remote:ssh://<host>/<절대 경로>[@ref]`. local.rs 의 git(rev-parse·archive·show·log)을 ssh 너머에서 실행한다 — Windows 데스크톱 앱은 relay 가 Windows 에 있어 local: 이 원격 머신의 개발 체크아웃에 닿지 않는다. 검색창 표기는 `remote:/<절대 경로>[@ref]` 이고 호스트는 활성 원격 세션의 것 — 프론트(model/pluginSources)가 채워 이 꼴로 보낸다 (사용자 결정 2026-10-09, host 를 적는 표기는 없다). Src·기록의 repo 는 `ssh://<host>/<저장소 최상위>` 라 Update·확인이 설치한 호스트로 간다. 내용 규칙은 local 과 같다 (그 커밋, ref 가 없으면 HEAD). 원격에 git 이 없으면 사유와 함께 거부 (사용자 결정 2026-10-09). 원격 명령은 ssh::exec(`sh -s` 의 stdin 스크립트), 테스트는 ssh 없이 이 머신의 sh 로 같은 스크립트를 돌린다
+
+val NO_DIR
+val NO_GIT
+fn sq(s) -> quoted {
+  role: sh 작은따옴표 인용
+}
+fn cd(dir) -> line {
+  role: `cd -- <dir> || exit NO_DIR` 한 줄
+}
+fn first_line(bytes) -> line
+fn exec(host, script) -> output {
+  role: ssh::exec — 테스트 빌드는 tests::here(이 머신의 /bin/sh -s, host "nogit" 은 PATH 를 비워 git 없는 원격을 흉내)
+}
+fn sh(host, dir, body) -> output {
+  role: 원격 셸에서 `command -v git || exit NO_GIT` 뒤 body. 종료 255(ssh 접속·인증 실패 — stderr 마지막 줄)·NO_GIT(원격에 git 을 설치하라는 안내)·NO_DIR(없는 폴더)는 사람이 읽는 사유, 그 밖의 종료는 호출자가 본다
+}
+fn at(repo) -> host_and_dir {
+  role: Src·기록의 repo(`ssh://<host>/<저장소 최상위>`) → (host, 폴더) — ssh::parse_remote
+}
+export fn parse(q) -> Src {
+  role: 설치 인자(검색어) → Src. `remote:ssh://<host>/<절대 경로>[@ref]`(접두사 대소문자 무시) — local::split 과 같은 규칙(통째로 있는 폴더면 ref 없음, 아니면 마지막 `@` 에서 가른다)을 원격 스크립트로 판정하고 같은 ssh 에서 rev-parse --show-toplevel·--show-prefix. 저장소가 아니면 사유
+}
+export fn resolve(src) -> resolved_and_commit? {
+  role: ref → (받을 ref 이름, 커밋) — local::resolve 와 같은 규칙을 ssh 한 번에 (`rev-parse --verify --quiet <ref>^{commit}` 의 종료 1 = 없는 ref → None, 빈 ref 의 이름은 --abbrev-ref HEAD). 저장소를 못 읽으면 Err
+}
+export fn archive(src, commit, zip, tx) {
+  role: 진행 {"phase":"archive"} 뒤 원격 `git archive --format=zip --prefix=src/ <커밋> [-- <path>]` 의 stdout 을 zip 파일로
+}
+export fn lookup(q) -> Found? {
+  role: 검색 — local::lookup 과 같은 결과지만 실패(접속·git 없음·없는 폴더·저장소 아님·없는 ref·plugin.json 없음·id 규칙)를 None 이 아니라 사유(Err → 502)로 — 사용자가 경로를 적어 묻는 출처라 이유가 쓸모 있다. 제목 줄과 plugin.json 은 ssh 한 번(git log -1 && git show). src 는 `remote:<repo>[/path][@ref]`, 페이지(url)는 없다
+}

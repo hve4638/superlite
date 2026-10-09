@@ -40,6 +40,9 @@ fn ssh_opts(host) -> opts {
   role: 호스트의 고정 저장본 ssh 옵션(remote.json favorites[].options) — 접속 시작 시 한 번 읽어 probe·helper·pipe·예비 보충(fill)이 같은 값을 쓴다 (종전엔 ssh_cmd 가 호출마다 재파싱). 고정 안 한 호스트는 빈 목록
 }
 
+export fn exec(host, script) -> output {
+  role: 원격에서 sh 스크립트 1회 — `ssh <host> sh -s` 의 stdin 으로 보낸다 (로그인 셸이 sh 계열이 아니어도 같은 문법, 인자 인용은 스크립트 안에서). host_ok 검사, -o ConnectTimeout=10 을 ssh_opts 앞에 (닿지 않는 호스트의 플러그인 출처 확인이 오래 붙잡히지 않게 — ticket plugin-remote-source-install). 종료 코드 255 는 ssh 자신의 실패(접속·인증)
+}
 fn probe_remote(host, opts, tx?) -> info {
   role: 접속마다 exec 한 번으로 $HOME·uname -s·uname -m 조회, darwin→macos·arm64→aarch64 정규화. 단계 'ssh' 통보
 }

@@ -1,5 +1,5 @@
-// 플러그인 출처 (ticket plugin-github-install, plugin-local-source-install) — Plugins 뷰 검색과 외부 출처의 설치·업데이트·새 버전 확인.
-// 출처 하나가 PluginSource 하나다. 지금은 GitHub(`github:`)과 로컬 git 저장소(`local:`) 둘이고, 자체 마켓 같은 출처는 relay 에 같은 꼴의
+// 플러그인 출처 (ticket plugin-github-install, plugin-local-source-install, plugin-remote-source-install) — Plugins 뷰 검색과 외부 출처의
+// 설치·업데이트·새 버전 확인. 출처 하나가 PluginSource 하나다. 지금은 GitHub(`github:`)·로컬 git 저장소(`local:`)·원격 git 저장소(`remote:`) 셋이고, 자체 마켓 같은 출처는 relay 에 같은 꼴의
 // 끝점(/plugins/<출처>/lookup·install·update·check, relay source.rs 의 Kind)을 두고 SOURCES 에 하나를 더한다. 설치본의 출처 기록은 relay 가 설치본 안 `.superlite-source.json` 에 적고(GET /plugins 항목의 source),
 // source 칸이 어느 출처인지 가른다.
 // 검색 (사용자 결정 2026-10-06): 설치본과 설치하지 않은 동봉 플러그인은 입력하는 즉시 이름으로 거르고, 출처 조회는 검색어가 그 출처를
@@ -11,6 +11,7 @@ import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
 import { folderName, loadPlugins, plugins, type BundledRecord, type PluginRecord } from './plugin';
 import { readNdjson } from './pluginApps';
+import { remoteHost, sessions } from './sessions';
 import { versionStep, type VersionStep } from './pluginVersion';
 import { showViewlet } from './workbench';
 
@@ -54,6 +55,8 @@ export interface PluginSource {
   icon: string;
   /** 검색어가 이 출처를 명시하는지 — 맞을 때만 lookup 한다 */
   claims(query: string): boolean;
+  /** 출처에 보낼 검색어 — 조회 캐시의 키이기도 하다. remote 는 활성 원격 세션의 호스트를 채운다 (원격 세션이 아니면 throw) */
+  query(query: string): string;
   /** 없거나 플러그인이 아니면 null, 조회 실패는 throw */
   lookup(query: string): Promise<SourceItem | null>;
   install(item: SourceItem, progress: (text: string) => void): Promise<OpResult>;
@@ -74,7 +77,8 @@ export interface PluginSource {
 
 // ---- relay 출처 (relay /plugins/<출처>/*, backend/relay/src/source.rs)
 
-/** relay 출처의 기록 (source.rs Record) — repo 는 출처 안 저장소(github 는 owner/name, local 은 git 저장소 최상위 절대 경로), ref 는
+/** relay 출처의 기록 (source.rs Record) — repo 는 출처 안 저장소(github 는 owner/name, local 은 git 저장소 최상위 절대 경로, remote 는
+ *  `ssh://<host>/<저장소 최상위>`), ref 는
  *  사용자가 적은 것(빈 값 = 출처의 기본 규칙), resolved·commit 은 받은 것, latest 는 마지막 확인에서 본 최신 */
 interface GitRecord extends SourceRecord {
   repo: string;
@@ -107,6 +111,7 @@ function relaySource(d: {
   label: string;
   icon: string;
   claims(q: string): boolean;
+  query?(q: string): string;
   keys(g: GitRecord): string[];
   pageUrl(g: GitRecord): string;
 }): PluginSource {
@@ -118,6 +123,7 @@ function relaySource(d: {
     label: d.label,
     icon: d.icon,
     claims: d.claims,
+    query: d.query ?? ((q) => q.trim()),
     async lookup(q) {
       const url = backendApiUrl(path('lookup'), { q: q.trim() });
       if (url === null) return null;
@@ -185,7 +191,27 @@ const local = relaySource({
   pageUrl: () => '',
 });
 
-const SOURCES: PluginSource[] = [github, local];
+/** 원격 git 저장소 (ticket plugin-remote-source-install) — `remote:<원격 절대 경로>[@ref]`, 호스트는 활성 원격 세션의 것 (사용자 결정
+ *  2026-10-09 — host 를 적는 표기는 없다). relay 에는 `remote:ssh://<host>/<경로>` 로 보내고, 기록의 repo 가 `ssh://<host>/<저장소 최상위>`
+ *  라 Update·확인은 설치한 호스트로 간다. 내용은 local 과 같이 그 커밋(원격에서 git archive). 페이지 없음 */
+const remote = relaySource({
+  id: 'remote',
+  label: 'Remote',
+  icon: 'remote',
+  claims: (q) => /^remote:\//i.test(q.trim()),
+  query(q) {
+    const host = remoteHost(sessions.list.find((t) => t.id === sessions.activeId)?.root ?? '');
+    if (host === null) throw new Error('no active remote session — open a folder over SSH first');
+    return `remote:ssh://${host}${q.trim().slice('remote:'.length)}`;
+  },
+  keys: (g) => {
+    const dir = g.repo.replace(/^ssh:\/\/[^/]+/, '');
+    return [g.repo, `remote:${dir}`, ...(g.path ? [`remote:${dir}/${g.path}`] : [])];
+  },
+  pageUrl: () => '',
+});
+
+const SOURCES: PluginSource[] = [github, local, remote];
 
 export function sourceOf(rec: PluginRecord): PluginSource | null {
   return SOURCES.find((s) => s.id === rec.source?.source) ?? null;
@@ -247,7 +273,7 @@ export async function updatePlugin(rec: PluginRecord): Promise<void> {
 }
 
 /** 새 버전 확인. name 이 있으면 그 플러그인만 바로 묻고(사용자 요청) 결과를 알린다. 없으면 출처 설치본 전부를 relay 의 간격으로
- *  (github 6시간, local 매번) — 이번에 새로 찾은 업데이트(직전 기록에 없던 버전)만 한 건으로 알린다 (loadPlugins 끝에서 부른다) */
+ *  (github 6시간, local·remote 매번) — 이번에 새로 찾은 업데이트(직전 기록에 없던 버전)만 한 건으로 알린다 (loadPlugins 끝에서 부른다) */
 export async function checkSourceUpdates(name?: string): Promise<void> {
   const found: string[] = [];
   for (const rec of plugins.list) {
@@ -264,7 +290,7 @@ export async function checkSourceUpdates(name?: string): Promise<void> {
         else if (up) notify('info', `Update available for ${n}: ${up}.`, { label: 'Update', run: () => void updatePlugin(rec).catch((e) => notify('error', `Update failed: ${errText(e)}`)) });
         else notify('info', `${n} is up to date (${record.resolved}).`);
       } else if (checked && up && up !== before) {
-        found.push(`${n} (${up})`); // 이미 알린 업데이트는 다시 알리지 않는다 (local 은 로드마다 확인한다)
+        found.push(`${n} (${up})`); // 이미 알린 업데이트는 다시 알리지 않는다 (local·remote 는 로드마다 확인한다)
       }
     } catch (e) {
       if (name !== undefined) notify('warning', `Update check failed for ${n}: ${errText(e)}`);
@@ -296,11 +322,12 @@ export function lookupSources(query: string): void {
     const items: SourceItem[] = [];
     let error = '';
     for (const s of srcs) {
-      const k = `${s.id}\n${q}`;
       try {
+        const sq = s.query(q);
+        const k = `${s.id}\n${sq}`;
         let it = lookupCache.get(k);
         if (it === undefined) {
-          it = await s.lookup(q);
+          it = await s.lookup(sq);
           lookupCache.set(k, it);
         }
         if (it) items.push(it);
