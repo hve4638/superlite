@@ -167,7 +167,11 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number, s: Ses
   const { backend, session } = s;
   const be = serviceBackend(backend);
   watchServiceEvents(backend);
-  const { conn, channel } = await be.serviceConnect(ref, timeoutMs);
+  // 좌표만 보낸다 — openService 가 넘기는 기동 spec 의 web(웹 소켓을 마련해 달라)은 serviceConnect 에선 "기본 통로 대신 웹 소켓에
+  // 붙어라"(relay /svc 용)라서, 카드 연결이 서비스 웹 서버의 빈 HTTP 연결이 되어 서버의 요청 타임아웃(Node 60~90초)마다 끊겼다
+  // (ticket slcode-card-periodic-reload)
+  const at: ServiceRef = { plugin: ref.plugin, service: ref.service, unit: ref.unit, owner: ref.owner };
+  const { conn, channel } = await be.serviceConnect(at, timeoutMs);
   const data = new Set<(d: Uint8Array) => void>();
   const closers = new Set<(e: string | null) => void>();
   let closed = false;
