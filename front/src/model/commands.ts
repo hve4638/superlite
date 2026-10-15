@@ -35,6 +35,8 @@ export interface Command {
   keybinding?: string;
   /** 터미널 포커스 중에도 워크벤치가 가로챈다 (VS Code commandsToSkipShell). 없으면 셸행 */
   skipShell?: boolean;
+  /** false 면 팔레트에 보이지 않는다 — 플러그인 명령은 활성 세션에서 켜지는 인스턴스가 있을 때만 (ticket plugin-placement-local-remote) */
+  when?: () => boolean;
   run: () => void;
 }
 

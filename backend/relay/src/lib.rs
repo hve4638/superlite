@@ -45,6 +45,8 @@ mod source;
 mod github;
 mod local;
 mod remote;
+// 원격 머신의 플러그인 설치 폴더 — 목록·파일·놓기·제거·받기 (ticket plugin-placement-local-remote)
+mod rplugins;
 
 #[cfg(unix)]
 type DaemonStream = tokio::net::UnixStream;
@@ -146,7 +148,7 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/plugins/install", axum::routing::post(plugin_install_post))
         .route("/plugins/uninstall", axum::routing::post(plugin_uninstall_post))
         .route("/plugin-storage", get(plugin_storage_get).put(plugin_storage_put).options(conf_options))
-        .route("/plugins/deploy", axum::routing::post(plugin_deploy_post))
+        .route("/plugins/copy", axum::routing::post(plugin_copy_post))
         .route("/plugins/fetch", axum::routing::post(plugin_fetch_post))
         .route("/plugins/platform", get(plugin_platform_get))
         .route("/plugins/{source}/lookup", get(plugin_source_lookup_get))
@@ -432,7 +434,7 @@ async fn settings_put(
 }
 
 /// GET /plugins?dev=<JSON 문자열 배열> — 설치 폴더 + 개발 폴더의 플러그인 목록 (매니페스트 원문·mtime, ticket plugin-core).
-/// 해석은 프론트 model/plugin 몫
+/// 해석은 프론트 model/plugin 몫. `host=<ssh host>` 면 그 원격 머신의 설치 폴더 목록 (dir 은 원격 절대 경로, ssh 실패는 502)
 async fn plugins_get(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -441,8 +443,25 @@ async fn plugins_get(
     if !authed(&app, &query, &headers) {
         return cors(StatusCode::FORBIDDEN.into_response());
     }
+    // host 가 있으면 그 원격 머신의 설치 폴더 (ticket plugin-placement-local-remote — workspace 플러그인), 개발 폴더는 이 PC 만
+    if let Some(host) = remote_host(&query) {
+        return cors(match rplugins::list(host).await {
+            Ok(l) => Json(l).into_response(),
+            Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+        });
+    }
     let dev: Vec<String> = query.get("dev").and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default();
     cors(Json(conf::list_plugins(&dev)).into_response())
+}
+
+/// 플러그인 요청의 대상 머신 — `host` 가 있으면 그 ssh 원격 (ticket plugin-placement-local-remote), 없거나 비면 이 PC
+fn remote_host(query: &std::collections::HashMap<String, String>) -> Option<&str> {
+    query.get("host").map(String::as_str).filter(|h| !h.is_empty())
+}
+
+/// 출처 설치·업데이트·확인의 자리 — host 가 있으면 그 원격의 설치 폴더
+fn source_target(query: &std::collections::HashMap<String, String>) -> source::Target {
+    remote_host(query).map_or(source::Target::Here, |h| source::Target::Remote(h.to_string()))
 }
 
 /// GET /plugins/bundled — 앱 옆 plugins/ 의 동봉 플러그인 목록 (폴더 이름·매니페스트 원문·설치 여부, ticket orchestration-plugin).
@@ -477,7 +496,8 @@ async fn plugin_install_post(
     })
 }
 
-/// POST /plugins/uninstall?name=<폴더 이름> — 설치본 폴더 삭제 (동봉 원본이 있는 이름과 외부 출처 설치본만)
+/// POST /plugins/uninstall?name=<폴더 이름> — 설치본 폴더 삭제 (동봉 원본이 있는 이름과 외부 출처 설치본만). `host=<ssh host>` 면
+/// 그 원격의 설치본 (원격 설치 폴더의 것은 다 지운다, rplugins::uninstall)
 async fn plugin_uninstall_post(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -489,17 +509,22 @@ async fn plugin_uninstall_post(
     let Some(name) = query.get("name") else {
         return cors((StatusCode::BAD_REQUEST, "name 필요").into_response());
     };
+    if let Some(host) = remote_host(&query) {
+        return cors(match rplugins::uninstall(host, name).await {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        });
+    }
     cors(match conf::uninstall_plugin(name) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     })
 }
 
-/// POST /plugins/deploy?host=<ssh host>&id=<플러그인 id>&dir=<플러그인 폴더 절대 경로>(&sub=<하위 폴더>) — 그 플러그인의 sub(기본
-/// backend)를 원격에 올리고 (이미 있으면 올리지 않고) 원격 절대 경로를 text 로 답한다 (와이어 v30, ticket plugin-apps — 원격 세션의
-/// serviceStart cwd, 와이어 v33; sub 는 ticket plugin-fetch-deploy — api.folder.deploy, 받은 플랫폼별 바이너리 폴더 하나만 올린다).
-/// 프론트가 원격 세션에서 앱을 start 할 때마다 부른다. 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
-async fn plugin_deploy_post(
+/// POST /plugins/copy?host=<ssh host>&dir=<이 PC 의 플러그인 폴더 절대 경로> — 이 PC 의 설치본(또는 개발 폴더)을 그 원격의 설치 폴더에
+/// 복사한다 (Install on <원격>, ticket plugin-placement-local-remote — rplugins::copy). 응답은 /plugins/fetch 와 같은 NDJSON — 진행
+/// {"phase":"upload"} 뒤 마지막 줄 {"ok":true,"id"} 또는 {"error"}. 설치·업데이트와 한 번에 하나 (409). 인증·CORS 는 /ssh/* 와 같다
+async fn plugin_copy_post(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
     headers: HeaderMap,
@@ -507,23 +532,37 @@ async fn plugin_deploy_post(
     if !authed(&app, &query, &headers) {
         return cors(StatusCode::FORBIDDEN.into_response());
     }
-    let (Some(host), Some(id), Some(dir)) = (query.get("host"), query.get("id"), query.get("dir")) else {
-        return cors((StatusCode::BAD_REQUEST, "host·id·dir 필요").into_response());
+    let (Some(host), Some(dir)) = (remote_host(&query), query.get("dir")) else {
+        return cors((StatusCode::BAD_REQUEST, "host·dir 필요").into_response());
     };
-    let local = match conf::plugin_file_path(dir, query.get("sub").map_or("backend", String::as_str)) {
-        Ok(p) => p,
-        Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+    let Some(op) = source::begin_op() else {
+        return cors((StatusCode::CONFLICT, "다른 플러그인 설치·업데이트가 진행 중입니다. 끝난 뒤 다시 시도하세요").into_response());
     };
-    cors(match ssh::ensure_remote_backend(host, id, &local).await {
-        Ok(path) => path.into_response(),
-        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
-    })
+    let (host, dir) = (host.to_string(), std::path::PathBuf::from(dir));
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
+    tokio::spawn(async move {
+        let _op = op;
+        let last = match rplugins::copy(&host, &dir, &tx).await {
+            Ok(mut v) => {
+                v["ok"] = json!(true);
+                v
+            }
+            Err(e) => {
+                eprintln!("backend: ssh {host} — 플러그인 복사 실패 {}: {e}", dir.display());
+                json!({ "error": e })
+            }
+        };
+        let _ = tx.send(format!("{last}\n")).await;
+    });
+    ndjson(rx)
 }
 
 /// POST /plugins/fetch?dir=<플러그인 폴더 절대 경로>&sub=<하위 폴더>&url=<http(s)> — url 의 zip 을 받아 dir/sub 에 푼다 (ticket
 /// plugin-fetch-deploy, api.folder.fetch — fetch.rs). 응답은 application/x-ndjson 스트림: 진행 줄 {"phase":"download"|"extract",
 /// "done","total"} 들 뒤 마지막 줄 {"ok":true,"manifest"} 또는 {"error"}. 시작 전 거부는 400(인자·sub 형식·plugin.json 없는 dir)과
-/// 409(같은 dir/sub 를 받는 중). 요청이 끊기면 받기도 멈춘다. 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다
+/// 409(같은 dir/sub 를 받는 중). 요청이 끊기면 받기도 멈춘다. 인자는 쿼리로(preflight 없음). 인증·CORS 는 /ssh/* 와 같다.
+/// host 가 있으면 dir 은 그 원격의 플러그인 폴더다 — 원격이 curl·unzip 으로 직접 받고, 도구가 없거나 원격이 인터넷에 닿지 않거나
+/// via=local 이면 이 PC 가 받아 풀어 tar 로 넘긴다 (진행 {"phase":"upload"} 가 더해진다, ticket plugin-placement-local-remote — rplugins.rs)
 async fn plugin_fetch_post(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -538,12 +577,22 @@ async fn plugin_fetch_post(
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return cors((StatusCode::BAD_REQUEST, format!("http(s) 주소가 아니다: {url}")).into_response());
     }
+    let busy = || cors((StatusCode::CONFLICT, format!("{sub} 를 다른 창에서 이미 받는 중입니다. 끝난 뒤 다시 시도하세요")).into_response());
+    // 원격 설치본(host)은 원격이 직접 받고, 안 되면(또는 via=local) 이 PC 가 받아 넘긴다 (ticket plugin-placement-local-remote)
+    if let Some(host) = remote_host(&query) {
+        let job = match rplugins::begin(host, dir, sub) {
+            Ok(j) => j,
+            Err(fetch::Refuse::Bad(e)) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+            Err(fetch::Refuse::Busy) => return busy(),
+        };
+        let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
+        tokio::spawn(rplugins::run_fetch(job, url.clone(), query.get("via").is_some_and(|v| v == "local"), tx));
+        return ndjson(rx);
+    }
     let job = match fetch::begin(dir, sub) {
         Ok(j) => j,
         Err(fetch::Refuse::Bad(e)) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
-        Err(fetch::Refuse::Busy) => {
-            return cors((StatusCode::CONFLICT, format!("{sub} 를 다른 창에서 이미 받는 중입니다. 끝난 뒤 다시 시도하세요")).into_response())
-        }
+        Err(fetch::Refuse::Busy) => return busy(),
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
     tokio::spawn(fetch::run(job, url.clone(), tx));
@@ -625,7 +674,8 @@ async fn plugin_source_install_post(
         Err(r) => return r,
     };
     let src = query.get("src").cloned().unwrap_or_default();
-    source_job(async move { kind.parse(&src).await.map(|s| source::Job::Install(kind, s)) }).await
+    let at = source_target(&query);
+    source_job(async move { kind.parse(&src).await.map(|s| source::Job::Install(kind, s, at)) }).await
 }
 
 /// POST /plugins/<출처>/update?name=<설치본 폴더 이름> — 기록된 출처(repo·ref·path)를 다시 해석해 커밋이 바뀌었으면 받아 갈아 끼운다.
@@ -644,7 +694,8 @@ async fn plugin_source_update_post(
         Err(r) => return r,
     };
     let folder = query.get("name").cloned().unwrap_or_default();
-    source_job(async move { source::begin_update(kind, &folder) }).await
+    let at = source_target(&query);
+    source_job(async move { source::begin_update(kind, &folder, at).await }).await
 }
 
 /// POST /plugins/<출처>/check?name=<설치본 폴더 이름>(&force=1) → {"record": 출처 기록, "checked": 이번에 출처에 물었는지} — 새 버전
@@ -664,7 +715,7 @@ async fn plugin_source_check_post(
         Err(r) => return r,
     };
     let folder = query.get("name").cloned().unwrap_or_default();
-    cors(match source::check(kind, &folder, query.get("force").is_some_and(|f| f == "1")).await {
+    cors(match source::check(kind, &folder, query.get("force").is_some_and(|f| f == "1"), source_target(&query)).await {
         Ok((record, checked)) => Json(json!({ "record": record, "checked": checked })).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
     })
@@ -815,7 +866,8 @@ async fn svc_handler(
 }
 
 /// GET /plugins/file?dir=<절대 경로>&path=<상대 경로> — 플러그인 파일 하나 (main.js·css). 프론트가 동적 import 하므로
-/// 모듈 응답에 CORS(앱은 tauri.localhost 오리진)와 no-cache(개발 폴더 재로드는 ?v=mtime 으로 갈라 받는다)가 필요하다
+/// 모듈 응답에 CORS(앱은 tauri.localhost 오리진)와 no-cache(개발 폴더 재로드는 ?v=mtime 으로 갈라 받는다)가 필요하다.
+/// `host=<ssh host>` 면 그 원격의 파일 (ssh, 실패는 502)
 async fn plugin_file_get(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -827,16 +879,25 @@ async fn plugin_file_get(
     let (Some(dir), Some(rel)) = (query.get("dir"), query.get("path")) else {
         return cors((StatusCode::BAD_REQUEST, "dir·path 필요").into_response());
     };
-    let p = match conf::plugin_file_path(dir, rel) {
-        Ok(p) => p,
-        Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+    // 원격 설치본(host)은 ssh 로 읽는다 — v(버전 표식)가 있으면 relay 가 캐시한다 (ticket plugin-placement-local-remote)
+    let body = if let Some(host) = remote_host(&query) {
+        match rplugins::read_file(host, dir, rel, query.get("v").map(String::as_str)).await {
+            Ok(Some(b)) => b,
+            Ok(None) => return cors(StatusCode::NOT_FOUND.into_response()),
+            Err(e) => return cors((StatusCode::BAD_GATEWAY, e).into_response()),
+        }
+    } else {
+        let p = match conf::plugin_file_path(dir, rel) {
+            Ok(p) => p,
+            Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+        };
+        match std::fs::read(&p) {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return cors(StatusCode::NOT_FOUND.into_response()),
+            Err(e) => return cors((StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", p.display())).into_response()),
+        }
     };
-    let body = match std::fs::read(&p) {
-        Ok(b) => b,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return cors(StatusCode::NOT_FOUND.into_response()),
-        Err(e) => return cors((StatusCode::INTERNAL_SERVER_ERROR, format!("{}: {e}", p.display())).into_response()),
-    };
-    let ct = match p.extension().and_then(|e| e.to_str()) {
+    let ct = match std::path::Path::new(rel).extension().and_then(|e| e.to_str()) {
         Some("js" | "mjs") => "text/javascript; charset=utf-8",
         Some("css") => "text/css; charset=utf-8",
         Some("json") => "application/json; charset=utf-8",

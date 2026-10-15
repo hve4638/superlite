@@ -1,10 +1,11 @@
 import { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule, PluginViewCtx } from '../../../plugin-api'
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews'
 import { createVerbsApi } from './verbs'
-import { createAppsApi, createFolderApi, createServicesApi, platform } from './pluginApps'
+import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson } from './pluginApps'
 import { checkSourceUpdates, SourceRecord } from './pluginSources'
 import { bindLoader, createEvents, emitEvent } from './pluginBus'
-import { ctx } from './ctx'
+import { activeCtx, ctx } from './ctx'
+import { remoteHost, sessionCtxOf, sessions } from './sessions'
 import { SessionCtx } from './session'
 import { activeLeaf, openFile, openFileAt } from './editors'
 import { showViewlet } from './workbench'
@@ -12,9 +13,12 @@ import { backendApiUrl } from './host'
 import { errText, notify } from './notifications'
 import { settings } from './settings'
 
-role: 플러그인 로더 + api 조립 (ticket plugin-core, decision/plugin-architecture B·C·D·설치). relay 머신의 `config_dir()/plugins/<폴더>/` 와 설정의 개발 폴더(settings.plugins.devFolders)를 relay HTTP GET /plugins 로 열거해 plugin.json 을 검증(결정 D 의 키 일곱 — id·version·main 필수, activate·depends·apps·contributes 선택은 모양만, contributes 는 파싱만, permissions 는 읽지 않음)하고, main.js 를 GET /plugins/file?dir=&path=&v=mtime 에서 동적 import 해 activate(api) 를 부른다. 앱·웹·원격 모두 사용자 PC 의 relay 를 거치므로 플러그인 코드는 늘 사용자 PC 의 프론트(같은 문서)에서 돈다 — 격리 없음, 권한 분리 없음 (사용자 결정 2026-09-23: api 권한 체크는 같은 문서 실행이라 우회 가능해 보안 경계가 못 되고 정책 팩토리 층도 두지 않는다). depends 위상 순서(Kahn)로 activate 하고 미설치·순환은 그 플러그인만 error. 오류(매니페스트·의존·import·activate 예외)는 플러그인마다 토스트를 내지 않고 로드 끝에 한 건으로 묶어 알린다("N plugins failed to load: 이름들" + Show Plugins 액션 = showViewlet plugins) — 사유는 Plugins 뷰 Errors 절 (사용자 지적 2026-09-23: 토스트 상한 3 에 밀려 무엇을 봐야 할지 모른다). activate 필터가 있는 플러그인은 코드를 로드하지 않고 waiting 으로 목록에만 둔다 (판정·깨우기는 plugin-event-bus). disabled(settings.plugins.disabled)는 다음 로드부터 제외. 개발 폴더가 있으면 2초마다 GET /plugins 로 mtime 을 비교해 바뀌면 전체 재로드 (relay 에 감시 라이브러리가 없다; ESM 캐시는 ?v=mtime 으로 가른다; 재로드 전 loaded 전부 deactivate). api 는 공용 이름공간(fs·editor·notify·plugins) + 플러그인 id 로 닫은 storage(relay /plugin-storage?id= 의 JSON 객체 한 파일, 키 단위 get/set) 이고, 나머지 멤버는 createApi 한 곳에서 모은다 (verbs 는 verbs.createVerbsApi, events 는 pluginBus.createEvents, views·sidebar·settings·commands 는 pluginViews, apps 는 pluginApps.createAppsApi — 스텁(NotYet)은 2026-09-24 plugin-apps 합류로 사라졌다). activateOne 성공 직후 pluginBus.emitEvent 로 plugin.activated {id}. 모듈 끝에서 pluginBus.bindLoader({list, activateOne, onPluginDeactivate}) — 버스가 이 모듈을 import 하지 않게 하는 seam (순환 회피). deactivate 때 각 api 모듈이 그 플러그인의 등록을 지우도록 onPluginDeactivate 훅 하나를 둔다 — 동사·구독·뷰 워커가 같은 줄에서 부딪히지 않게 (plugin-manager 2026-09-24). 타입 원본은 repo 의 plugin-api/index.d.ts (`@superlite/plugin`, repo 폴더만·npm 발행 없음). fs.* 는 세션 백엔드 감싸기(원격 세션이면 원격 파일), editor.* 는 editors 감싸기. 세션에 닿는 멤버(fs·proc·services·folder·platform)는 세션 getter 로 닫는다 — api.* 는 ctx(부를 때의 활성 세션), 플러그인 뷰 ctx 의 같은 이름은 그 뷰의 세션 고정 (viewSessionApi, ticket plugin-api-card-session — 배경 세션의 카드가 자기 세션 데몬과 주고받게, 사용자 확정 2026-10-09)
+role: 플러그인 로더 + api 조립 (ticket plugin-core, decision/plugin-architecture B·C·D·설치). relay 머신의 `config_dir()/plugins/<폴더>/` 와 설정의 개발 폴더(settings.plugins.devFolders)를 relay HTTP GET /plugins 로 열거해 plugin.json 을 검증(결정 D 의 키 일곱 — id·version·main 필수, activate·depends·apps·contributes 선택은 모양만, contributes 는 파싱만, permissions 는 읽지 않음)하고, main.js 를 GET /plugins/file?dir=&path=&v=mtime 에서 동적 import 해 activate(api) 를 부른다. 앱·웹·원격 모두 사용자 PC 의 relay 를 거치므로 플러그인 코드는 늘 사용자 PC 의 프론트(같은 문서)에서 돈다 — 격리 없음, 권한 분리 없음 (사용자 결정 2026-09-23: api 권한 체크는 같은 문서 실행이라 우회 가능해 보안 경계가 못 되고 정책 팩토리 층도 두지 않는다). depends 위상 순서(Kahn)로 activate 하고 미설치·순환은 그 플러그인만 error. 오류(매니페스트·의존·import·activate 예외)는 플러그인마다 토스트를 내지 않고 로드 끝에 한 건으로 묶어 알린다("N plugins failed to load: 이름들" + Show Plugins 액션 = showViewlet plugins) — 사유는 Plugins 뷰 Errors 절 (사용자 지적 2026-09-23: 토스트 상한 3 에 밀려 무엇을 봐야 할지 모른다). activate 필터가 있는 플러그인은 코드를 로드하지 않고 waiting 으로 목록에만 둔다 (판정·깨우기는 plugin-event-bus). disabled(settings.plugins.disabled)는 다음 로드부터 제외. 개발 폴더가 있으면 2초마다 GET /plugins 로 mtime 을 비교해 바뀌면 전체 재로드 (relay 에 감시 라이브러리가 없다; ESM 캐시는 ?v=mtime 으로 가른다; 재로드 전 loaded 전부 deactivate). api 는 공용 이름공간(fs·editor·notify·plugins) + 플러그인 id 로 닫은 storage(relay /plugin-storage?id= 의 JSON 객체 한 파일, 키 단위 get/set) 이고, 나머지 멤버는 createApi 한 곳에서 모은다 (verbs 는 verbs.createVerbsApi, events 는 pluginBus.createEvents, views·sidebar·settings·commands 는 pluginViews, apps 는 pluginApps.createAppsApi — 스텁(NotYet)은 2026-09-24 plugin-apps 합류로 사라졌다). activateOne 성공 직후 pluginBus.emitEvent 로 plugin.activated {id}. 모듈 끝에서 pluginBus.bindLoader({list, activateOne, onPluginDeactivate}) — 버스가 이 모듈을 import 하지 않게 하는 seam (순환 회피). deactivate 때 각 api 모듈이 그 플러그인의 등록을 지우도록 onPluginDeactivate 훅 하나를 둔다 — 동사·구독·뷰 워커가 같은 줄에서 부딪히지 않게 (plugin-manager 2026-09-24). 타입 원본은 repo 의 plugin-api/index.d.ts (`@superlite/plugin`, repo 폴더만·npm 발행 없음). fs.* 는 세션 백엔드 감싸기(원격 세션이면 원격 파일), editor.* 는 editors 감싸기. 세션에 닿는 멤버(fs·proc·services·folder·platform)는 세션 getter 로 닫는다 — api.* 는 ctx(부를 때의 활성 세션), 플러그인 뷰 ctx 의 같은 이름은 그 뷰의 세션 고정 (viewSessionApi, ticket plugin-api-card-session — 배경 세션의 카드가 자기 세션 데몬과 주고받게, 사용자 확정 2026-10-09). 머신별 인스턴스 (ticket plugin-placement-local-remote, 사용자 확정 2026-10-14): 플러그인 유형은 ui(이 PC 에 설치, 모든 세션)·workspace(세션 머신에 설치, 그 머신의 세션에서만) — 매니페스트 type, 없으면 apps·services 유무로. 이 PC 의 설치본 다음에 창에 세션이 있는 원격 머신의 설치 폴더(GET /plugins?host=, main.js 도 ?host= 로 relay 가 ssh 로 읽는다)를 로드하고, 그 머신의 마지막 세션이 닫히면 내린다 (열린 세션 기준 — 배경 세션의 카드가 끊기지 않게). 같은 id 의 이 PC 판과 원격 판이 한 페이지에 함께 산다. 인스턴스 키는 이 PC 는 id, 원격은 `id@host` — loaded·records·등록부(뷰·사이드바·명령·동사·구독·설정)와 onPluginDeactivate 훅이 이 키를 쓴다. 세션에서 켜지는 인스턴스는 instanceKey(id, 세션의 머신) 하나 — 그 머신의 설치본이 이기고, 없으면 이 PC 의 ui 플러그인. api.* 의 세션 멤버는 sessionFor (활성 세션이 그 인스턴스의 범위면 활성, workspace 는 아니면 이 창의 그 머신 세션), plugins.get 은 같은 머신(없으면 이 PC 의 ui). bindLoader 의 visible 은 활성 세션에서 켜지는가 (버스 구독·깨우기)
 
 export type PluginStatus
+// 플러그인 유형 — ui | workspace
+export type PluginType
+// 로드한 플러그인 하나 — id·version·dir(설치 머신의 경로)·dev·manifest·status·error·mtime·source + machine('' 는 이 PC, 아니면 ssh host)·type·key(인스턴스 키)
 export type PluginRecord
 // 동봉(내장) 플러그인 한 줄 — name(앱 옆 plugins/ 폴더 이름, 설치·제거 키)·id·version·dir·installed·error (ticket orchestration-plugin)
 export type BundledRecord
@@ -35,17 +39,49 @@ export fn setBundledInstalled(name, on) {
 export fn folderName(rec) -> name {
   role: 설치본 폴더 이름(dir 의 마지막 조각, / 와 \ 둘 다) — 설치·제거·업데이트의 키
 }
-export fn uninstallPlugin(name) {
-  role: setBundledInstalled(name, false) — relay /plugins/uninstall 은 동봉·외부 출처 설치본을 함께 지운다 (ticket plugin-github-install)
+export fn uninstallPlugin(rec) {
+  role: 이 PC 설치본은 setBundledInstalled(folderName, false) — relay /plugins/uninstall 은 동봉·외부 출처 설치본을 함께 지운다 (ticket plugin-github-install). 원격 설치본(rec.machine)은 ?host= 로 그 원격에서 지우고 reloadMachine
 }
 export fn setPluginEnabled(id, on) {
   role: settings.plugins.disabled 갱신만 — 저장(saveSettings)은 호출측(설정 탭). 끄면 다음 로드부터 제외
 }
 fn parseManifest(text) -> PluginManifest {
-  role: 결정 D 키 검증 — 실패는 throw (그 폴더만 error 항목). apps·services(ticket background-service)는 배열인지만 본다
+  role: 결정 D 키 검증 — 실패는 throw (그 폴더만 error 항목). apps·services(ticket background-service)는 배열인지만 본다. type 은 "ui"·"workspace" 만, ui 인데 apps·services 가 있으면 오류
 }
-fn orderByDepends(recs) -> recs {
-  role: depends 위상 정렬 — 미설치·순환·실패한 의존은 그 플러그인을 error 로 표시하고 나머지를 이어 간다
+export fn typeOf(manifest) -> PluginType {
+  role: 매니페스트 type, 없으면 apps·services 가 있을 때 workspace (기존 plugin.json 은 고치지 않아도 된다 — slcode 는 workspace)
+}
+fn orderByDepends(recs, given) -> recs {
+  role: depends 위상 정렬 — 미설치·순환·실패한 의존은 그 플러그인을 error 로 표시하고 나머지를 이어 간다. given 은 이미 로드된 다른 머신의 인스턴스(원격 플러그인이 기댈 수 있는 이 PC 의 ui 플러그인) — 끝난 것으로 본다
+}
+fn fileUrl(rec, rel) -> url {
+  role: GET /plugins/file?dir=&path=&v=mtime — 원격 설치본이면 &host=
+}
+// 인스턴스 키 → {id, machine, type} (반응형 — 뷰 슬롯·사이드바가 원격 설치본의 도착과 세션 전환을 지켜본다). recordsOf 가 넣고(error 는 넣지 않는다 — 이 PC 의 같은 id 를 가리지 않게) unloadMachine·loadPlugins 가 뺀다
+val instances
+export fn keyOf(id, machine) -> key {
+  role: 인스턴스 키 — 이 PC('') 는 id, 원격은 `id@host`
+}
+export fn instanceKey(id, machine) -> key? {
+  role: 그 머신의 세션에서 켜지는 id 의 인스턴스 키 — 그 머신의 설치본이 이기고, 없으면 이 PC 의 ui 플러그인. 없으면 null
+}
+export fn machineOf(session) -> machine {
+  role: 세션의 머신 — '' 는 이 PC, 원격 세션이면 탭 root 의 ssh host (빈 root 원격 세션 포함)
+}
+export fn activeMachine() -> machine {
+  role: 활성 세션의 머신 (반응형)
+}
+export fn inScope(key, session) -> bool {
+  role: 그 인스턴스가 세션에서 켜지는가 — instanceKey(id, machineOf(session)) === key
+}
+export fn scopeSessions(key) -> SessionCtx[] {
+  role: 이 창에서 그 인스턴스가 켜지는 세션들 (세션 탭 순)
+}
+export fn sessionFor(rec) -> SessionCtx {
+  role: 인스턴스가 api.* 로 쓰는 세션 — ui 는 활성 세션 그대로(설치된 플러그인 호환), workspace 는 활성 세션이 그 범위면 활성, 아니면 이 창의 그 머신 첫 세션 (harness 요청 — slcode 의 배경 원격 세션 카드·countLive), 없으면 throw
+}
+export fn recordOf(key) -> PluginRecord? {
+  role: createApi 가 본 레코드 (records)
 }
 export fn onPluginDeactivate(fn) {
   role: deactivate 훅 등록 — deactivateOne 이 loaded 에서 뺀 직후 등록 순서로 (id) 를 부른다. verbs 는 그 플러그인의 동사를 지운다
@@ -53,8 +89,42 @@ export fn onPluginDeactivate(fn) {
 export fn activateOne(rec) {
   role: 동적 import + activate 호출, 반환값을 loaded 에 (plugins.get 의 원장). 예외는 error (알림은 loadPlugins 가 묶어서). export 인 이유: waiting 플러그인을 필터로 깨우는 쪽(verbs 의 임시 wakePlugins — 뒤에 plugin-event-bus)이 부른다
 }
-fn deactivateOne(id) {
-  role: loaded 에서 제거 → onPluginDeactivate 훅들 → 선택 export deactivate 호출
+fn deactivateOne(key) {
+  role: loaded·records 에서 제거 → onPluginDeactivate 훅들(인스턴스 키로) → 선택 export deactivate 호출. records 에서 빠진 인스턴스의 api.notify 는 버린다 (남은 비동기 작업이 지워진 등록부 때문에 내는 오류 — 원격 제거 때 slcode 카드가 settings.get 실패를 알렸다)
+}
+fn recordsOf(index, machine) -> PluginRecord[] {
+  role: 목록 항목 → 레코드 (머신별) — 매니페스트 오류(id 는 폴더 경로)·같은 머신 안 id 중복·원격의 ui 플러그인(ui 는 이 PC 에 설치한다)은 error, 꺼짐·지연 활성화를 가른다. error 가 아니면 instances 에 넣는다
+}
+fn notifyFailed(recs, machine) {
+  role: 오류를 한 건으로 묶어 알린다 (원격이면 "on <host>")
+}
+// 로드한(또는 로드를 시도한) 원격 머신
+val machines
+fn sessionMachines() -> hosts {
+  role: 창의 세션 탭 root 들의 원격 host (중복 없이)
+}
+fn loadMachine(host, announce) {
+  role: 원격 머신 하나 — GET /plugins?host= (실패는 경고 한 건, 그 머신의 플러그인은 없다) → recordsOf → orderByDepends(given = 이 PC 의 ui) → activateOne → plugins.list 에 합친다. notifyMissing(announce — 세션이 처음 생겼을 때만 알린다)
+}
+fn unloadMachine(host) {
+  role: 그 머신의 인스턴스 전부 deactivate·instances 에서 빼고 목록에서 뺀다
+}
+export fn reloadMachine(host) {
+  role: 원격 머신 하나만 다시 로드 — 원격 설치·제거·업데이트·복사 뒤. 다른 로드가 도는 중이면 끝나기를 기다린다. 그 머신 설치본만 새 버전 확인
+}
+fn syncMachines() {
+  role: 창의 세션이 붙은 머신과 로드한 머신을 맞춘다 — 빠진 머신은 unloadMachine, 새 머신은 loadMachine(announce). 로드 중이면 넘기고(끝난 쪽이 다시 부른다) 끝나면 한 번 더
+}
+fn watchMachines() {
+  role: 첫 loadPlugins 뒤 한 번 — sessions.list 의 원격 host 가 바뀌면 syncMachines (모듈 최상위 부작용을 두지 않는다 — plugin 모듈 순환)
+}
+fn notifyMissing(host, announce) {
+  role: 원격 세션에 처음 들어갈 때(announce) — 이 PC 에만 있고 켜져 있는 workspace 플러그인이 그 원격에 없으면 알림 한 건 + Install on <host> (copyToRemote). 자동 설치는 하지 않는다 — 원격은 여러 PC 가 함께 쓰는 자리 (사용자 요청 2026-10-14). 다시 로드했을 때 빠진 것이 없으면(어느 길로든 설치했으면) 띄웠던 알림(missingNotice)을 거둔다
+}
+// 원격마다 띄운 "이 PC 에만 있음" 알림 id
+val missingNotice
+export fn copyToRemote(recs, host, progress) {
+  role: 이 PC 의 설치본을 원격 설치 폴더에 복사 — relay POST /plugins/copy?host=&dir= (NDJSON, 진행 upload %) 를 하나씩, 실패는 알림. 하나라도 되면 reloadMachine + 완료 알림
 }
 fn scheduleDevPoll() {
   role: 개발 폴더가 있을 때만 2초 타이머 — dev 항목의 dir·mtime 집합이 바뀌면 loadPlugins
@@ -67,13 +137,13 @@ fn createProc(at) -> PluginProc
 fn sessionApi(rec, at) -> SessionApi {
   role: 세션에 닿는 멤버 묶음 {fs, proc, services, folder, platform} — at 은 세션 getter. services·folder 는 레코드째 (activate 안에서 부르는 것이 보통인데 plugins.list 는 activate 뒤에 찬다)
 }
-// createApi 가 본 레코드 (id → rec) — viewSessionApi 가 쓴다. plugins.list 는 activate 뒤에야 차서 그 사이 mount 된 뷰가 못 찾는다
+// createApi 가 본 레코드 (인스턴스 키 → rec) — viewSessionApi·recordOf 가 쓴다. plugins.list 는 activate 뒤에야 차서 그 사이 mount 된 뷰가 못 찾는다
 val records
 export fn viewSessionApi(pluginId, session) -> SessionApi {
-  role: 플러그인 뷰 ctx 의 세션 묶음 (ticket plugin-api-card-session) — ui/editor PluginView 가 mount ctx 에 싣는다. 탭·카드는 그 뷰의 세션 고정(배경 세션이어도), session null(사이드바)이면 활성 세션. 로드되지 않은 플러그인이면 throw
+  role: 플러그인 뷰 ctx 의 세션 묶음 (ticket plugin-api-card-session) — ui/editor PluginView 가 mount ctx 에 싣는다. 인스턴스는 그 세션의 머신에서 켜지는 것. 탭·카드는 그 뷰의 세션 고정(배경 세션이어도), session null(사이드바)이면 sessionFor. 로드되지 않은 플러그인이면 throw
 }
 fn createApi(rec) -> PluginApi {
-  role: 조립 지점 — 각 모듈의 create*Api 를 모으는 유일한 자리. 세션 멤버는 sessionApi(rec, ctx) — 활성 세션. 레코드를 records 에 남긴다
+  role: 조립 지점 — 각 모듈의 create*Api 를 모으는 유일한 자리 (등록부 모듈에는 레코드를, 버스에는 인스턴스 키를). 세션 멤버는 sessionApi(rec, sessionFor), plugins.get 은 instanceKey(other, rec.machine). 레코드를 records 에 남긴다
 }
 export fn createStorage(id) -> PluginStorage {
   role: relay /plugin-storage?id= 의 JSON 객체를 통째 읽고 써서 키 하나를 get/set (undefined 는 삭제)

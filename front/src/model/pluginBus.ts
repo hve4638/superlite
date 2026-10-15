@@ -30,22 +30,24 @@ export function emitEvent(ev: PluginEvent): void {
 
 // ---- 로더 seam — plugin.ts 가 붙인다 (순환 import 회피)
 
-/** 플러그인 id → 살아 있는 구독의 해제 함수들 */
+/** 플러그인 인스턴스 키 → 살아 있는 구독의 해제 함수들 */
 const subs = new Map<string, Set<() => void>>();
 
 interface Loader {
   list(): PluginRecord[];
   activateOne(rec: PluginRecord): Promise<void>;
-  onPluginDeactivate(fn: (id: string) => void): void;
+  onPluginDeactivate(fn: (key: string) => void): void;
+  /** 그 인스턴스가 활성 세션에서 켜지는가 (ticket plugin-placement-local-remote — 원격 설치본은 그 머신의 세션에서만) */
+  visible(key: string): boolean;
 }
 let loader: Loader | null = null;
 
 /** plugin.ts 가 모듈 끝에서 부른다 — 깨우기·구독 해제가 로더에 닿는 유일한 길 */
 export function bindLoader(l: Loader): void {
   loader = l;
-  l.onPluginDeactivate((id) => {
-    for (const off of subs.get(id) ?? []) off();
-    subs.delete(id);
+  l.onPluginDeactivate((key) => {
+    for (const off of subs.get(key) ?? []) off();
+    subs.delete(key);
   });
 }
 
@@ -62,16 +64,17 @@ function activateMatches(rec: PluginRecord, filter: string): boolean {
 }
 
 /** 매니페스트 activate 문자열과 같은 꼴의 필터로 waiting 플러그인을 깨운다. `file:<경로>` 는 각 플러그인의 `file:<glob>` 에 glob 대응,
- *  나머지(`verb:`·`app:`·`event:`)는 문자열 일치. 맞는 것을 전부 activate 한 뒤 resolve — verbs 는 깨운 뒤 레지스트리를 다시 찾는다 */
-export async function wakePlugins(filter: string): Promise<void> {
+ *  나머지(`verb:`·`app:`·`event:`)는 문자열 일치. 맞는 것을 전부 activate 한 뒤 resolve — verbs 는 깨운 뒤 레지스트리를 다시 찾는다.
+ *  인스턴스는 visible(기본 활성 세션에서 켜지는 것)만 — 동사는 요청한 터미널의 세션으로 고른다 */
+export async function wakePlugins(filter: string, visible: (key: string) => boolean = (k) => loader?.visible(k) ?? false): Promise<void> {
   if (loader === null) return;
   const jobs: Promise<void>[] = [];
   for (const rec of loader.list()) {
-    if (rec.status !== 'waiting' || !activateMatches(rec, filter)) continue;
-    let p = waking.get(rec.id);
+    if (rec.status !== 'waiting' || !activateMatches(rec, filter) || !visible(rec.key)) continue;
+    let p = waking.get(rec.key);
     if (p === undefined) {
-      p = loader.activateOne(rec).finally(() => waking.delete(rec.id));
-      waking.set(rec.id, p);
+      p = loader.activateOne(rec).finally(() => waking.delete(rec.key));
+      waking.set(rec.key, p);
     }
     jobs.push(p);
   }
@@ -80,16 +83,20 @@ export async function wakePlugins(filter: string): Promise<void> {
 
 // ---- api.events
 
-export function createEvents(id: string): PluginEvents {
-  const mine = subs.get(id) ?? new Set<() => void>();
-  subs.set(id, mine);
+/** key 는 인스턴스 키 — 사건은 그 인스턴스가 활성 세션에서 켜질 때만 (ticket plugin-placement-local-remote: 원격 X 의 설치본은 X 세션의 사건만) */
+export function createEvents(key: string): PluginEvents {
+  const mine = subs.get(key) ?? new Set<() => void>();
+  subs.set(key, mine);
   return {
     // 타입 좁히기는 index.d.ts 의 오버로드가 맡는다 — 구현은 어느 종류든 받는 넓은 시그니처
     on(filter: { kind: PluginEventKind; glob?: string; pred?: (ev: never) => boolean; debounce?: number }, handler: (arg: never) => void): () => void {
       const debounce = filter.debounce ?? (filter.kind === 'file.changed' ? FILE_DEBOUNCE_MS : undefined);
+      const h = (arg: never): void => {
+        if (loader?.visible(key)) handler(arg);
+      };
       const off = debounce !== undefined
-        ? bus.on({ ...filter, debounce } as never, handler as (evs: PluginEvent[]) => void)
-        : bus.on({ ...filter, debounce: undefined } as never, handler as (ev: PluginEvent) => void);
+        ? bus.on({ ...filter, debounce } as never, h as (evs: PluginEvent[]) => void)
+        : bus.on({ ...filter, debounce: undefined } as never, h as (ev: PluginEvent) => void);
       const wrapped = (): void => {
         off();
         mine.delete(wrapped);

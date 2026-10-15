@@ -1,4 +1,4 @@
-role: 중계 코어 — 준비된 TcpListener 위에 /ws·/auth(GET — 인증 여부 204/401)·/auth/login(POST — 비밀번호 본문 → superlite_auth 쿠키, ticket web-remote-access)·/ssh/hosts·/ssh/state·/daemon/clean·/tmux-conf(GET/PUT/OPTIONS — 클라이언트 tmux 프로필 내용, 편집기 탭이 연다)·/tmux-conf/profiles(GET/POST — 프로필 목록·CRUD·select)·/ssh-config(GET/PUT/OPTIONS — 이 머신의 ~/.ssh/config)·/settings(GET/PUT/OPTIONS — 이 머신의 사용자 설정 settings.json 원문, ticket user-settings)·/plugins(GET — 설치·개발 폴더의 플러그인 목록)·/plugins/file(GET — 플러그인 파일 하나, 프론트가 동적 import)·/plugins/bundled(GET — 앱 옆 동봉 플러그인 목록·설치 여부)·/plugins/install·/plugins/uninstall(POST ?name= — 동봉 플러그인을 설치 폴더로 복사·삭제, ticket orchestration-plugin)·/plugin-storage(GET/PUT/OPTIONS — 플러그인별 storage, ticket plugin-core; 전부 conf.rs)·/plugins/deploy(POST ?host=&id=&dir=(&sub=) — 그 플러그인의 sub(기본 backend/)를 원격에 올리고 원격 절대 경로를 text 로, ssh::ensure_remote_backend, 와이어 v30 ticket plugin-apps — 원격 세션의 serviceStart cwd, 와이어 v33; sub 는 ticket plugin-fetch-deploy)·/plugins/fetch(POST ?dir=&sub=&url= — url 의 zip 을 dir/sub 에 받아 풀고 진행·결과를 NDJSON 스트림으로, fetch.rs, ticket plugin-fetch-deploy)·/plugins/platform(GET ?host= — 데몬 머신 {os, arch}, host 없으면 relay 머신, 있으면 ssh::probe_remote)·/plugins/{source}/lookup(GET ?q= — Plugins 뷰 검색의 출처 결과, 저장소와 plugin.json 이 있을 때만 200 아니면 404, 조회 실패 502, 모르는 출처 404)·/plugins/{source}/install(POST ?src= — 출처 저장소의 소스 폴더를 설치 폴더에 받는다)·/plugins/{source}/update(POST ?name= — 기록된 출처로 다시 받기)(둘 다 /plugins/fetch 와 같은 NDJSON 스트림, 다른 설치·업데이트 중이면 409)·/plugins/{source}/check(POST ?name=(&force=1) — 새 버전 확인 {record, checked}, 출처 간격 github 6시간·local·remote 매번)(source.rs 의 Kind 가 출처를 가른다 — github·local·remote, ticket plugin-github-install·plugin-local-source-install·plugin-remote-source-install)·/forward(POST ?session=&host=&port= — 원격 세션의 ssh -L 포트 포워드 열기 → {port, url}, forward.rs, ticket remote-port-forward — URL 탭의 데몬 위치 접속)·/forward/close(POST — 참조 반납)·/version·/github/oauth·/git/credentials(gitcred.rs)·/nvim(nvim.rs — 임베드 Neovim 중계, 데몬 와이어 밖) 라우터를 얹어 serve. HTTP 핸들러는 각자 authed()+cors() 전문을 앞세운다(인증 미들웨어 없음 — WS 둘은 예외라 라우터를 갈라야 해서; 쿠키 요청의 same-origin 검사만 cookie_origin_guard 가 라우트 전체에 층으로 건다) — 새 엔드포인트가 전문을 빠뜨리면 곧 무인증이다. attach 직후 클라이언트 tmux 적용 프로필(conf::active_content)을 데몬에 tmuxConf 로 밀어 넣는다 (와이어 v17 — 원격별 관리 없이 이 백엔드 머신의 프로필이 원본). 데몬 spawn·attach, 상주 제어 연결 포함. dist 는 옵션 (bin 은 정적 서빙, Tauri 앱은 자산 번들이라 불필요). root 는 세션 해석기(SessionRoots)가 정한다 — 고정 root(bin) 또는 세션 레지스트리 조회(Tauri 앱, decision/workspace-session-tabs.md). root 문자열이 ssh:// 스킴이면 원격 — 해석(Target)은 접속 직전 한 곳에서만 한다
+role: 중계 코어 — 준비된 TcpListener 위에 /ws·/auth(GET — 인증 여부 204/401)·/auth/login(POST — 비밀번호 본문 → superlite_auth 쿠키, ticket web-remote-access)·/ssh/hosts·/ssh/state·/daemon/clean·/tmux-conf(GET/PUT/OPTIONS — 클라이언트 tmux 프로필 내용, 편집기 탭이 연다)·/tmux-conf/profiles(GET/POST — 프로필 목록·CRUD·select)·/ssh-config(GET/PUT/OPTIONS — 이 머신의 ~/.ssh/config)·/settings(GET/PUT/OPTIONS — 이 머신의 사용자 설정 settings.json 원문, ticket user-settings)·/plugins(GET — 설치·개발 폴더의 플러그인 목록)·/plugins/file(GET — 플러그인 파일 하나, 프론트가 동적 import)·/plugins/bundled(GET — 앱 옆 동봉 플러그인 목록·설치 여부)·/plugins/install·/plugins/uninstall(POST ?name= — 동봉 플러그인을 설치 폴더로 복사·삭제, ticket orchestration-plugin)·/plugin-storage(GET/PUT/OPTIONS — 플러그인별 storage, ticket plugin-core; 전부 conf.rs)·/plugins/copy(POST ?host=&dir= — 이 PC 의 설치본을 그 원격의 설치 폴더에 복사, NDJSON, rplugins::copy, ticket plugin-placement-local-remote — Install on <원격>)·/plugins/fetch(POST ?dir=&sub=&url= — url 의 zip 을 dir/sub 에 받아 풀고 진행·결과를 NDJSON 스트림으로, fetch.rs, ticket plugin-fetch-deploy)·/plugins/platform(GET ?host= — 데몬 머신 {os, arch}, host 없으면 relay 머신, 있으면 ssh::probe_remote)·/plugins/{source}/lookup(GET ?q= — Plugins 뷰 검색의 출처 결과, 저장소와 plugin.json 이 있을 때만 200 아니면 404, 조회 실패 502, 모르는 출처 404)·/plugins/{source}/install(POST ?src= — 출처 저장소의 소스 폴더를 설치 폴더에 받는다)·/plugins/{source}/update(POST ?name= — 기록된 출처로 다시 받기)(둘 다 /plugins/fetch 와 같은 NDJSON 스트림, 다른 설치·업데이트 중이면 409)·/plugins/{source}/check(POST ?name=(&force=1) — 새 버전 확인 {record, checked}, 출처 간격 github 6시간·local·remote 매번)(source.rs 의 Kind 가 출처를 가른다 — github·local·remote, ticket plugin-github-install·plugin-local-source-install·plugin-remote-source-install). 원격 머신의 설치 폴더(ticket plugin-placement-local-remote — workspace 플러그인은 세션 머신에 설치된다)는 같은 끝점에 host=<ssh host> 를 붙인다: /plugins(목록)·/plugins/file(ssh 로 읽기, v 가 있으면 relay 캐시)·/plugins/uninstall·/plugins/fetch(원격이 직접 받고 curl·unzip 이 없거나 인터넷에 닿지 않거나 via=local 이면 이 PC 가 받아 넘긴다)·/plugins/{source}/install·update·check(source::Target::Remote) — 전부 rplugins.rs·/forward(POST ?session=&host=&port= — 원격 세션의 ssh -L 포트 포워드 열기 → {port, url}, forward.rs, ticket remote-port-forward — URL 탭의 데몬 위치 접속)·/forward/close(POST — 참조 반납)·/version·/github/oauth·/git/credentials(gitcred.rs)·/nvim(nvim.rs — 임베드 Neovim 중계, 데몬 와이어 밖) 라우터를 얹어 serve. HTTP 핸들러는 각자 authed()+cors() 전문을 앞세운다(인증 미들웨어 없음 — WS 둘은 예외라 라우터를 갈라야 해서; 쿠키 요청의 same-origin 검사만 cookie_origin_guard 가 라우트 전체에 층으로 건다) — 새 엔드포인트가 전문을 빠뜨리면 곧 무인증이다. attach 직후 클라이언트 tmux 적용 프로필(conf::active_content)을 데몬에 tmuxConf 로 밀어 넣는다 (와이어 v17 — 원격별 관리 없이 이 백엔드 머신의 프로필이 원본). 데몬 spawn·attach, 상주 제어 연결 포함. dist 는 옵션 (bin 은 정적 서빙, Tauri 앱은 자산 번들이라 불필요). root 는 세션 해석기(SessionRoots)가 정한다 — 고정 root(bin) 또는 세션 레지스트리 조회(Tauri 앱, decision/workspace-session-tabs.md). root 문자열이 ssh:// 스킴이면 원격 — 해석(Target)은 접속 직전 한 곳에서만 한다
 
 // Registry: SessionRoots::Registry 의 본체 — (세션 id, root?) 등록 순서 목록(Arc<Mutex<Vec>>). 앱(native)이 만들어 넘기고 relay 는 읽기만
 export type Registry
@@ -127,7 +127,16 @@ fn settings_put() {
   role: PUT /settings — 본문으로 통째 교체. 내용 해석은 프론트 몫 (relay 는 파일 IO 만)
 }
 fn plugins_get() {
-  role: GET /plugins?dev=<JSON 문자열 배열> — conf::list_plugins 를 JSON 으로 (ticket plugin-core). 해석은 프론트 model/plugin
+  role: GET /plugins?dev=<JSON 문자열 배열> — conf::list_plugins 를 JSON 으로 (ticket plugin-core). 해석은 프론트 model/plugin. host=<ssh host> 면 그 원격의 설치 폴더 목록 (rplugins::list, ssh 실패 502 — ticket plugin-placement-local-remote)
+}
+fn remote_host(query) -> host? {
+  role: 플러그인 요청의 대상 머신 — host 쿼리가 있고 비어 있지 않으면 그 ssh 원격, 아니면 이 PC (ticket plugin-placement-local-remote)
+}
+fn source_target(query) -> Target {
+  role: 출처 설치·업데이트·확인의 자리 — remote_host 가 있으면 source::Target::Remote
+}
+fn plugin_copy_post() {
+  role: POST /plugins/copy?host=&dir= — 이 PC 의 설치본(또는 개발 폴더)을 그 원격의 설치 폴더에 복사 (Install on <원격>, rplugins::copy). source::begin_op 로 설치·업데이트와 한 번에 하나(409), 진행·결과는 NDJSON
 }
 fn plugins_bundled_get() {
   role: GET /plugins/bundled — conf::list_bundled 를 JSON 으로 (ticket orchestration-plugin). 로더 목록과 별개
@@ -136,7 +145,7 @@ fn plugin_install_post() {
   role: POST /plugins/install?name= — conf::install_bundled. 이미 설치됨은 409, 그 외 실패 400. 인자는 쿼리(preflight 없음)
 }
 fn plugin_uninstall_post() {
-  role: POST /plugins/uninstall?name= — conf::uninstall_plugin (동봉·GitHub 설치본만). 실패 400
+  role: POST /plugins/uninstall?name= — conf::uninstall_plugin (동봉·GitHub 설치본만). host 가 있으면 rplugins::uninstall (원격 설치 폴더의 것은 다). 실패 400
 }
 fn forward_ssh_host(app, query, session) -> host? {
   role: 포워드 요청의 ssh host — 세션이 원격일 때만. Registry(Tauri 앱)는 등록 세션의 root(to_target Remote)에서, Fixed(bin)는 /ws 와 같은 ?folder= 의 ssh:// 표기에서 (bin 은 root 를 세션 단위로 들지 않는다 — 웹 모드는 범위 밖이라 프론트가 부르지 않지만 검증 스크립트·curl 이 같은 인자로 확인). 로컬 세션은 None
@@ -151,7 +160,7 @@ fn forward_close_post() {
   role: POST /forward/close?session=&host=&port= — 참조 하나 반납, 마지막이면 ssh 종료. 모르는 키(이미 /ws 종료로 거둔 것)는 그냥 204. 탭 닫힘·토글 끔·재접속 직전에 프론트가 부른다
 }
 fn plugin_file_get() {
-  role: GET /plugins/file?dir=&path= — 플러그인 파일 하나 (확장자별 content-type, js 는 text/javascript). 프론트가 동적 import 하므로 CORS(앱은 tauri.localhost 오리진)와 no-cache(재로드는 ?v=mtime 으로 가른다). 경로 검증은 conf::plugin_file_path
+  role: GET /plugins/file?dir=&path= — 플러그인 파일 하나 (확장자별 content-type, js 는 text/javascript). 프론트가 동적 import 하므로 CORS(앱은 tauri.localhost 오리진)와 no-cache(재로드는 ?v=mtime 으로 가른다). 경로 검증은 conf::plugin_file_path. host 가 있으면 rplugins::read_file (ssh, 실패 502)
 }
 fn plugin_storage_get() {
   role: GET /plugin-storage?id= — storage 원문 (없으면 `{}`)

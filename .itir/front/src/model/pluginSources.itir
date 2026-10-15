@@ -1,19 +1,20 @@
+import { PluginManifest } from '../../../plugin-api'
 import { backendApiUrl } from './host'
 import { errText, notify } from './notifications'
-import { folderName, loadPlugins, plugins, BundledRecord, PluginRecord } from './plugin'
+import { activeMachine, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, typeOf, BundledRecord, PluginRecord, PluginType } from './plugin'
 import { readNdjson } from './pluginApps'
 import { remoteHost, sessions } from './sessions'
 import { versionStep, VersionStep } from './pluginVersion'
 import { showViewlet } from './workbench'
 
-role: 플러그인 출처 (ticket plugin-github-install, plugin-local-source-install, plugin-remote-source-install) — Plugins 뷰 검색과 외부 출처의 설치·업데이트·새 버전 확인. 출처 하나가 PluginSource 하나 — 지금은 GitHub(`github:`)·로컬 git 저장소(`local:`, 사용자 지시 2026-10-06 — push·태그 없이 시험)·원격 git 저장소(`remote:`, 데스크톱 앱이 원격 체크아웃을 시험) 셋이고 모두 relaySource(relay /plugins/<출처>/*, relay source.rs 의 Kind)로 만든다. 자체 마켓 같은 출처는 relay 에 같은 꼴의 끝점(/plugins/<출처>/lookup·install·update·check)을 두고 SOURCES 에 하나를 더한다 (사용자 요구 2026-10-06: 다른 플랫폼으로 확장되는 형태). 설치본의 출처 기록은 relay 가 설치본 안 `.superlite-source.json` 에 적고(GET /plugins 항목의 source → PluginRecord.source), source 칸이 어느 출처인지 가른다. 검색(사용자 결정 2026-10-06): 설치본과 설치하지 않은 동봉 플러그인은 입력 즉시 이름으로 거르고, 출처 조회는 검색어가 그 출처를 명시할 때만(GitHub 은 `github:owner/repo` 또는 github.com URL — `github:slcode` 처럼 owner 없는 키워드는 조회하지 않는다) 입력이 멈춘 뒤 한 번, 있는 repo 이고 plugin.json 이 있을 때만 결과가 뜬다. 관련도 순, 정확히 맞는 것은 exact. 새 버전 확인은 플러그인 로드 때(relay 가 출처 간격으로 거른다 — github 6시간, local·remote 매번)와 사용자 요청 때만 (사용자 결정 2026-10-05). 로드 때 알림은 직전 기록에 없던 업데이트만. GitHub 조회는 relay 가 API 없이 한다 (2026-10-06 — 시간당 60회 한도를 피한다, relay github.rs)
+role: 플러그인 출처 (ticket plugin-github-install, plugin-local-source-install, plugin-remote-source-install) — Plugins 뷰 검색과 외부 출처의 설치·업데이트·새 버전 확인. 출처 하나가 PluginSource 하나 — 지금은 GitHub(`github:`)·로컬 git 저장소(`local:`, 사용자 지시 2026-10-06 — push·태그 없이 시험)·원격 git 저장소(`remote:`, 데스크톱 앱이 원격 체크아웃을 시험) 셋이고 모두 relaySource(relay /plugins/<출처>/*, relay source.rs 의 Kind)로 만든다. 자체 마켓 같은 출처는 relay 에 같은 꼴의 끝점(/plugins/<출처>/lookup·install·update·check)을 두고 SOURCES 에 하나를 더한다 (사용자 요구 2026-10-06: 다른 플랫폼으로 확장되는 형태). 설치본의 출처 기록은 relay 가 설치본 안 `.superlite-source.json` 에 적고(GET /plugins 항목의 source → PluginRecord.source), source 칸이 어느 출처인지 가른다. 검색(사용자 결정 2026-10-06): 설치본과 설치하지 않은 동봉 플러그인은 입력 즉시 이름으로 거르고, 출처 조회는 검색어가 그 출처를 명시할 때만(GitHub 은 `github:owner/repo` 또는 github.com URL — `github:slcode` 처럼 owner 없는 키워드는 조회하지 않는다) 입력이 멈춘 뒤 한 번, 있는 repo 이고 plugin.json 이 있을 때만 결과가 뜬다. 관련도 순, 정확히 맞는 것은 exact. 새 버전 확인은 플러그인 로드 때(relay 가 출처 간격으로 거른다 — github 6시간, local·remote 매번)와 사용자 요청 때만 (사용자 결정 2026-10-05). 로드 때 알림은 직전 기록에 없던 업데이트만. GitHub 조회는 relay 가 API 없이 한다 (2026-10-06 — 시간당 60회 한도를 피한다, relay github.rs). 설치 머신 (ticket plugin-placement-local-remote): 검색 결과의 Install 은 workspace 플러그인(SourceItem.type — 결과의 plugin.json)이고 활성 세션이 원격이면 그 원격(relay 의 host 인자 — 받기·풀기는 이 PC, tar 로 넘긴다), ui 와 로컬 세션은 이 PC. 설치본의 업데이트·확인·버전 바꾸기는 그 설치본의 머신으로, 끝나면 그 머신을 다시 로드(이 PC 는 loadPlugins, 원격은 reloadMachine). 검색은 이 PC 의 설치본과 활성 세션 원격의 설치본을 본다
 
 // 출처 기록의 공통 칸 — source·resolved(받은 버전 이름)·checkedAt·checkError. 나머지는 출처마다
 export type SourceRecord
-// 출처 조회 결과 하나 — source·id·version·title(출처 안 이름, GitHub 은 owner/repo)·detail·url(외부 페이지)·src(출처 install 인자)·place(출처 안 자리 — 설치본의 placeOf 와 같으면 같은 플러그인의 다른 버전)·revision(받을 판, git 은 커밋)
+// 출처 조회 결과 하나 — source·id·version·title(출처 안 이름, GitHub 은 owner/repo)·detail·url(외부 페이지)·src(출처 install 인자)·place(출처 안 자리 — 설치본의 placeOf 와 같으면 같은 플러그인의 다른 버전)·revision(받을 판, git 은 커밋)·type(plugin.json 의 유형 — 설치 머신을 가른다)
 export type SourceItem
 type OpResult
-// 출처 하나 — id(기록의 source 값)·label·icon(codicon)·claims(검색어가 이 출처를 명시하는지)·query(출처에 보낼 검색어 = 조회 캐시 키, remote 는 활성 원격 세션의 호스트를 채우고 원격 세션이 아니면 throw)·lookup(없거나 플러그인이 아니면 null, 실패는 throw)·install·update(진행 문장 콜백)·check(name, force)·updateOf(기록 → 업데이트 버전 이름)·describe(행의 출처 줄)·keys(검색어와 맞춰 볼 이름들)·pageUrl·placeOf(설치본 기록 → {place, revision}, SourceItem 과 같은 꼴)
+// 출처 하나 — id(기록의 source 값)·label·icon(codicon)·claims(검색어가 이 출처를 명시하는지)·query(출처에 보낼 검색어 = 조회 캐시 키, remote 는 활성 원격 세션의 호스트를 채우고 원격 세션이 아니면 throw)·lookup(없거나 플러그인이 아니면 null, 실패는 throw)·install·update(설치 머신 host, 진행 문장 콜백)·check(name, force, host)·updateOf(기록 → 업데이트 버전 이름)·describe(행의 출처 줄)·keys(검색어와 맞춰 볼 이름들)·pageUrl·placeOf(설치본 기록 → {place, revision}, SourceItem 과 같은 꼴)
 export type PluginSource
 // relay 출처의 기록 (source.rs Record) — repo(github 는 owner/name, local 은 git 저장소 최상위 절대 경로, remote 는 `ssh://<host>/<저장소 최상위>`)·ref·path·commit·files·installedAt·latest
 type GitRecord
@@ -41,17 +42,28 @@ export val sourceOp
 fn runOp(key, fn) -> OpResult {
   role: sourceOp 를 잡고 작업을 돌린다 — 이미 진행 중이면 거부(relay 도 409), 끝나면 놓는다
 }
-export fn installItem(item) {
-  role: 검색 결과의 Install — 출처 install 뒤 loadPlugins(설치본이 목록에 들어온다) + 완료 알림. 실패는 throw (Plugins 뷰가 알림)
+// 작업 키 — 같은 이름의 이 PC 설치본과 원격 설치본을 가른다 (plugin.keyOf)
+export fn opKey(name, host) -> key
+fn reloadAt(host) {
+  role: 그 머신의 설치본이 바뀐 뒤 다시 로드 — '' 는 loadPlugins, 원격은 reloadMachine
+}
+export fn installHostOf(item) -> host {
+  role: 검색 결과를 설치할 머신 — workspace 면 활성 세션의 머신, ui 면 이 PC
+}
+export fn installOnRemote(rec, host) {
+  role: 이 PC 의 설치본을 원격에 복사 (Install on <원격>) — runOp(opKey(이름, host)) 안에서 plugin.copyToRemote, 진행 문장은 sourceOp
+}
+export fn installItem(item, host?) {
+  role: 검색 결과의 Install — host(기본 installHostOf)에 출처 install 뒤 reloadAt(설치본이 목록에 들어온다) + 완료 알림. 실패는 throw (Plugins 뷰가 알림)
 }
 export fn switchVersion(rec, item) {
-  role: 설치본을 같은 자리의 다른 버전(검색 결과)으로 — 출처 install(relay 가 이전 설치의 files 만 갈아 끼우고 플러그인이 만든 bin/·.fetch/ 는 남긴다, 기록의 ref 가 그 검색의 ref 가 되어 이후 Update 는 그것을 따른다) 뒤 loadPlugins + 완료 알림. 실패는 throw (Plugins 뷰가 Upgrade·Downgrade·Switch failed 로 알림)
+  role: 설치본을 같은 자리의 다른 버전(검색 결과)으로 — 출처 install(relay 가 이전 설치의 files 만 갈아 끼우고 플러그인이 만든 bin/·.fetch/ 는 남긴다, 기록의 ref 가 그 검색의 ref 가 되어 이후 Update 는 그것을 따른다 — 설치본의 머신에) 뒤 reloadAt + 완료 알림. 실패는 throw (Plugins 뷰가 Upgrade·Downgrade·Switch failed 로 알림)
 }
 export fn updatePlugin(rec) {
-  role: 기록된 출처로 다시 받기 — 바뀐 것이 없으면(unchanged) 재로드 없이 check(force 아님 — 방금 확인 시각을 적어 출처에 묻지 않는다)로 기록만 다시 읽고 "up to date" 알림, 받았으면 loadPlugins + 완료 알림. 실패는 throw
+  role: 기록된 출처로 다시 받기 — 바뀐 것이 없으면(unchanged) 재로드 없이 check(force 아님 — 방금 확인 시각을 적어 출처에 묻지 않는다)로 기록만 다시 읽고 "up to date" 알림, 받았으면 reloadAt + 완료 알림 (설치본의 머신). 실패는 throw
 }
-export fn checkSourceUpdates(name?) {
-  role: 새 버전 확인. name 이 없으면(loadPlugins 끝) 출처 설치본 전부를 force 없이 — 이번에 출처에 물어 새로 찾은 업데이트만 한 건으로 알린다(Show Plugins). name 이 있으면(우클릭 Check for Updates) force 로 그 플러그인만 묻고 결과(실패·업데이트 있음 + Update 액션·최신)를 알린다. 응답 기록으로 rec.source 를 바꾼다
+export fn checkSourceUpdates(only?, machine?) {
+  role: 새 버전 확인 (설치본의 머신으로). only 가 없으면(로드 끝) 출처 설치본 전부(machine 이 있으면 그 머신 것만)를 force 없이 — 이번에 출처에 물어 새로 찾은 업데이트만 한 건으로 알린다(Show Plugins, 원격이면 "on <host>"). only 가 있으면(우클릭 Check for Updates) force 로 그 설치본만 묻고 결과(실패·업데이트 있음 + Update 액션·최신)를 알린다. 응답 기록으로 rec.source 를 바꾼다
 }
 // 출처 조회 상태 {query, label, items, pending, error}
 export val lookupState
@@ -72,5 +84,5 @@ fn foundOn(rec, item) -> found? {
 }
 fn hitName(h) -> name
 export fn searchHits(query) -> SearchHit[] {
-  role: 검색 결과 — 설치본(id·폴더 이름·출처 keys)·설치하지 않은 동봉(id·폴더 이름)을 scoreOf 로 거르고, 같은 검색어의 출처 조회 결과는 exact 100 으로 더한다. 조회 결과의 id 가 이미 설치되어 있으면 따로 띄우지 않고 그 설치본을 exact 로 올리고 foundOn 을 found 로 붙인다. 관련도 내림차순, 같으면 이름순
+  role: 검색 결과 — 설치본(이 PC 와 활성 세션 원격의 것, id·폴더 이름·출처 keys)·설치하지 않은 동봉(id·폴더 이름)을 scoreOf 로 거르고, 같은 검색어의 출처 조회 결과는 exact 100 으로 더한다. 조회 결과의 id 가 그 결과를 설치할 머신(installHostOf)에 이미 설치되어 있으면 따로 띄우지 않고 그 설치본을 exact 로 올리고 foundOn 을 found 로 붙인다. 관련도 내림차순, 같으면 이름순
 }

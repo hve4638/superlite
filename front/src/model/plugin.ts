@@ -7,22 +7,32 @@
 // 2초마다 mtime 을 폴링해 바뀐 플러그인만 다시 import(?v=mtime) — relay 에 감시 라이브러리가 없다. api 는 공용 이름공간
 // + 플러그인 id 로 닫은 storage 이고, 나머지 멤버는 각 모듈(verbs·pluginBus·pluginViews·pluginApps)이 아래 조립 지점(createApi) 한 곳에서 채운다
 // (verbs 는 plugin-verbs 가 model/verbs.ts 로, views·sidebar·settings·commands·notify 의 카드 대상은 plugin-views 가 model/pluginViews.ts 로 채웠다). 타입은 repo 의 plugin-api/index.d.ts 가 원본이다.
-import { reactive } from '@vue/reactivity';
+//
+// 머신별 인스턴스 (ticket plugin-placement-local-remote, ws decision/plugin-architecture "플러그인 유형과 설치 위치"): 플러그인은 유형이
+// 둘이다 — ui(이 PC 에 설치, 모든 세션)와 workspace(세션 머신에 설치, 그 머신의 세션에서만). 이 PC 의 설치본은 위처럼 로드하고, 창에
+// 원격 세션이 있으면 그 머신의 설치 폴더(relay GET /plugins?host=)도 로드한다 — 같은 id 의 이 PC 판과 원격 판이 한 페이지에 함께 산다.
+// 원격 인스턴스는 그 머신의 세션이 창에 하나라도 있는 동안 산다 (열린 세션 기준 — 배경 세션의 카드가 끊기지 않게). 인스턴스 키는
+// 이 PC 는 id, 원격은 `id@host` 이고 등록부(뷰·사이드바·명령·동사·구독·설정)가 이 키로 나뉜다. 세션에서 켜지는 인스턴스는
+// instanceKey(id, 세션의 머신) 하나 — 그 머신의 설치본이 이기고, 없으면 이 PC 의 ui 플러그인
+import { reactive, watch } from '@vue/reactivity';
 import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule, PluginViewCtx } from '../../../plugin-api';
 import { createVerbsApi } from './verbs';
-import { createAppsApi, createFolderApi, createServicesApi, platform } from './pluginApps';
+import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson } from './pluginApps';
 import { checkSourceUpdates, type SourceRecord } from './pluginSources';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
-import { ctx } from './ctx';
+import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
+import { remoteHost, sessionCtxOf, sessions } from './sessions';
 import { activeLeaf, openFile, openFileAt } from './editors';
 import { showViewlet } from './workbench';
 import { backendApiUrl } from './host';
-import { errText, notify } from './notifications';
+import { dismissNotification, errText, notify, notifyWithId } from './notifications';
 import { settings } from './settings';
 
 export type PluginStatus = 'active' | 'waiting' | 'disabled' | 'error';
+/** 플러그인 유형 (매니페스트 type) — ui 는 이 PC 에 설치하고 모든 세션, workspace 는 세션 머신에 설치하고 그 머신의 세션에서만 */
+export type PluginType = 'ui' | 'workspace';
 
 export interface PluginRecord {
   id: string;
@@ -38,6 +48,12 @@ export interface PluginRecord {
   mtime: number;
   /** 외부 출처(GitHub 등) 설치본의 출처 기록 — 해석은 model/pluginSources (ticket plugin-github-install) */
   source?: SourceRecord;
+  /** 설치된 머신 — '' 는 이 PC(relay 머신), 아니면 원격의 ssh host (ticket plugin-placement-local-remote) */
+  machine: string;
+  /** 매니페스트 type, 없으면 apps·services 가 있을 때 workspace */
+  type: PluginType;
+  /** 인스턴스 키 — 이 PC 는 id, 원격은 `id@host`. 등록부와 loaded 의 키 */
+  key: string;
 }
 
 /** 설정 탭이 그리는 목록 — 로드 순서(위상 순)대로 */
@@ -77,8 +93,9 @@ interface IndexEntry {
   source: SourceRecord | null;
 }
 
-async function fetchIndex(): Promise<IndexEntry[]> {
-  const url = backendApiUrl('/plugins', { dev: JSON.stringify(settings.plugins.devFolders) });
+/** host 가 있으면 그 원격의 설치 폴더 (개발 폴더는 이 PC 만) */
+async function fetchIndex(host = ''): Promise<IndexEntry[]> {
+  const url = backendApiUrl('/plugins', host === '' ? { dev: JSON.stringify(settings.plugins.devFolders) } : { host });
   if (url === null) return [];
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
@@ -122,9 +139,15 @@ export function folderName(rec: PluginRecord): string {
   return rec.dir.split(/[\\/]/).pop() ?? rec.dir;
 }
 
-/** POST /plugins/uninstall?name= 뒤 재로드 — relay 는 동봉·외부 출처 설치본만 지운다 (ticket plugin-github-install). 실패는 throw */
-export async function uninstallPlugin(name: string): Promise<void> {
-  await setBundledInstalled(name, false);
+/** POST /plugins/uninstall?name= 뒤 재로드 — relay 는 동봉·외부 출처 설치본만 지운다 (ticket plugin-github-install). 원격 설치본(rec.machine)은
+ *  그 원격의 설치 폴더에서 지우고 그 머신만 다시 로드한다 (ticket plugin-placement-local-remote). 실패는 throw */
+export async function uninstallPlugin(rec: PluginRecord): Promise<void> {
+  if (rec.machine === '') return setBundledInstalled(folderName(rec), false);
+  const url = backendApiUrl('/plugins/uninstall', { name: folderName(rec), host: rec.machine });
+  if (url === null) return;
+  const res = await fetch(url, { method: 'POST' });
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+  await reloadMachine(rec.machine);
 }
 
 function strList(v: unknown): string[] | null {
@@ -164,14 +187,27 @@ function parseManifest(text: string): PluginManifest {
     if (r.contributes === null || typeof r.contributes !== 'object') throw new Error('plugin.json: "contributes" must be an object');
     m.contributes = r.contributes as Record<string, unknown>;
   }
+  if (r.type !== undefined) {
+    if (r.type !== 'ui' && r.type !== 'workspace') throw new Error('plugin.json: "type" must be "ui" or "workspace"');
+    if (r.type === 'ui' && ((m.apps?.length ?? 0) > 0 || (m.services?.length ?? 0) > 0)) {
+      throw new Error('plugin.json: a "ui" plugin cannot have apps or services — use "type": "workspace"');
+    }
+    m.type = r.type;
+  }
   return m;
 }
 
-/** depends 위상 정렬 (Kahn). 미설치·순환 의존은 그 플러그인만 error 로 빼고 나머지를 이어 간다 */
-function orderByDepends(recs: PluginRecord[]): PluginRecord[] {
-  const byId = new Map(recs.map((r) => [r.id, r]));
+/** 매니페스트의 유형 — type 이 없으면 apps·services 가 있을 때 workspace (기존 plugin.json 은 고치지 않아도 된다) */
+export function typeOf(m: PluginManifest): PluginType {
+  return m.type ?? ((m.apps?.length ?? 0) > 0 || (m.services?.length ?? 0) > 0 ? 'workspace' : 'ui');
+}
+
+/** depends 위상 정렬 (Kahn). 미설치·순환 의존은 그 플러그인만 error 로 빼고 나머지를 이어 간다. given 은 이미 로드된 다른 머신의
+ *  인스턴스 (원격 머신의 플러그인이 기댈 수 있는 이 PC 의 ui 플러그인) — 끝난 것으로 본다 */
+function orderByDepends(recs: PluginRecord[], given: PluginRecord[] = []): PluginRecord[] {
+  const byId = new Map([...given, ...recs].map((r) => [r.id, r]));
   const out: PluginRecord[] = [];
-  const state = new Map<string, 'visiting' | 'done'>();
+  const state = new Map<string, 'visiting' | 'done'>(given.map((g) => [g.id, 'done']));
   const visit = (r: PluginRecord, chain: string[]): boolean => {
     const st = state.get(r.id);
     if (st === 'done') return r.status !== 'error';
@@ -205,7 +241,61 @@ function orderByDepends(recs: PluginRecord[]): PluginRecord[] {
 }
 
 function fileUrl(rec: PluginRecord, rel: string): string {
-  return backendApiUrl('/plugins/file', { dir: rec.dir, path: rel, v: String(rec.mtime) }) ?? '';
+  return backendApiUrl('/plugins/file', { dir: rec.dir, path: rel, v: String(rec.mtime), ...(rec.machine !== '' ? { host: rec.machine } : {}) }) ?? '';
+}
+
+// ---- 머신별 인스턴스 (ticket plugin-placement-local-remote)
+
+/** 인스턴스 키 → id·머신·유형. 반응형 — 뷰 슬롯·사이드바가 원격 설치본의 도착과 세션 전환을 지켜본다. 레코드를 만들 때(activate 전)
+ *  넣고 머신을 내릴 때 뺀다 */
+const instances = reactive(new Map<string, { id: string; machine: string; type: PluginType }>());
+
+export function keyOf(id: string, machine: string): string {
+  return machine === '' ? id : `${id}@${machine}`;
+}
+
+/** 그 머신의 세션에서 켜지는 id 의 인스턴스 키 — 그 머신의 설치본이 이기고, 없으면 이 PC 의 ui 플러그인. 없으면 null */
+export function instanceKey(id: string, machine: string): string | null {
+  const own = keyOf(id, machine);
+  if (instances.has(own)) return own;
+  return machine !== '' && instances.get(id)?.type === 'ui' ? id : null;
+}
+
+/** 세션의 머신 — '' 는 이 PC, 원격 세션이면 ssh host. 탭 root 는 뒤에 채워지기도 해서(빈 root 세션) 탭을 본다 */
+export function machineOf(s: SessionCtx | null): string {
+  if (s === null) return '';
+  return remoteHost(sessions.list.find((t) => sessionCtxOf(t.id) === s)?.root ?? '') ?? '';
+}
+
+/** 활성 세션의 머신 (반응형 — activeCtx·sessions 를 읽는다) */
+export function activeMachine(): string {
+  return machineOf(activeCtx.value);
+}
+
+/** 그 인스턴스 키가 세션 s 에서 켜지는가 */
+export function inScope(key: string, s: SessionCtx | null): boolean {
+  const i = instances.get(key);
+  return i !== undefined && instanceKey(i.id, machineOf(s)) === key;
+}
+
+/** 이 창에서 그 인스턴스가 켜지는 세션들 (세션 탭 순) */
+export function scopeSessions(key: string): SessionCtx[] {
+  return sessions.list.map((t) => sessionCtxOf(t.id)).filter((c): c is SessionCtx => c !== null && inScope(key, c));
+}
+
+/** 인스턴스가 api.* 로 쓰는 세션 — 활성 세션이 그 인스턴스의 범위면 활성 세션, 아니면(workspace) 이 창에 있는 그 머신의 세션.
+ *  없으면 throw. ui 플러그인은 활성 세션 그대로 (설치된 플러그인 호환) */
+export function sessionFor(rec: PluginRecord): SessionCtx {
+  const a = ctx();
+  if (rec.type === 'ui' || inScope(rec.key, a)) return a;
+  const s = scopeSessions(rec.key)[0];
+  if (s === undefined) throw new Error(`plugin "${rec.id}" is not active in any open session${rec.machine !== '' ? ` of ${rec.machine}` : ' on this PC'}`);
+  return s;
+}
+
+/** 인스턴스 키의 레코드 — createApi 가 본 것 (plugins.list 는 activate 뒤에야 찬다) */
+export function recordOf(key: string): PluginRecord | undefined {
+  return records.get(key);
 }
 
 /** 플러그인 deactivate 때 불리는 훅 — 각 api 모듈이 그 플러그인의 등록(동사·구독·뷰)을 지운다. 한 자리에서 세 워커가 부딪히지
@@ -221,7 +311,7 @@ export async function activateOne(rec: PluginRecord): Promise<void> {
     const mod = (await import(/* @vite-ignore */ fileUrl(rec, rec.manifest.main))) as PluginModule;
     if (typeof mod.activate !== 'function') throw new Error(`${rec.manifest.main} has no "activate" export`);
     const exports = await mod.activate(createApi(rec));
-    loaded.set(rec.id, { mod, exports });
+    loaded.set(rec.key, { mod, exports });
     rec.status = 'active';
     emitEvent({ kind: 'plugin.activated', id: rec.id });
   } catch (e) {
@@ -230,24 +320,78 @@ export async function activateOne(rec: PluginRecord): Promise<void> {
   }
 }
 
-async function deactivateOne(id: string): Promise<void> {
-  const l = loaded.get(id);
+/** key 는 인스턴스 키 — 훅도 인스턴스 키로 불린다 (등록부가 그 키로 나뉜다) */
+async function deactivateOne(key: string): Promise<void> {
+  const l = loaded.get(key);
   if (l === undefined) return;
-  loaded.delete(id);
-  for (const fn of deactivateHooks) fn(id);
+  loaded.delete(key);
+  records.delete(key);
+  for (const fn of deactivateHooks) fn(key);
   try {
     await l.mod.deactivate?.();
   } catch (e) {
-    notify('warning', `Plugin "${id}" deactivate failed: ${errText(e)}`);
+    notify('warning', `Plugin "${key}" deactivate failed: ${errText(e)}`);
   }
 }
 
-/** 전체 로드 — 부팅(설정 도착 뒤)·재로드 버튼. 이미 로드된 것은 deactivate 뒤 다시 import (ESM 캐시는 ?v= 로 가른다) */
+/** 목록 항목 → 레코드 (머신별). 같은 머신 안의 id 중복·꺼짐·지연 활성화를 가른다. 원격 머신에 ui 플러그인이 있으면 error — ui 는 이 PC 에
+ *  설치한다. instances 에 넣는다 */
+function recordsOf(index: IndexEntry[], machine: string): PluginRecord[] {
+  const recs: PluginRecord[] = [];
+  const seen = new Set<string>();
+  for (const e of index) {
+    const base = { dir: e.dir, dev: e.dev, mtime: e.mtime, machine, ...(e.source ? { source: e.source } : {}) };
+    let manifest: PluginManifest;
+    try {
+      manifest = parseManifest(e.manifest);
+    } catch (err) {
+      // id 를 폴더 경로로 둔다 — Plugins 뷰가 id === dir 로 매니페스트 오류 행을 알아본다 (켜고 끄기 없음)
+      recs.push({ ...base, id: e.dir, version: '', manifest: { id: '', version: '', main: '' }, status: 'error', error: errText(err), type: 'ui', key: keyOf(`?${e.dir}`, machine) });
+      continue;
+    }
+    const type = typeOf(manifest);
+    const rec: PluginRecord = { ...base, id: manifest.id, version: manifest.version, manifest, status: 'active', type, key: keyOf(manifest.id, machine) };
+    if (seen.has(manifest.id)) {
+      rec.status = 'error';
+      rec.error = `duplicate id "${manifest.id}" (another folder already provides it)`;
+      rec.key = keyOf(`?${e.dir}`, machine);
+    } else if (machine !== '' && type === 'ui') {
+      rec.status = 'error';
+      rec.error = `"${manifest.id}" is a ui plugin — ui plugins are installed on this PC, not on a remote machine`;
+    } else if (settings.plugins.disabled.includes(manifest.id)) {
+      rec.status = 'disabled';
+    } else if (manifest.activate !== undefined && manifest.activate.length > 0) {
+      rec.status = 'waiting';
+    }
+    seen.add(manifest.id);
+    recs.push(rec);
+    // 여기서 error 인 것(중복·원격의 ui)은 인스턴스가 아니다 — 이 PC 의 같은 id 를 가리지 않게
+    if (rec.status !== 'error') instances.set(rec.key, { id: rec.id, machine, type });
+  }
+  return recs;
+}
+
+/** 오류를 한 건으로 묶어 알린다 — 플러그인마다 토스트를 내면 상한 3 에 밀려 무엇을 봐야 할지 모른다 (사용자 지적 2026-09-23).
+ *  사유는 액티비티바 Plugins 뷰의 Errors 절에 있다 */
+function notifyFailed(recs: PluginRecord[], machine: string): void {
+  const failed = recs.filter((r) => r.status === 'error');
+  if (failed.length === 0) return;
+  const names = failed.map((r) => (r.id === r.dir ? r.dir.split(/[\\/]/).pop() : r.id)).join(', ');
+  notify('error', `${failed.length} plugin${failed.length > 1 ? 's' : ''} failed to load${machine !== '' ? ` on ${machine}` : ''}: ${names}.`, {
+    label: 'Show Plugins',
+    run: () => showViewlet('plugins'),
+  });
+}
+
+/** 전체 로드 — 부팅(설정 도착 뒤)·재로드 버튼. 이미 로드된 것은 deactivate 뒤 다시 import (ESM 캐시는 ?v= 로 가른다). 이 PC 의
+ *  설치본 다음에 창에 세션이 있는 원격 머신의 설치본을 로드한다 */
 export async function loadPlugins(): Promise<void> {
   if (!pluginsEnabled() || plugins.loading) return;
   plugins.loading = true;
   try {
-    for (const id of [...loaded.keys()]) await deactivateOne(id);
+    for (const k of [...loaded.keys()]) await deactivateOne(k);
+    instances.clear();
+    machines.clear();
     let index: IndexEntry[];
     try {
       index = await fetchIndex();
@@ -255,49 +399,150 @@ export async function loadPlugins(): Promise<void> {
       notify('warning', `Failed to list plugins: ${errText(e)}`);
       return;
     }
-    const recs: PluginRecord[] = [];
-    const seen = new Set<string>();
-    for (const e of index) {
-      let manifest: PluginManifest;
-      try {
-        manifest = parseManifest(e.manifest);
-      } catch (err) {
-        recs.push({ id: e.dir, version: '', dir: e.dir, dev: e.dev, manifest: { id: '', version: '', main: '' }, status: 'error', error: errText(err), mtime: e.mtime, ...(e.source ? { source: e.source } : {}) });
-        continue;
-      }
-      const rec: PluginRecord = { id: manifest.id, version: manifest.version, dir: e.dir, dev: e.dev, manifest, status: 'active', mtime: e.mtime, ...(e.source ? { source: e.source } : {}) };
-      if (seen.has(manifest.id)) {
-        rec.status = 'error';
-        rec.error = `duplicate id "${manifest.id}" (another folder already provides it)`;
-      } else if (settings.plugins.disabled.includes(manifest.id)) {
-        rec.status = 'disabled';
-      } else if (manifest.activate !== undefined && manifest.activate.length > 0) {
-        rec.status = 'waiting';
-      }
-      seen.add(manifest.id);
-      recs.push(rec);
-    }
+    const recs = recordsOf(index, '');
     // rest 는 정렬 전에 갈라 둔다 — orderByDepends 가 의존 실패를 error 로 바꾸므로 뒤에 거르면 두 번 들어간다
     const rest = recs.filter((r) => r.status !== 'active');
     const ordered = orderByDepends(recs.filter((r) => r.status === 'active'));
     for (const r of ordered) if (r.status === 'active') await activateOne(r);
     plugins.list = [...ordered, ...rest];
     plugins.bundled = await fetchBundled();
+    notifyFailed(plugins.list, '');
+    for (const host of sessionMachines()) await loadMachine(host, true);
     void checkSourceUpdates();
-    // 오류는 한 건으로 묶어 알린다 — 플러그인마다 토스트를 내면 상한 3 에 밀려 무엇을 봐야 할지 모른다 (사용자 지적 2026-09-23).
-    // 사유는 액티비티바 Plugins 뷰의 Errors 절에 있다
-    const failed = plugins.list.filter((r) => r.status === 'error');
-    if (failed.length > 0) {
-      const names = failed.map((r) => (r.id === r.dir ? r.dir.split('/').pop() : r.id)).join(', ');
-      notify('error', `${failed.length} plugin${failed.length > 1 ? 's' : ''} failed to load: ${names}.`, {
-        label: 'Show Plugins',
-        run: () => showViewlet('plugins'),
-      });
-    }
   } finally {
     plugins.loading = false;
   }
   scheduleDevPoll();
+  watchMachines();
+  void syncMachines(); // 로드하는 사이 세션이 바뀌었으면
+}
+
+// ---- 원격 머신의 설치본 — 창에 그 머신의 세션이 생기면 로드하고, 마지막 세션이 닫히면 내린다
+
+/** 로드한(또는 로드를 시도한) 원격 머신 */
+const machines = new Set<string>();
+
+/** 창의 세션들이 붙은 원격 머신 */
+function sessionMachines(): string[] {
+  return [...new Set(sessions.list.map((t) => remoteHost(t.root ?? '')).filter((h): h is string => h !== null))];
+}
+
+/** 원격 머신 하나 — 목록 실패는 경고 한 건 (원격이 닿지 않으면 그 머신의 플러그인은 없다). announce 면 그 원격에 없는 이 PC 의
+ *  workspace 플러그인을 알린다 (세션이 처음 생겼을 때 — 설치·제거 뒤 다시 로드할 때는 알리지 않는다) */
+async function loadMachine(host: string, announce: boolean): Promise<void> {
+  machines.add(host);
+  let index: IndexEntry[];
+  try {
+    index = await fetchIndex(host);
+  } catch (e) {
+    notify('warning', `Failed to list plugins on ${host}: ${errText(e)}`);
+    return;
+  }
+  const recs = recordsOf(index, host);
+  const rest = recs.filter((r) => r.status !== 'active');
+  // 이 PC 의 ui 플러그인은 원격 머신의 플러그인이 기댈 수 있다 (같은 id 가 그 원격에 있으면 원격 것이 이긴다)
+  const given = plugins.list.filter((r) => r.machine === '' && r.type === 'ui' && !recs.some((x) => x.id === r.id));
+  const ordered = orderByDepends(recs.filter((r) => r.status === 'active'), given);
+  for (const r of ordered) if (r.status === 'active') await activateOne(r);
+  plugins.list = [...plugins.list.filter((r) => r.machine !== host), ...ordered, ...rest];
+  notifyFailed(recs, host);
+  notifyMissing(host, announce);
+}
+
+async function unloadMachine(host: string): Promise<void> {
+  machines.delete(host);
+  for (const r of plugins.list.filter((x) => x.machine === host)) {
+    await deactivateOne(r.key);
+    instances.delete(r.key);
+  }
+  plugins.list = plugins.list.filter((r) => r.machine !== host);
+}
+
+/** 원격 머신 하나만 다시 로드 — 원격 설치·제거·업데이트 뒤 (ticket plugin-placement-local-remote). 다른 로드가 도는 중이면 끝나기를 기다린다 */
+export async function reloadMachine(host: string): Promise<void> {
+  while (plugins.loading) await new Promise((r) => setTimeout(r, 100));
+  plugins.loading = true;
+  try {
+    await unloadMachine(host);
+    if (sessionMachines().includes(host)) await loadMachine(host, false);
+    void checkSourceUpdates(undefined, host);
+  } finally {
+    plugins.loading = false;
+  }
+  void syncMachines();
+}
+
+/** 창의 세션이 붙은 머신과 로드한 머신을 맞춘다 — 로드 중이면 끝난 뒤 (loadPlugins·reloadMachine 끝이 다시 부른다) */
+async function syncMachines(): Promise<void> {
+  if (plugins.loading || !pluginsEnabled()) return;
+  const want = sessionMachines();
+  const add = want.filter((h) => !machines.has(h));
+  const drop = [...machines].filter((h) => !want.includes(h));
+  if (add.length === 0 && drop.length === 0) return;
+  plugins.loading = true;
+  try {
+    for (const h of drop) await unloadMachine(h);
+    for (const h of add) await loadMachine(h, true);
+    for (const h of add) void checkSourceUpdates(undefined, h);
+  } finally {
+    plugins.loading = false;
+  }
+  void syncMachines(); // 그사이 세션이 더 바뀌었으면
+}
+
+let machinesWatched = false;
+function watchMachines(): void {
+  if (machinesWatched) return;
+  machinesWatched = true;
+  watch(() => sessionMachines().join('\n'), () => void syncMachines());
+  void syncMachines();
+}
+
+/** 원격 세션에 처음 들어갈 때(announce) — 이 PC 에만 있고 켜져 있는 workspace 플러그인이 그 원격에 없으면 알림 한 건 + Install on
+ *  <원격> (사용자 요청 2026-10-14). 자동 설치는 하지 않는다 — 원격은 여러 PC 가 함께 쓰는 자리다. 다시 로드했을 때 빠진 것이 없으면
+ *  (어느 길로든 설치했으면) 띄웠던 알림을 거둔다 */
+function notifyMissing(host: string, announce: boolean): void {
+  const missing = plugins.list.filter((r) => r.machine === '' && r.type === 'workspace' && r.status !== 'disabled' && r.status !== 'error' && !instances.has(keyOf(r.id, host)));
+  if (missing.length === 0) {
+    const n = missingNotice.get(host);
+    if (n !== undefined) dismissNotification(n);
+    missingNotice.delete(host);
+    return;
+  }
+  if (!announce) return;
+  const names = missing.map((r) => r.id).join(', ');
+  const id = notifyWithId('info', `${missing.length === 1 ? `${names} is` : `${missing.length} plugins (${names}) are`} not installed on ${host}.`, {
+    label: `Install on ${host}`,
+    run: () => void copyToRemote(missing, host),
+  });
+  missingNotice.set(host, id);
+}
+
+/** 원격마다 띄운 "이 PC 에만 있음" 알림 id — notifyMissing 이 빠진 것이 없어진 것을 보면 거둔다 */
+const missingNotice = new Map<string, number>();
+
+/** 이 PC 의 설치본을 원격에 복사한다 (Install on <원격>, relay POST /plugins/copy — 출처 설치본은 소스와 기록만). 끝나면 그 머신을
+ *  다시 로드한다. 진행 문장은 progress 로. 실패는 알림 (여럿이면 이어서) */
+export async function copyToRemote(recs: PluginRecord[], host: string, progress: (text: string) => void = () => {}): Promise<void> {
+  let ok = 0;
+  for (const rec of recs) {
+    const url = backendApiUrl('/plugins/copy', { host, dir: rec.dir });
+    if (url === null) return;
+    try {
+      progress(`Installing ${rec.id} on ${host}…`);
+      await readNdjson<{ phase: string; done: number; total: number }, { id: string }>(await fetch(url, { method: 'POST' }), (p) => {
+        if (p.phase === 'upload' && p.total > 0) progress(`Installing ${rec.id} on ${host}… ${Math.floor((p.done / p.total) * 100)}%`);
+      });
+      ok++;
+    } catch (e) {
+      notify('error', `Install ${rec.id} on ${host} failed: ${errText(e)}`);
+    }
+  }
+  progress('');
+  if (ok > 0) {
+    await reloadMachine(host);
+    notify('info', `Installed ${recs.length === 1 ? recs[0].id : `${ok} plugins`} on ${host}.`);
+  }
 }
 
 /** 켜고 끄기 — settings 갱신은 호출측(설정 탭)이 saveSettings 로. 끄면 다음 로드부터 제외 (지금 도는 것은 그대로) */
@@ -414,37 +659,44 @@ const createProc = (at: () => SessionCtx): PluginApi['proc'] => ({
  *  레코드째 — activate 안에서 부르는 것이 보통인데 로더는 activate 가 끝난 뒤에야 plugins.list 를 채운다 */
 type SessionApi = Pick<PluginViewCtx, 'fs' | 'proc' | 'services' | 'folder' | 'platform'>;
 function sessionApi(rec: PluginRecord, at: () => SessionCtx): SessionApi {
-  return { fs: createFs(at), proc: createProc(at), services: createServicesApi(rec, at), folder: createFolderApi(rec, at), platform: () => platform(at()) };
+  return { fs: createFs(at), proc: createProc(at), services: createServicesApi(rec, at), folder: createFolderApi(rec), platform: () => platform(at()) };
 }
 
-/** createApi 가 본 레코드 — 뷰 ctx 조립(viewSessionApi)이 쓴다. plugins.list 는 activate 뒤에야 차서 그 사이 mount 된 뷰가 못 찾는다 */
+/** createApi 가 본 레코드 (인스턴스 키) — 뷰 ctx 조립(viewSessionApi)이 쓴다. plugins.list 는 activate 뒤에야 차서 그 사이 mount 된 뷰가 못 찾는다 */
 const records = new Map<string, PluginRecord>();
 
-/** 플러그인 뷰 ctx 의 세션 묶음 — 탭·카드는 그 뷰의 세션(배경 세션이어도), 사이드바(session null)는 활성 세션 */
+/** 플러그인 뷰 ctx 의 세션 묶음 — 탭·카드는 그 뷰의 세션(배경 세션이어도), 사이드바(session null)는 활성 세션. 인스턴스는 그 세션의
+ *  머신에서 켜지는 것 (ticket plugin-placement-local-remote) */
 export function viewSessionApi(pluginId: string, session: SessionCtx | null): SessionApi {
-  const rec = records.get(pluginId);
+  const key = instanceKey(pluginId, machineOf(session ?? activeCtx.value));
+  const rec = key === null ? undefined : records.get(key);
   if (rec === undefined) throw new Error(`plugin "${pluginId}" is not loaded`);
-  return sessionApi(rec, session === null ? ctx : () => session);
+  return sessionApi(rec, session === null ? () => sessionFor(rec) : () => session);
 }
 
 function createApi(rec: PluginRecord): PluginApi {
   const id = rec.id;
-  records.set(id, rec);
+  records.set(rec.key, rec);
   return {
-    plugins: { get: <T>(other: string) => loaded.get(other)?.exports as T | undefined },
+    // depends 는 같은 머신의 것, 없으면 이 PC 의 ui 플러그인
+    plugins: { get: <T>(other: string) => loaded.get(instanceKey(other, rec.machine) ?? '')?.exports as T | undefined },
     storage: createStorage(id),
-    notify: (severity, message, action, opts) => notifyFromPlugin(id, severity, message, action, opts),
-    ...sessionApi(rec, ctx),
+    // 내려간 인스턴스(원격 제거·재로드)의 남은 비동기 작업이 내는 알림은 버린다 — 등록부가 지워진 뒤라 대개 그 때문에 난 오류다
+    notify: (severity, message, action, opts) => {
+      if (records.get(rec.key) === rec) notifyFromPlugin(id, severity, message, action, opts);
+    },
+    ...sessionApi(rec, () => sessionFor(rec)),
     editor,
-    events: createEvents(id),
-    views: createViewsApi(id),
-    sidebar: createSidebarApi(id),
-    settings: createSettingsApi(id),
-    verbs: createVerbsApi(id),
-    apps: createAppsApi(id),
-    commands: createCommandsApi(id),
+    events: createEvents(rec.key),
+    views: createViewsApi(rec),
+    sidebar: createSidebarApi(rec),
+    settings: createSettingsApi(rec),
+    verbs: createVerbsApi(rec),
+    apps: createAppsApi(rec),
+    commands: createCommandsApi(rec),
   };
 }
 
-// 버스가 목록·깨우기·훅에 닿는 seam — 모듈 끝(모든 const 초기화 뒤)에서 붙인다. pluginBus 는 이 모듈을 import 하지 않는다 (순환 회피)
-bindLoader({ list: () => plugins.list, activateOne, onPluginDeactivate });
+// 버스가 목록·깨우기·훅에 닿는 seam — 모듈 끝(모든 const 초기화 뒤)에서 붙인다. pluginBus 는 이 모듈을 import 하지 않는다 (순환 회피).
+// visible 은 그 인스턴스가 활성 세션에서 켜지는가 — 버스는 활성 세션의 사건만 주므로 구독·깨우기를 그 인스턴스로 거른다
+bindLoader({ list: () => plugins.list, activateOne, onPluginDeactivate, visible: (key) => inScope(key, activeCtx.value) });

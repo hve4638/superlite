@@ -145,6 +145,14 @@ export interface CardSet {
   activeTabId: string | null;
 }
 
+/** 덱의 card 이벤트 (ticket deck-card-membership-events, 사용자 결정 2026-10-10) — card 를 덱 탭에 넣고 옮기는 함수가 끝에서 낸다.
+ *  added 는 card 가 덱에 새로 들어옴(addCard·attachCards·새 덱), moved 는 덱에 있던 card 의 자리가 바뀜(moveCards — 같은 덱 안 순서면
+ *  from 과 to 가 같다. 덱 간 이동도 left+joined 둘이 아니라 이것 하나). index 는 deck·to 안의 (첫) card 자리. card 제거는 model/decks 의
+ *  onCardRemoved 다. 플러그인 버스에는 내지 않는다 */
+export type CardEvent =
+  | { kind: 'card.added'; card: Card; groupId: number; deck: DeckTab; index: number }
+  | { kind: 'card.moved'; cards: Card[]; from: { groupId: number; deck: DeckTab }; to: { groupId: number; deck: DeckTab }; index: number };
+
 /** 탭 목록 + 활성 탭 — 그룹과 카드 목록이 공유하는 모양 */
 export interface TabHolder {
   tabs: Tab[];
@@ -654,6 +662,23 @@ export function createEditors(backend: ThinBackend) {
     terminalCloser = fn;
   }
 
+  // 덱 card 이벤트 (CardEvent) — 같은 세션의 덱 모델(model/decks)이 듣고 보관소 소속·순서를 맞춘다. 호출부가 따로 고치지 않게 card 를
+  // 넣고 옮기는 함수가 여기로 낸다
+  const cardHooks = new Set<(ev: CardEvent) => void>();
+  function onCardEvent(fn: (ev: CardEvent) => void): () => void {
+    cardHooks.add(fn);
+    return () => cardHooks.delete(fn);
+  }
+  function emitCard(ev: CardEvent): void {
+    for (const fn of cardHooks) {
+      try {
+        fn(ev);
+      } catch (e) {
+        console.warn(`card 이벤트 훅 실패: ${errText(e)}`);
+      }
+    }
+  }
+
   // ---- 카드 (ticket terminal-tab-panes·deck-unify-all-tabs) — 덱 탭의 카드 목록(DeckTab.cards). 그룹의 탭 목록과 카드 목록은 같은
   //      모양(TabHolder)이라 탭을 훑는 코드는 holders() 로 둘을 함께 돈다 (터미널 대조·경로 정리·복원·닫기 확인의 참조 세기)
 
@@ -736,8 +761,9 @@ export function createEditors(backend: ThinBackend) {
     const { group } = found;
     const tab = found.tab.kind === 'deck' ? found.tab : wrapInDeck(group, found.tab);
     const cards = tab.cards;
-    if (!cards.tabs.some((t) => t.id === card.id)) {
-      cards.tabs.splice(Math.min(opts.index ?? cards.tabs.length, cards.tabs.length), 0, card);
+    const at = cards.tabs.some((t) => t.id === card.id) ? -1 : Math.min(opts.index ?? cards.tabs.length, cards.tabs.length);
+    if (at >= 0) {
+      cards.tabs.splice(at, 0, card);
       if ((card.kind === 'file' || card.kind === 'preview' || (card.kind === 'diff' && !card.deleted)) && !editors.docs.has(card.path)) {
         void ensureDoc(card.path).catch((e) => notify('error', `Open ${baseName(card.path)}: ${errText(e)}`));
       }
@@ -750,6 +776,9 @@ export function createEditors(backend: ThinBackend) {
       cards.activeTabId = card.id;
     }
     refreshDeckTitle(tab);
+    // 감싼 덱(wrapInDeck)은 날 객체라 반응형으로 넘긴다 — 듣는 쪽이 key·card 를 적어도 화면·watch 가 따라오게
+    const deck = reactive(tab) as DeckTab;
+    if (at >= 0) emitCard({ kind: 'card.added', card: deck.cards.tabs[at]!, groupId: group.id, deck, index: at });
     return true;
   }
 
@@ -815,6 +844,7 @@ export function createEditors(backend: ThinBackend) {
     if (!found || cards.tabs.length === 0 || found.tab.kind === 'settings' || found.tab.kind === 'downloads') return false;
     const tab = found.tab.kind === 'deck' ? found.tab : wrapInDeck(found.group, found.tab);
     const mine = tab.cards;
+    const added: number[] = [];
     for (const c of cards.tabs) {
       if (mine.tabs.some((t) => t.id === c.id)) continue;
       const doc = editors.docs.get(c.path);
@@ -822,10 +852,12 @@ export function createEditors(backend: ThinBackend) {
       if ((c.kind === 'file' || c.kind === 'preview' || (c.kind === 'diff' && !c.deleted)) && !doc) {
         void ensureDoc(c.path).catch((e) => notify('error', `Open ${baseName(c.path)}: ${errText(e)}`));
       }
-      mine.tabs.push(c);
+      added.push(mine.tabs.push(c) - 1);
     }
     if (cards.activeTabId !== null && mine.tabs.some((t) => t.id === cards.activeTabId)) mine.activeTabId = cards.activeTabId;
     refreshDeckTitle(tab);
+    const deck = reactive(tab) as DeckTab;
+    for (const i of added) emitCard({ kind: 'card.added', card: deck.cards.tabs[i]!, groupId: found.group.id, deck, index: i });
     return true;
   }
 
@@ -835,8 +867,9 @@ export function createEditors(backend: ThinBackend) {
     const deck: DeckTab = { kind: 'deck', id: `deck:${nextDeckId++}`, path: '', name: '', dirty: false, preview: false, deckName: null, cards: { tabs: [], activeTabId: null } };
     const group = (at?.groupId !== undefined ? editors.groups.find((g) => g.id === at.groupId) : undefined) ?? activeGroup();
     group.tabs.splice(Math.min(at?.index ?? group.tabs.length, group.tabs.length), 0, deck);
-    attachCards(deck.id, { tabs: cards.tabs, activeTabId: cards.activeTabId ?? cards.tabs[0].id }, group.id);
+    // 덱 몫을 먼저 — card.added 를 들은 덱 모델이 보관소 deck 을 만들 때 이름이 실리게
     if (meta) applyDeckMeta(deck.id, { ...meta, at: undefined });
+    attachCards(deck.id, { tabs: cards.tabs, activeTabId: cards.activeTabId ?? cards.tabs[0].id }, group.id);
     return deck.id;
   }
 
@@ -874,19 +907,52 @@ export function createEditors(backend: ThinBackend) {
     requestFocus();
   }
 
-  /** 카드 자리 옮기기 (ticket card-hierarchy) — 카드 목록 안 재배치. target 은 기준 카드와 앞뒤(after), null 이면 맨 앞.
-   *  활성 카드는 id 로 가리키므로 순서가 바뀌어도 그대로다. 그룹은 tmux 세션 환경이라 여기 관여하지 않는다 —
-   *  목록 UI 가 자리의 그룹으로 groupTerminal 을 따로 부른다 */
-  function moveCards(groupId: number, hostTabId: string, cardIds: string[], target: { id: string; after: boolean } | null): void {
-    const tab = hostOf(hostTabId, groupId)?.tab;
-    if (tab?.kind !== 'deck' || cardIds.length === 0 || (target !== null && cardIds.includes(target.id))) return;
-    const cards = tab.cards;
-    const moving = cards.tabs.filter((t) => cardIds.includes(t.id));
-    if (moving.length === 0) return;
-    cards.tabs = cards.tabs.filter((t) => !cardIds.includes(t.id));
-    const at = target === null ? -1 : cards.tabs.findIndex((t) => t.id === target.id);
-    cards.tabs.splice(target === null ? 0 : at < 0 ? cards.tabs.length : at + (target.after ? 1 : 0), 0, ...moving);
-    refreshDeckTitle(tab);
+  /** 카드 자리 옮기기 (ticket card-hierarchy·deck-card-membership-events) — target 은 기준 카드와 앞뒤(after), null 이면 맨 앞. 여러 장은
+   *  뭉쳐서 간다. to 가 있으면 다른 덱으로 옮긴다 (card 바 사이 끌기): target 은 to 의 카드를 가리키고, to 가 single card 면 덱 탭으로
+   *  감싸며(multi), 옮긴 card 가 to 에서 보이고, 원래 덱은 card 가 남지 않으면 사라진다. to 가 hostTabId 대신 index 면 그 그룹의 그 자리에
+   *  새 덱 탭을 세워 옮긴다 (card 를 탭 바에 놓기 — target 은 null). single card(덱 탭이 아닌 그룹 탭)는 다른 덱으로만 간다 — 덱 탭으로
+   *  감싼 뒤 옮기고 빈 덱은 닫히니 그 탭이 사라진다. to 에 같은 id 의 card 가 있으면 무동작 — 같은
+   *  보존 card 가 이미 서 있는 자리(같은 보관소 열쇠의 다른 자리, 터미널은 인스턴스마다 id 가 다르다)로 옮기는 것은 보관소 id 를 아는
+   *  호출측이 막는다 (CardList — 보관소 기준으로는 이동이 아니다). 활성
+   *  카드는 id 로 가리키므로 순서가 바뀌어도 그대로다. 그룹은 tmux 세션 환경이라 여기 관여하지 않는다 — 목록 UI 가 놓인 자리의 그룹으로
+   *  groupTerminal 을 따로 부른다. 끝에서 card.moved 를 낸다 — 보관소 소속·순서는 model/decks 가 듣고 맞춘다 */
+  function moveCards(
+    groupId: number, hostTabId: string, cardIds: string[], target: { id: string; after: boolean } | null,
+    to?: { groupId: number; hostTabId: string } | { groupId: number; index: number },
+  ): void {
+    const src = hostOf(hostTabId, groupId);
+    if (!src || src.tab.kind === 'settings' || src.tab.kind === 'downloads' || cardIds.length === 0 || (target !== null && cardIds.includes(target.id))) return;
+    const lone = src.tab.kind !== 'deck';
+    if ((lone && (to === undefined || !('hostTabId' in to))) || !cardsOf(src.tab).some((t) => cardIds.includes(t.id))) return;
+    let dst = to === undefined ? src : 'hostTabId' in to ? hostOf(to.hostTabId, to.groupId) : null;
+    if (lone && dst?.tab === src.tab) return;
+    if (to !== undefined && 'index' in to) {
+      const group = editors.groups.find((g) => g.id === to.groupId);
+      if (!group) return;
+      const fresh: DeckTab = { kind: 'deck', id: `deck:${nextDeckId++}`, path: '', name: '', dirty: false, preview: false, deckName: null, cards: { tabs: [], activeTabId: null } };
+      group.tabs.splice(Math.min(to.index, group.tabs.length), 0, fresh);
+      dst = { group, tab: reactive(fresh) as DeckTab };
+    }
+    if (!dst || dst.tab.kind === 'settings' || dst.tab.kind === 'downloads') return;
+    if (dst.tab !== src.tab && cardsOf(dst.tab).some((c) => cardIds.includes(c.id))) return;
+    // 감싸면 card 는 덱 몫을 뺀 새 객체라 옮길 card 는 감싼 뒤에 고른다
+    const from = lone ? (reactive(wrapInDeck(src.group, src.tab as Card)) as DeckTab) : (src.tab as DeckTab);
+    const moving = from.cards.tabs.filter((t) => cardIds.includes(t.id));
+    if (dst.tab === from) from.cards.tabs = from.cards.tabs.filter((t) => !cardIds.includes(t.id));
+    else for (const c of moving) takeFrom(from.cards, c.id);
+    const deck = dst.tab.kind === 'deck' ? dst.tab : (reactive(wrapInDeck(dst.group, dst.tab)) as DeckTab);
+    const at = target === null ? -1 : deck.cards.tabs.findIndex((t) => t.id === target.id);
+    const index = target === null ? 0 : at < 0 ? deck.cards.tabs.length : at + (target.after ? 1 : 0);
+    deck.cards.tabs.splice(index, 0, ...moving);
+    refreshDeckTitle(deck);
+    if (deck !== from) {
+      deck.cards.activeTabId = moving[0]!.id;
+      activate(dst.group, deck.id);
+      editors.activeGroupId = dst.group.id;
+      if (from.cards.tabs.length === 0) closeTab(src.group.id, from.id, true);
+      else refreshDeckTitle(from);
+    }
+    emitCard({ kind: 'card.moved', cards: moving, from: { groupId: src.group.id, deck: from }, to: { groupId: dst.group.id, deck }, index });
   }
 
   /** 카드 닫기 (목록의 ×) — closeTab 과 같은 확인 규칙. 덱의 마지막 카드가 닫히면 덱 탭이 사라진다. single card 는 탭 닫기 */
@@ -927,6 +993,8 @@ export function createEditors(backend: ThinBackend) {
     group.tabs.splice(Math.min(at?.index ?? openIndex(group), group.tabs.length), 0, deck);
     activate(group, deck.id);
     editors.activeGroupId = group.id;
+    const d = reactive(deck) as DeckTab;
+    emitCard({ kind: 'card.added', card: d.cards.tabs[0]!, groupId: group.id, deck: d, index: 0 });
   }
 
   /** 보관소 덱 열쇠의 빈 덱 탭을 연다 (ticket deck-card-model — Sessions 뷰의 숨긴 deck 꺼내기·다른 자리에 열기). 카드는 호출측(덱 모델의
@@ -2230,7 +2298,7 @@ export function createEditors(backend: ThinBackend) {
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
     openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
     addCard, attachCards, setActiveCard, moveCards, closeCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
-    renameDeck, renameCard, applyDeckMeta, locate, openCardsDeck,
+    renameDeck, renameCard, applyDeckMeta, locate, openCardsDeck, onCardEvent,
   };
 }
 
@@ -2320,8 +2388,11 @@ export const openCardInDeck = (card: Card, deck?: string): void => ctx().editors
 export const insertTab = (tab: Tab): void => ctx().editors.insertTab(tab);
 export const setActiveCard = (groupId: number, hostTabId: string, cardId: string | null): void =>
   ctx().editors.setActiveCard(groupId, hostTabId, cardId);
-export const moveCards = (groupId: number, hostTabId: string, cardIds: string[], target: { id: string; after: boolean } | null): void =>
-  ctx().editors.moveCards(groupId, hostTabId, cardIds, target);
+export const moveCards = (
+  groupId: number, hostTabId: string, cardIds: string[], target: { id: string; after: boolean } | null,
+  to?: { groupId: number; hostTabId: string } | { groupId: number; index: number },
+): void =>
+  ctx().editors.moveCards(groupId, hostTabId, cardIds, target, to);
 export const closeCard = (groupId: number, hostTabId: string, cardId: string, force = false): void =>
   ctx().editors.closeCard(groupId, hostTabId, cardId, force);
 export const activeLeaf = (): Tab | null => ctx().editors.activeLeaf();

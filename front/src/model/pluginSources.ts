@@ -6,10 +6,14 @@
 // 명시할 때만(GitHub 은 `github:owner/repo` 또는 github.com URL) 입력이 멈춘 뒤 한 번 한다 — 있는 repo 이고 plugin.json 이 있을
 // 때만 결과가 뜬다. 관련도 순, 검색어와 정확히 맞는 것은 exact. 새 버전 확인은 플러그인 로드 때(relay 가 6시간 간격으로 거른다)와
 // 사용자가 요청할 때만 (사용자 결정 2026-10-05). GitHub 조회는 relay 가 API 없이 한다 (2026-10-06 — 시간당 60회 한도를 피한다)
+// 설치 머신 (ticket plugin-placement-local-remote): workspace 플러그인은 세션 머신에 설치한다 — 검색 결과의 Install 은 활성 세션이 원격이면
+// 그 원격(relay 의 host 인자 — 받기·풀기는 이 PC 가 하고 tar 로 넘긴다), ui 플러그인과 로컬 세션은 이 PC. 설치본의 업데이트·확인·버전
+// 바꾸기는 그 설치본의 머신으로 간다. 검색은 이 PC 의 설치본과 활성 세션 원격의 설치본을 본다
 import { reactive } from '@vue/reactivity';
+import type { PluginManifest } from '../../../plugin-api';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
-import { folderName, loadPlugins, plugins, type BundledRecord, type PluginRecord } from './plugin';
+import { activeMachine, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, typeOf, type BundledRecord, type PluginRecord, type PluginType } from './plugin';
 import { readNdjson } from './pluginApps';
 import { remoteHost, sessions } from './sessions';
 import { versionStep, type VersionStep } from './pluginVersion';
@@ -39,6 +43,8 @@ export interface SourceItem {
   place: string;
   /** 받을 내용의 판 (git 출처는 커밋) — 설치본과 같으면 같은 내용 */
   revision: string;
+  /** 플러그인 유형 (plugin.json type, 없으면 apps·services 로) — 설치 머신을 가른다 */
+  type: PluginType;
 }
 
 interface OpResult {
@@ -59,10 +65,11 @@ export interface PluginSource {
   query(query: string): string;
   /** 없거나 플러그인이 아니면 null, 조회 실패는 throw */
   lookup(query: string): Promise<SourceItem | null>;
-  install(item: SourceItem, progress: (text: string) => void): Promise<OpResult>;
-  update(name: string, progress: (text: string) => void): Promise<OpResult>;
+  /** host 는 설치 머신 — '' 는 이 PC, 아니면 그 원격의 설치 폴더 (ticket plugin-placement-local-remote) */
+  install(item: SourceItem, host: string, progress: (text: string) => void): Promise<OpResult>;
+  update(name: string, host: string, progress: (text: string) => void): Promise<OpResult>;
   /** force 가 아니면 relay 가 마지막 확인 시각으로 거른다. checked 는 이번에 출처에 물었는지 */
-  check(name: string, force: boolean): Promise<{ record: SourceRecord; checked: boolean }>;
+  check(name: string, force: boolean, host: string): Promise<{ record: SourceRecord; checked: boolean }>;
   /** 업데이트가 있으면 그 버전 이름 */
   updateOf(rec: SourceRecord): string | null;
   /** 행의 출처 줄 */
@@ -96,8 +103,12 @@ function progressText(p: Progress): string {
   if (p.phase === 'resolve') return 'Resolving…';
   if (p.phase === 'archive') return 'Packing…';
   if (p.phase === 'download') return `Downloading ${Math.round(p.done / 1024)} KB${p.total ? ` / ${Math.round(p.total / 1024)} KB` : ''}`;
+  if (p.phase === 'upload') return `Uploading ${p.total ? `${Math.floor((p.done / p.total) * 100)}%` : `${Math.round(p.done / 1024)} KB`}`;
   return `Extracting ${p.done}/${p.total}`;
 }
+
+/** host 가 있으면 그 원격의 설치 폴더가 대상 */
+const at = (host: string): Record<string, string> => (host !== '' ? { host } : {});
 
 async function relayOp(path: string, params: Record<string, string>, progress: (text: string) => void): Promise<OpResult> {
   const url = backendApiUrl(path, params);
@@ -131,8 +142,9 @@ function relaySource(d: {
       if (res.status === 404) return null;
       if (!res.ok) throw new Error(await res.text());
       const f = (await res.json()) as { src: string; repo: string; path: string; resolved: string; commit: string; manifest: string; description: string; url: string };
-      const m = JSON.parse(f.manifest) as { id?: unknown; version?: unknown };
+      const m = JSON.parse(f.manifest) as Partial<PluginManifest>;
       return {
+        type: typeOf(m as PluginManifest), // 설치 머신을 가른다 — 잘못된 값은 설치 뒤 로더가 오류로 보인다
         source: d.id,
         id: String(m.id),
         version: typeof m.version === 'string' ? m.version : '',
@@ -144,10 +156,10 @@ function relaySource(d: {
         revision: f.commit,
       };
     },
-    install: (item, progress) => relayOp(path('install'), { src: item.src }, progress),
-    update: (name, progress) => relayOp(path('update'), { name }, progress),
-    async check(name, force) {
-      const url = backendApiUrl(path('check'), force ? { name, force: '1' } : { name });
+    install: (item, host, progress) => relayOp(path('install'), { src: item.src, ...at(host) }, progress),
+    update: (name, host, progress) => relayOp(path('update'), { name, ...at(host) }, progress),
+    async check(name, force, host) {
+      const url = backendApiUrl(path('check'), { name, ...(force ? { force: '1' } : {}), ...at(host) });
       if (url === null) throw new Error('relay is not reachable');
       const res = await fetch(url, { method: 'POST' });
       if (!res.ok) throw new Error(await res.text());
@@ -223,8 +235,24 @@ export function sourceById(id: string): PluginSource | null {
 
 // ---- 설치·업데이트·확인
 
-/** 진행 중인 설치·업데이트 — key 는 대상 id(= 설치본 폴더 이름). relay 의 받기가 한 번에 하나라 하나만 둔다 */
+/** 진행 중인 설치·업데이트 — key 는 대상의 opKey(설치본 폴더 이름, 원격이면 `<이름>@<host>`). relay 의 받기가 한 번에 하나라 하나만 둔다 */
 export const sourceOp = reactive({ key: null as string | null, text: '' });
+
+/** 작업 키 — 같은 이름의 이 PC 설치본과 원격 설치본을 가른다 */
+export function opKey(name: string, host: string): string {
+  return keyOf(name, host);
+}
+
+/** 그 머신의 설치본이 바뀐 뒤 다시 로드 — 이 PC 는 전체, 원격은 그 머신만 */
+async function reloadAt(host: string): Promise<void> {
+  if (host === '') await loadPlugins();
+  else await reloadMachine(host);
+}
+
+/** 검색 결과를 설치할 머신 — workspace 플러그인이고 활성 세션이 원격이면 그 원격, 아니면 이 PC */
+export function installHostOf(item: SourceItem): string {
+  return item.type === 'workspace' ? activeMachine() : '';
+}
 
 async function runOp(key: string, fn: (progress: (text: string) => void) => Promise<OpResult>): Promise<OpResult> {
   if (sourceOp.key !== null) throw new Error('another install is in progress');
@@ -237,13 +265,21 @@ async function runOp(key: string, fn: (progress: (text: string) => void) => Prom
   }
 }
 
-/** 검색 결과의 Install — 받은 뒤 loadPlugins 로 설치본이 목록에 들어온다. 실패는 throw */
-export async function installItem(item: SourceItem): Promise<void> {
+/** 이 PC 의 설치본을 원격에 복사한다 (Install on <원격>, plugin.copyToRemote) — 행의 진행 문장은 sourceOp 로. 실패는 copyToRemote 가 알린다 */
+export async function installOnRemote(rec: PluginRecord, host: string): Promise<void> {
+  await runOp(opKey(folderName(rec), host), async (p) => {
+    await copyToRemote([rec], host, p);
+    return { id: rec.id, resolved: '' };
+  });
+}
+
+/** 검색 결과의 Install — host(기본 installHostOf)에 받은 뒤 그 머신을 다시 로드해 설치본이 목록에 들어온다. 실패는 throw */
+export async function installItem(item: SourceItem, host = installHostOf(item)): Promise<void> {
   const src = sourceById(item.source);
   if (src === null) throw new Error(`unknown plugin source: ${item.source}`);
-  const r = await runOp(item.id, (p) => src.install(item, p));
-  await loadPlugins();
-  notify('info', `Installed ${r.id} (${r.resolved}).`);
+  const r = await runOp(opKey(item.id, host), (p) => src.install(item, host, p));
+  await reloadAt(host);
+  notify('info', `Installed ${r.id} (${r.resolved})${host !== '' ? ` on ${host}` : ''}.`);
 }
 
 /** 설치본을 같은 자리의 다른 버전(검색 결과)으로 바꾼다 — relay install 이 이전 설치가 놓은 파일만 갈아 끼우고 플러그인이 만든 파일
@@ -252,8 +288,8 @@ export async function switchVersion(rec: PluginRecord, item: SourceItem): Promis
   const src = sourceById(item.source);
   if (src === null) throw new Error(`unknown plugin source: ${item.source}`);
   const name = folderName(rec);
-  const r = await runOp(name, (p) => src.install(item, p));
-  await loadPlugins();
+  const r = await runOp(opKey(name, rec.machine), (p) => src.install(item, rec.machine, p));
+  await reloadAt(rec.machine);
   notify('info', `${name} is now ${item.version} (${r.resolved}).`);
 }
 
@@ -262,38 +298,40 @@ export async function updatePlugin(rec: PluginRecord): Promise<void> {
   const src = sourceOf(rec);
   if (src === null) return;
   const name = folderName(rec);
-  const r = await runOp(name, (p) => src.update(name, p));
+  const r = await runOp(opKey(name, rec.machine), (p) => src.update(name, rec.machine, p));
   if (r.unchanged) {
-    rec.source = (await src.check(name, false)).record; // 방금 확인 시각을 적었으니 relay 는 출처에 묻지 않는다
+    rec.source = (await src.check(name, false, rec.machine)).record; // 방금 확인 시각을 적었으니 relay 는 출처에 묻지 않는다
     notify('info', `${name} is up to date (${r.resolved}).`);
     return;
   }
-  await loadPlugins();
+  await reloadAt(rec.machine);
   notify('info', `Updated ${name} to ${r.resolved}.`);
 }
 
-/** 새 버전 확인. name 이 있으면 그 플러그인만 바로 묻고(사용자 요청) 결과를 알린다. 없으면 출처 설치본 전부를 relay 의 간격으로
- *  (github 6시간, local·remote 매번) — 이번에 새로 찾은 업데이트(직전 기록에 없던 버전)만 한 건으로 알린다 (loadPlugins 끝에서 부른다) */
-export async function checkSourceUpdates(name?: string): Promise<void> {
+/** 새 버전 확인. only 가 있으면 그 설치본만 바로 묻고(사용자 요청) 결과를 알린다. 없으면 출처 설치본 전부(이 PC·로드한 원격, machine 이
+ *  있으면 그 머신 것만)를 relay 의 간격으로 (github 6시간, local·remote 매번) — 이번에 새로 찾은 업데이트(직전 기록에 없던 버전)만 한 건으로
+ *  알린다 (로드 끝에서 부른다) */
+export async function checkSourceUpdates(only?: PluginRecord, machine?: string): Promise<void> {
   const found: string[] = [];
-  for (const rec of plugins.list) {
+  const asked = only !== undefined;
+  for (const rec of only ? [only] : plugins.list.filter((r) => machine === undefined || r.machine === machine)) {
     const src = sourceOf(rec);
     const n = folderName(rec);
-    if (src === null || (name !== undefined && n !== name)) continue;
+    if (src === null) continue;
     try {
       const before = rec.source ? src.updateOf(rec.source) : null;
-      const { record, checked } = await src.check(n, name !== undefined);
+      const { record, checked } = await src.check(n, asked, rec.machine);
       rec.source = record;
       const up = src.updateOf(record);
-      if (name !== undefined) {
+      if (asked) {
         if (record.checkError) notify('warning', `Update check failed for ${n}: ${record.checkError}`);
         else if (up) notify('info', `Update available for ${n}: ${up}.`, { label: 'Update', run: () => void updatePlugin(rec).catch((e) => notify('error', `Update failed: ${errText(e)}`)) });
         else notify('info', `${n} is up to date (${record.resolved}).`);
       } else if (checked && up && up !== before) {
-        found.push(`${n} (${up})`); // 이미 알린 업데이트는 다시 알리지 않는다 (local·remote 는 로드마다 확인한다)
+        found.push(`${n}${rec.machine !== '' ? ` on ${rec.machine}` : ''} (${up})`); // 이미 알린 업데이트는 다시 알리지 않는다 (local·remote 는 로드마다 확인한다)
       }
     } catch (e) {
-      if (name !== undefined) notify('warning', `Update check failed for ${n}: ${errText(e)}`);
+      if (asked) notify('warning', `Update check failed for ${n}: ${errText(e)}`);
     }
   }
   if (found.length > 0) {
@@ -380,11 +418,13 @@ export function searchHits(query: string): SearchHit[] {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const hits: SearchHit[] = [];
-  for (const rec of plugins.list) {
+  const m = activeMachine();
+  const shown = plugins.list.filter((r) => r.machine === '' || r.machine === m); // 이 PC 와 활성 세션 원격의 설치본
+  for (const rec of shown) {
     const src = sourceOf(rec);
     const keys = [folderName(rec), ...(src && rec.source ? src.keys(rec.source) : [])];
     const score = scoreOf(q, rec.id === rec.dir ? folderName(rec) : rec.id, keys);
-    if (score > 0) hits.push({ key: `rec:${rec.dir}`, rec, score, exact: score === 100 });
+    if (score > 0) hits.push({ key: `rec:${rec.machine}:${rec.dir}`, rec, score, exact: score === 100 });
   }
   for (const b of plugins.bundled) {
     if (b.installed) continue; // 설치본으로 위에서 나온다
@@ -393,9 +433,11 @@ export function searchHits(query: string): SearchHit[] {
   }
   if (lookupState.query.toLowerCase() === q) {
     for (const item of lookupState.items) {
-      let h = hits.find((x) => x.rec?.id === item.id);
-      const rec = h ? undefined : plugins.list.find((r) => r.id === item.id);
-      if (rec) hits.push((h = { key: `rec:${rec.dir}`, rec, score: 0, exact: false }));
+      // 같은 id 의 설치본 — 그 결과를 설치할 머신의 것 (workspace 를 원격 세션에서 보면 그 원격의 설치본)
+      const host = installHostOf(item);
+      let h = hits.find((x) => x.rec?.id === item.id && x.rec.machine === host);
+      const rec = h ? undefined : shown.find((r) => r.id === item.id && r.machine === host);
+      if (rec) hits.push((h = { key: `rec:${rec.machine}:${rec.dir}`, rec, score: 0, exact: false }));
       if (h) Object.assign(h, { score: 100, exact: true, found: foundOn(h.rec!, item) });
       else hits.push({ key: `${item.source}:${item.title}`, item, score: 100, exact: true });
     }

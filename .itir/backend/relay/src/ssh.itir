@@ -100,31 +100,23 @@ export class Spare {
 export class Enter {
   role: Spares.enter 의 가드 — drop 이 곧 leave (active -= 1, 0 이면 idle 시각 기록 + 만료 태스크 예약). relay 의 어느 반환 경로든 놓치지 않는다
 }
-export fn ensure_remote_backend(host, plugin_id, local) -> remote_path {
-  role: 플러그인 폴더의 하위 폴더(기본 backend/, ticket plugin-fetch-deploy 부터 /plugins/deploy 의 sub — 받은 플랫폼별 바이너리 폴더) 원격 배치 (와이어 v30, ticket plugin-apps — v33 부터 앱은 serviceStart 의 cwd, ws decision/plugin-architecture "원격 배치") — 헬퍼(ensure_remote_bin)와 같은 내용 해시 폴더 `$HOME/.cache/<SLUG>/plugins/<플러그인 id>/<해시>/`. dir_hash 로 해시(상대 경로·모드·내용의 sha256 앞 16자)를 얻고, exec 하나로 존재 검사(`cd 해시폴더 && pwd -P || echo MISSING` — 있으면 절대 경로를 바로 받는다)한 뒤 없을 때만 write_tar 로 tar 를 ssh stdin 에 흘려(메모리에 만들지 않는다 — 받은 바이너리 폴더는 400MB, ticket plugin-fetch-deploy) deploy_cmd 로 임시 폴더(.$$)에 풀고 끝 표식을 확인한 뒤 mv (동시 접속 둘이 반쯤 풀린 폴더를 보지 않게). 런타임(node·python)은 원격에 있어야 한다. 반환은 원격 절대 경로 — 데몬 serviceStart(와이어 v33) 의 cwd. 앱 start 때마다 부른다 (2026-09-24 권장안: 로드 때 전부가 아니라 쓰는 앱만, 코드 변경은 다음 start 에 반영). host 는 host_ok, id 는 영숫자·-·_·. 만
+export fn command(host) -> Command {
+  role: 플러그인 원격 작업(rplugins — 원격 설치 폴더의 목록·파일·놓기·제거·받기, ticket plugin-placement-local-remote)의 ssh 명령 골격 — host_ok, ConnectTimeout=10(exec 와 같다), 고정 저장본 옵션. 원격 명령(`sh -s` 또는 tar 를 받는 `sh -c '<스크립트>'`)은 호출자가 붙인다
 }
-class Entry {
+export class Entry {
   role: 올릴 항목 하나 — 상대 경로, 실제 경로, 메타데이터(심링크는 대상의 것)
 }
-fn deploy_cmd(dir, hash) -> command {
-  role: 폴더 업로드 원격 명령 — stdin 의 tar 를 임시 폴더(.$$)에 풀고, 마지막 항목인 끝 표식(DONE_MARK, 내용 = 폴더 해시)이 온전할 때만 표식을 지우고 dir 로 옮겨 절대 경로(pwd -P)를 찍는다. tar 는 항목 경계에서 끊긴 스트림을 오류 없이 받으므로(GNU tar exit 0) 표식이 스트림이 끝까지 왔다는 유일한 증거다 — 요청이 끊기면 핸들러 future 가 drop 돼 헬퍼 업로드와 같은 꼴로 stdin 이 닫힌다 (ticket remote-attach-drop-clean-fails). 표식이 없거나 tar 가 실패하면 임시 폴더를 지우고 실패
-}
-// 업로드 끝 표식 파일 이름 — write_tar 가 마지막 항목으로 싣고 deploy_cmd 가 확인 뒤 지운다
-val DONE_MARK
-fn walk_dir(root) -> Entry[] {
-  role: 폴더 아래 파일·폴더를 경로순으로 (같은 내용은 같은 바이트·같은 해시). 심링크는 대상으로 따라간다(폴더면 안으로, 깊이 32 상한 — 순환 방지), .git 은 건너뛴다
+// 업로드 끝 표식 파일 이름 — write_tar 가 마지막 항목으로 싣고 받는 스크립트(rplugins 의 놓기·받기)가 내용을 확인 뒤 지운다. tar 는 항목 경계에서 끊긴 스트림을 오류 없이 받으므로(GNU tar exit 0) 표식이 스트림이 끝까지 왔다는 유일한 증거다 (ticket remote-attach-drop-clean-fails)
+export val DONE_MARK
+export fn walk_dir(root) -> Entry[] {
+  role: 폴더 아래 파일·폴더를 경로순으로 (같은 내용은 같은 바이트). 심링크는 대상으로 따라간다(폴더면 안으로, 깊이 32 상한 — 순환 방지), .git 은 건너뛴다
 }
 fn mode_of(entry) -> mode {
   role: tar 에 실을 모드 — unix 는 파일 시스템 권한(& 0o777). Windows relay 는 실행 비트가 없어 폴더 755, 파일은 내용이 ELF(\x7fELF)나 `#!` 로 시작하면 755 그 밖 644 (ticket plugin-fetch-deploy — 호스트 Windows 가 받아 둔 Linux 바이너리·스크립트를 원격에서 바로 실행. slcode zip 대조: 실행 비트 5개 전부 맞음, #! 달린 .js 등 14개가 더 755)
 }
-// 폴더 → (메타데이터 서명, 내용 해시) 캐시 — 카드를 열 때마다 deploy 가 불리는데 받은 바이너리 폴더는 200MB 를 넘어 매번 다 읽을 수 없다 (ticket plugin-fetch-deploy, harness 요청). 서명은 상대 경로·폴더 여부·크기·mtime(+unix 모드) — 받기가 폴더를 맞바꾸거나 앱 backend/ 를 고치면 저절로 무효
-val HASHES
-fn dir_hash(root) -> entries_and_hash {
-  role: walk_dir + 서명 비교 — 같으면 캐시된 해시, 다르면 파일을 스트리밍으로 읽어(io::copy → hasher, 메모리에 올리지 않음) 해시 계산 후 캐시
+export fn write_tar(w, entries, mark) -> bytes {
+  role: 항목들을 ustar 스트림으로 w(ssh stdin)에 흘린다 (외부 tar 없이 — Windows relay 도 같은 코드). 파일은 조각으로 복사해 메모리에 올리지 않고, 헤더 뒤 512 배수로 채운다. 올리는 중에 크기가 바뀌면 에러. 마지막 항목은 업로드 끝 표식 DONE_MARK(내용 = mark — 업로드마다 고유한 값), 그 뒤 tar 끝인 빈 블록 둘. 반환은 보낸 바이트 수
 }
-fn write_tar(w, entries, mark) -> bytes {
-  role: 항목들을 ustar 스트림으로 w(ssh stdin)에 흘린다 (외부 tar 없이 — Windows relay 도 같은 코드). 파일은 조각으로 복사해 메모리에 올리지 않고, 헤더 뒤 512 배수로 채운다. 올리는 중에 크기가 바뀌면 에러. 마지막 항목은 업로드 끝 표식 DONE_MARK(내용 = mark, 폴더 해시), 그 뒤 tar 끝인 빈 블록 둘. 반환은 보낸 바이트 수. 원격에 없을 때만 부른다
-}
-fn tar_header(rel, mode, is_dir, size) -> header {
-  role: ustar 헤더 하나(512B, mtime 0 — 재현 가능한 바이트). 100자 넘는 이름은 prefix(155)/name(100)로 가른다, 못 가르면 에러
+fn tar_header(rel, mode, is_dir, size, mtime) -> header {
+  role: ustar 헤더 하나(512B, mtime 은 원본 파일의 것 — 원격 설치본이 이 PC 의 것과 같은 시각). 100자 넘는 이름은 prefix(155)/name(100)로 가른다, 못 가르면 에러
 }

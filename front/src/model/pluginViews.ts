@@ -7,28 +7,34 @@
 // 깨운 뒤 다시 찾는다. 카드로 열기는 덱 모델(card-hierarchy) 위 — editors.openCardInDeck.
 // 설정값은 plugin-storage 의 `$settings` 키(사용자 확정 2026-09-24, 추가 와이어 없음). 명령은 commands.ts 감싸기(키바인딩 없음).
 // 등록 해제는 plugin.onPluginDeactivate 훅 — plugin.ts 와 순환 import 라 훅 부착은 첫 create*Api 호출 때(ensureHooked) 한다.
-import { reactive } from '@vue/reactivity';
+// 머신별 인스턴스 (ticket plugin-placement-local-remote): 등록부는 인스턴스 키(이 PC 는 id, 원격은 `id@host`)로 나뉘고, 보이는 것은 그
+// 세션의 머신에서 켜지는 인스턴스의 것이다 (plugin.instanceKey) — 탭·카드는 자기 세션, 사이드바·팔레트·설정 절은 활성 세션. 탭의 pluginId 와
+// 사이드바 뷰릿 id 는 머신과 무관해서 세션을 바꾸면 같은 자리에 그 머신의 인스턴스가 그린다.
+import { reactive, watch } from '@vue/reactivity';
 import type {
   NotifyAction, OpenViewOpts, PluginCommands, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, Severity, SettingItem, SettingsSection, SidebarItem,
 } from '../../../plugin-api';
-import { createStorage, onPluginDeactivate, plugins } from './plugin';
-import { ctx } from './ctx';
+import { activeMachine, createStorage, inScope, instanceKey, machineOf, onPluginDeactivate, plugins, recordOf, scopeSessions, sessionFor, type PluginRecord } from './plugin';
+import { activeCtx, ctx } from './ctx';
+import type { SessionCtx } from './session';
 import { wakePlugins } from './pluginBus';
-import { baseName, editors, insertTab, openCardInDeck, setActiveCard, setActiveTab, setViewOpener, type PluginTab, type Tab, type TabHolder } from './editors';
+import { baseName, editors, setViewOpener, type PluginTab, type Tab, type TabHolder } from './editors';
 import { registerCommand, unregisterCommands } from './commands';
 import { globToRegExp } from './glob';
 import { showViewlet, workbench } from './workbench';
 import { errText, notify } from './notifications';
 import { pushCardNotice, type CardNotice, type CardNoticeAction } from './terminal';
-import { activateSession, sessionCtxOf, sessions } from './sessions';
+import { activateSession, allSessionCtxs, sessionCtxOf, sessions } from './sessions';
 
 // ---- 뷰 레지스트리
 
-/** pluginId → viewId → 정의. 반응형 — PluginView 슬롯이 정의 도착을 지켜본다 (복원된 탭이 플러그인 로드 전에 먼저 선다) */
+/** 인스턴스 키 → viewId → 정의. 반응형 — PluginView 슬롯이 정의 도착을 지켜본다 (복원된 탭이 플러그인 로드 전에 먼저 선다) */
 export const viewRegistry = reactive(new Map<string, Map<string, PluginViewDef>>());
 
-export function viewDef(pluginId: string, viewId: string): PluginViewDef | undefined {
-  return viewRegistry.get(pluginId)?.get(viewId);
+/** 그 머신의 세션에서 pluginId 의 뷰 정의 — 그 머신에서 켜지는 인스턴스의 것 */
+export function viewDef(pluginId: string, viewId: string, machine: string): PluginViewDef | undefined {
+  const key = instanceKey(pluginId, machine);
+  return key === null ? undefined : viewRegistry.get(key)?.get(viewId);
 }
 
 /** 탭 id 규칙 — 'plugin:'+pluginId+'/'+viewId(+':'+key). key 없는 뷰는 창에 하나 */
@@ -36,10 +42,12 @@ export function pluginTabId(pluginId: string, viewId: string, key?: string): str
   return `plugin:${pluginId}/${viewId}${key !== undefined ? `:${key}` : ''}`;
 }
 
-function viewFor(path: string): { pluginId: string; viewId: string } | null {
-  for (const [pluginId, views] of viewRegistry) {
+function viewFor(path: string, machine: string): { pluginId: string; viewId: string } | null {
+  for (const [key, views] of viewRegistry) {
+    const rec = recordOf(key);
+    if (rec === undefined || instanceKey(rec.id, machine) !== key) continue;
     for (const [viewId, def] of views) {
-      if (def.files?.some((g) => globToRegExp(g).test(path))) return { pluginId, viewId };
+      if (def.files?.some((g) => globToRegExp(g).test(path))) return { pluginId: rec.id, viewId };
     }
   }
   return null;
@@ -65,20 +73,30 @@ function findTab(id: string, groups = editors.groups): TabLoc | null {
   return null;
 }
 
-function activateLoc(loc: TabLoc): void {
-  if (loc.hostTabId !== undefined) setActiveCard(loc.groupId, loc.hostTabId, loc.tab.id);
-  else setActiveTab(loc.groupId, loc.tab.id);
+/** 열린 같은 id 의 탭·카드 — sessions 순서로 각 세션의 그룹·카드 목록에서 찾는다 (openView 가 새로 열기 전에) */
+function findOpen(id: string, sessions: SessionCtx[]): { loc: TabLoc; at: SessionCtx } | null {
+  for (const c of sessions) {
+    const loc = findTab(id, c.editors.editors.groups);
+    if (loc !== null) return { loc, at: c };
+  }
+  return null;
 }
 
-/** 뷰 열기 — 같은 id(뷰 + key)의 탭·카드가 있으면 활성화만(state 가 주어지면 갱신). 없으면 탭(기본) 또는 덱의 카드로 */
-export function openView(pluginId: string, viewId: string, state?: unknown, opts?: OpenViewOpts & { title?: string }): void {
-  const def = viewDef(pluginId, viewId);
+function activateLoc(loc: TabLoc, at: SessionCtx): void {
+  if (loc.hostTabId !== undefined) at.editors.setActiveCard(loc.groupId, loc.hostTabId, loc.tab.id);
+  else at.editors.setActiveTab(loc.groupId, loc.tab.id);
+}
+
+/** 뷰 열기 — 같은 id(뷰 + key)의 탭·카드가 at(·others) 에 있으면 그 세션 안에서 활성화만(state 가 주어지면 갱신). 없으면 at 에 탭(기본)
+ *  또는 덱의 카드로. at 은 기본 활성 세션 — 플러그인 api 는 그 인스턴스의 세션을 준다 (createViewsApi) */
+export function openView(pluginId: string, viewId: string, state?: unknown, opts?: OpenViewOpts & { title?: string }, at: SessionCtx = ctx(), others: SessionCtx[] = []): void {
+  const def = viewDef(pluginId, viewId, machineOf(at));
   if (def === undefined) throw new Error(`plugin "${pluginId}" has no view "${viewId}"`);
   const id = pluginTabId(pluginId, viewId, opts?.key);
-  const existing = findTab(id);
-  if (existing !== null) {
-    if (state !== undefined && existing.tab.kind === 'plugin') existing.tab.state = state;
-    activateLoc(existing);
+  const open = findOpen(id, [at, ...others]);
+  if (open !== null) {
+    if (state !== undefined && open.loc.tab.kind === 'plugin') open.loc.tab.state = state;
+    activateLoc(open.loc, open.at);
     return;
   }
   const tab: PluginTab = {
@@ -86,20 +104,16 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
     pluginId, viewId, ...(state !== undefined ? { state } : {}), ...(def.icon !== undefined ? { icon: def.icon } : {}),
   };
   if (opts?.as === 'card') {
-    // 보존 card (ticket deck-card-model) — 덱에 앉힌 뒤 상태 보관소에 등록한다 (같은 deck 을 연 모든 자리에 나타난다)
+    // 보존 card (ticket deck-card-model) — 덱에 앉으면 덱 모델이 card.added 를 듣고 상태 보관소에 등록한다 (같은 deck 을 연 모든 자리에 나타난다)
     if (opts.preserve) tab.preserve = true;
-    if (!(opts.near !== undefined && openNear(tab, opts.near))) openCardInDeck(tab, opts.deck);
-    if (opts.preserve) {
-      const placed = findTab(id);
-      if (placed?.tab.kind === 'plugin') ctx().decks.preservePluginCard(placed.tab, opts.key);
-    }
-  } else insertTab(tab);
+    if (!(opts.near !== undefined && openNear(tab, opts.near, at))) at.editors.openCardInDeck(tab, opts.deck);
+  } else at.editors.insertTab(tab);
 }
 
 /** 요청자 카드(VerbContext.tmux) 옆에 뒤에서 — 내장 card.new 와 같은 자리 찾기 (terminals.list → hostTabFor), addCard quiet 라
- *  요청자 화면을 빼앗지 않는다. 그 카드가 이 창의 탭에 없으면 false (deck 규칙으로) */
-function openNear(tab: PluginTab, near: string): boolean {
-  const { terminals, editors: ed } = ctx();
+ *  요청자 화면을 빼앗지 않는다. 그 카드가 세션 at 의 탭에 없으면 false (deck 규칙으로) */
+function openNear(tab: PluginTab, near: string, at: SessionCtx): boolean {
+  const { terminals, editors: ed } = at;
   const mine = terminals.terminals.list.find((t) => t.tmux?.id === near);
   const place = mine ? terminals.hostTabFor(mine.id) : null;
   return place !== null && ed.addCard(place.tabId, tab, { groupId: place.groupId, quiet: true });
@@ -107,10 +121,10 @@ function openNear(tab: PluginTab, near: string): boolean {
 
 /** files glob 이 맞는 뷰로 path 를 연다 (탭, state {path}, key path) — editors.openFile 의 훅이자 api.views.openFor */
 export async function openViewFor(path: string): Promise<boolean> {
-  let hit = viewFor(path);
+  let hit = viewFor(path, activeMachine());
   if (hit === null) {
     await wakePlugins(`file:${path}`);
-    hit = viewFor(path);
+    hit = viewFor(path, activeMachine());
   }
   if (hit === null) return false;
   openView(hit.pluginId, hit.viewId, { path }, { key: path, title: baseName(path) });
@@ -121,17 +135,25 @@ setViewOpener(openViewFor);
 // ---- 사이드바 뷰릿
 
 export interface PluginSidebarEntry extends SidebarItem {
-  /** ViewletId — 'plugin:'+pluginId+'/'+id */
+  /** ViewletId — 'plugin:'+pluginId+'/'+id. 머신과 무관 — 세션을 바꾸면 같은 뷰릿에 그 머신의 인스턴스 항목이 보인다 */
   viewletId: `plugin:${string}`;
   pluginId: string;
+  /** 등록한 인스턴스 키 (ticket plugin-placement-local-remote) */
+  key: string;
   id: string;
   badge?: string | number | null;
 }
-/** 액티비티바가 그리는 플러그인 항목 (등록 순) */
+/** 플러그인 항목 — 인스턴스마다 (등록 순) */
 export const sidebarItems = reactive([] as PluginSidebarEntry[]);
 
+/** 활성 세션에서 보이는 항목 — 그 머신에서 켜지는 인스턴스의 것 */
+function visibleItems(): PluginSidebarEntry[] {
+  const m = activeMachine();
+  return sidebarItems.filter((s) => instanceKey(s.pluginId, m) === s.key);
+}
+
 export function sidebarEntry(viewletId: string): PluginSidebarEntry | undefined {
-  return sidebarItems.find((s) => s.viewletId === viewletId);
+  return visibleItems().find((s) => s.viewletId === viewletId);
 }
 
 // 액티비티바의 플러그인 항목 순서 (사용자 요청 2026-09-24) — 사용자가 끌어 바꾸고, 세션·워크스페이스 무관 창 단위라 localStorage.
@@ -147,13 +169,13 @@ function loadOrder(): string[] {
 }
 const sidebarOrder = reactive({ ids: loadOrder() });
 
-/** 액티비티바가 그리는 순서의 플러그인 항목 */
+/** 액티비티바가 그리는 순서의 플러그인 항목 (활성 세션에서 보이는 것) */
 export function orderedSidebarItems(): PluginSidebarEntry[] {
   const rank = (s: PluginSidebarEntry): number => {
     const i = sidebarOrder.ids.indexOf(s.viewletId);
     return i === -1 ? sidebarOrder.ids.length + sidebarItems.indexOf(s) : i;
   };
-  return [...sidebarItems].sort((a, b) => rank(a) - rank(b));
+  return visibleItems().sort((a, b) => rank(a) - rank(b));
 }
 
 /** 항목 id 를 before(뷰릿 id) 앞으로, null 이면 맨 뒤로 — 순서를 저장한다 */
@@ -169,13 +191,21 @@ export function moveSidebarItem(id: string, before: string | null): void {
 
 export interface PluginSettingsEntry {
   pluginId: string;
+  /** 등록한 인스턴스 키 — 값은 id 단위로 이 PC 에 하나라 같은 플러그인의 인스턴스들이 함께 쓴다 */
+  key: string;
   section: SettingsSection;
   /** 저장된 값 (plugin-storage `$settings`) — 없는 키는 항목 default */
   values: Record<string, unknown>;
   loaded: boolean;
 }
-/** 설정 탭이 그리는 플러그인 절 (등록 순) */
+/** 플러그인 절 — 인스턴스마다 (등록 순) */
 export const settingsSections = reactive([] as PluginSettingsEntry[]);
+
+/** 설정 탭이 그리는 절 — 활성 세션에서 켜지는 인스턴스의 것 */
+export function visibleSettingsSections(): PluginSettingsEntry[] {
+  const m = activeMachine();
+  return settingsSections.filter((s) => instanceKey(s.pluginId, m) === s.key);
+}
 const settingsListeners = new Map<string, Set<(key: string, value: unknown) => void>>();
 const SETTINGS_KEY = '$settings';
 
@@ -188,17 +218,18 @@ export function pluginSettingValue(entry: PluginSettingsEntry, key: string): unk
   return key in entry.values ? entry.values[key] : itemDefault(entry.section.items.find((i) => i.key === key));
 }
 
-/** 설정 탭의 변경 — 저장하고 플러그인 onChange 에 알린다 */
+/** 설정 탭의 변경 — 저장하고 플러그인 onChange 에 알린다. 값은 id 단위라 같은 플러그인의 다른 머신 인스턴스에도 알린다 */
 export async function setPluginSetting(pluginId: string, key: string, value: unknown): Promise<void> {
-  const entry = settingsSections.find((s) => s.pluginId === pluginId);
-  if (entry === undefined) return;
-  entry.values = { ...entry.values, [key]: value };
+  const entries = settingsSections.filter((s) => s.pluginId === pluginId);
+  if (entries.length === 0) return;
+  const values = { ...entries[0].values, [key]: value };
+  for (const e of entries) e.values = values;
   try {
-    await createStorage(pluginId).set(SETTINGS_KEY, entry.values);
+    await createStorage(pluginId).set(SETTINGS_KEY, values);
   } catch (e) {
     notify('error', `Plugin "${pluginId}" settings: ${errText(e)}`);
   }
-  for (const fn of settingsListeners.get(pluginId) ?? []) fn(key, value);
+  for (const e of entries) for (const fn of settingsListeners.get(e.key) ?? []) fn(key, value);
 }
 
 async function loadSettings(entry: PluginSettingsEntry): Promise<void> {
@@ -273,60 +304,86 @@ export function notifyFromPlugin(pluginId: string, severity: Severity, message: 
 
 // ---- 등록 해제 (deactivate) — plugin.ts 와 순환 import 라 모듈 평가 때가 아니라 첫 api 조립 때 붙인다
 
+/** 보고 있던 플러그인 뷰릿이 활성 세션에서 안 보이면 탐색기로 — 재로드면 곧 다시 등록되지만 빈 사이드바를 잠깐이라도 남기지 않는다.
+ *  세션을 바꿔 그 머신에 그 플러그인이 없을 때도 같다 */
+function leaveHiddenViewlet(): void {
+  if (workbench.activeViewlet.startsWith('plugin:') && sidebarEntry(workbench.activeViewlet) === undefined) showViewlet('explorer');
+}
+
 let hooked = false;
 function ensureHooked(): void {
   if (hooked) return;
   hooked = true;
-  onPluginDeactivate((id) => {
-    viewRegistry.delete(id);
-    for (let i = sidebarItems.length - 1; i >= 0; i--) if (sidebarItems[i].pluginId === id) sidebarItems.splice(i, 1);
-    // 그 플러그인의 뷰릿을 보고 있었으면 탐색기로 — 재로드면 곧 다시 등록되지만 빈 사이드바를 잠깐이라도 남기지 않는다
-    if (workbench.activeViewlet.startsWith(`plugin:${id}/`)) showViewlet('explorer');
-    for (let i = settingsSections.length - 1; i >= 0; i--) if (settingsSections[i].pluginId === id) settingsSections.splice(i, 1);
-    settingsListeners.delete(id);
-    settingsLoads.delete(id);
-    unregisterCommands((c) => c.id.startsWith(`${id}.`));
+  onPluginDeactivate((key) => {
+    viewRegistry.delete(key);
+    for (let i = sidebarItems.length - 1; i >= 0; i--) if (sidebarItems[i].key === key) sidebarItems.splice(i, 1);
+    leaveHiddenViewlet();
+    for (let i = settingsSections.length - 1; i >= 0; i--) if (settingsSections[i].key === key) settingsSections.splice(i, 1);
+    settingsListeners.delete(key);
+    settingsLoads.delete(key);
+    for (const [id, byKey] of pluginCommands) {
+      byKey.delete(key);
+      if (byKey.size === 0) {
+        pluginCommands.delete(id);
+        unregisterCommands((c) => c.id === id);
+      }
+    }
   });
+  watch(() => activeMachine(), leaveHiddenViewlet);
 }
 
 // ---- api 조립 (plugin.ts createApi)
 
-export function createViewsApi(pluginId: string): PluginViews {
+/** 이 창에서 그 tmux 터미널이 든 세션 (views.open 의 near) */
+function sessionWithTerminal(tmux: string): SessionCtx | null {
+  return allSessionCtxs().find((c) => c.terminals.terminals.list.some((t) => t.tmux?.id === tmux)) ?? null;
+}
+
+export function createViewsApi(rec: PluginRecord): PluginViews {
   ensureHooked();
   return {
     register(id, def) {
       if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(id)) throw new Error(`invalid view id "${id}"`);
-      const views = viewRegistry.get(pluginId) ?? new Map<string, PluginViewDef>();
+      const views = viewRegistry.get(rec.key) ?? new Map<string, PluginViewDef>();
       views.set(id, def);
-      viewRegistry.set(pluginId, views);
+      viewRegistry.set(rec.key, views);
     },
+    // 대상 세션 (ticket plugin-placement-local-remote, harness 요청) — workspace 인스턴스는 near 가 있으면 그 터미널의 세션(그 인스턴스가
+    // 켜지는 곳이면, 배경 세션이어도), 아니면 sessionFor(활성 세션이 그 머신이면 활성, 아니면 그 머신의 세션). 같은 key 의 탭·카드는 그
+    // 머신의 세션들에서 찾아 그 자리에서 활성화한다 — near 로 연 뒤 같은 key 로 다시 여는 활성화가 다른 세션에 사본을 만들지 않게.
+    // ui 인스턴스는 종전대로 활성 세션
     open(id, state, opts) {
-      openView(pluginId, id, state, opts);
+      const near = rec.type === 'workspace' && opts?.near !== undefined ? sessionWithTerminal(opts.near) : null;
+      const at = near !== null && inScope(rec.key, near) ? near : sessionFor(rec);
+      const others = rec.type === 'workspace' ? scopeSessions(rec.key).filter((c) => c !== at) : [];
+      openView(rec.id, id, state, opts, at, others);
     },
     openFor: openViewFor,
   };
 }
 
-export function createSidebarApi(pluginId: string): PluginSidebar {
+export function createSidebarApi(rec: PluginRecord): PluginSidebar {
   ensureHooked();
+  const mine = (id: string): PluginSidebarEntry | undefined => sidebarItems.find((s) => s.key === rec.key && s.id === id);
   return {
     register(id, item) {
-      const viewletId = `plugin:${pluginId}/${id}` as const;
-      const entry: PluginSidebarEntry = { ...item, viewletId, pluginId, id };
-      const i = sidebarItems.findIndex((s) => s.viewletId === viewletId);
-      if (i === -1) sidebarItems.push(entry);
-      else sidebarItems[i] = { ...entry, badge: sidebarItems[i].badge };
+      const viewletId = `plugin:${rec.id}/${id}` as const;
+      const entry: PluginSidebarEntry = { ...item, viewletId, pluginId: rec.id, key: rec.key, id };
+      const prev = mine(id);
+      if (prev === undefined) sidebarItems.push(entry);
+      else sidebarItems[sidebarItems.indexOf(prev)] = { ...entry, badge: prev.badge };
     },
     setBadge(id, badge) {
-      const s = sidebarEntry(`plugin:${pluginId}/${id}`);
+      const s = mine(id);
       if (s) s.badge = badge;
     },
   };
 }
 
-export function createSettingsApi(pluginId: string): PluginSettings {
+export function createSettingsApi(rec: PluginRecord): PluginSettings {
   ensureHooked();
-  const entryOf = (): PluginSettingsEntry | undefined => settingsSections.find((s) => s.pluginId === pluginId);
+  const key = rec.key;
+  const entryOf = (): PluginSettingsEntry | undefined => settingsSections.find((s) => s.key === key);
   return {
     register(section) {
       const prev = entryOf();
@@ -334,37 +391,56 @@ export function createSettingsApi(pluginId: string): PluginSettings {
         prev.section = section;
         return;
       }
-      const entry: PluginSettingsEntry = { pluginId, section, values: {}, loaded: false };
+      const entry: PluginSettingsEntry = { pluginId: rec.id, key, section, values: {}, loaded: false };
       settingsSections.push(entry);
-      settingsLoads.set(pluginId, loadSettings(settingsSections[settingsSections.length - 1]));
+      settingsLoads.set(key, loadSettings(settingsSections[settingsSections.length - 1]));
     },
-    async get<T>(key: string): Promise<T | undefined> {
-      await settingsLoads.get(pluginId);
+    async get<T>(k: string): Promise<T | undefined> {
+      await settingsLoads.get(key);
       const entry = entryOf();
       if (entry === undefined) throw new Error('settings.register(section) must be called first');
-      return pluginSettingValue(entry, key) as T | undefined;
+      return pluginSettingValue(entry, k) as T | undefined;
     },
     onChange(fn) {
-      const set = settingsListeners.get(pluginId) ?? new Set();
+      const set = settingsListeners.get(key) ?? new Set();
       set.add(fn);
-      settingsListeners.set(pluginId, set);
+      settingsListeners.set(key, set);
     },
   };
 }
 
-export function createCommandsApi(pluginId: string): PluginCommands {
+/** 팔레트 명령 id(`<pluginId>.<명령 id>`) → 인스턴스 키 → 실행 — 같은 플러그인의 머신별 인스턴스가 같은 명령을 등록한다. 팔레트에는 하나로
+ *  보이고, 실행은 활성 세션에서 켜지는 인스턴스의 것 (없으면 숨는다) */
+const pluginCommands = new Map<string, Map<string, () => void>>();
+
+export function createCommandsApi(rec: PluginRecord): PluginCommands {
   ensureHooked();
   return {
     register(cmd) {
-      registerCommand({ id: `${pluginId}.${cmd.id}`, title: cmd.title, run: cmd.run });
+      const id = `${rec.id}.${cmd.id}`;
+      const byKey = pluginCommands.get(id) ?? new Map<string, () => void>();
+      byKey.set(rec.key, cmd.run);
+      pluginCommands.set(id, byKey);
+      const pick = (): (() => void) | undefined => [...byKey].find(([k]) => inScope(k, activeCtx.value))?.[1];
+      registerCommand({ id, title: cmd.title, run: () => pick()?.(), when: () => pick() !== undefined });
     },
   };
 }
 
-/** 뷰 슬롯이 그리는 안내 — 플러그인 상태로 사유를 고른다 (활성 세션 무관, 플러그인은 전역) */
-export function missingViewNote(pluginId: string, viewId: string): string {
-  const rec = plugins.list.find((p) => p.id === pluginId);
+/** 이 PC 에만 설치되어 그 원격 머신의 세션에서 꺼진 workspace 플러그인 — 뷰 슬롯이 Install on <원격> 을 띄운다. 켜져 있는 것만
+ *  (꺼짐은 id 단위라 복사해도 꺼져 있다 — 알림·Plugins 뷰와 같은 규칙), 로드 중이면 그 원격의 설치본을 아직 모르므로 없음 */
+export function missingOnRemote(pluginId: string, machine: string): PluginRecord | null {
+  if (machine === '' || plugins.loading || instanceKey(pluginId, machine) !== null) return null;
+  return plugins.list.find((p) => p.id === pluginId && p.machine === '' && p.type === 'workspace' && p.status !== 'disabled' && p.status !== 'error') ?? null;
+}
+
+/** 뷰 슬롯이 그리는 안내 — 그 머신(뷰의 세션)에서 켜지는 인스턴스의 상태로 사유를 고른다 */
+export function missingViewNote(pluginId: string, viewId: string, machine: string): string {
+  const key = instanceKey(pluginId, machine);
+  const rec = key === null ? undefined : (plugins.list.find((p) => p.key === key) ?? recordOf(key));
   if (plugins.loading) return 'Loading plugins…';
+  if (missingOnRemote(pluginId, machine) !== null) return `Plugin "${pluginId}" is not installed on ${machine}.`;
+  // 어느 머신에도 없으면 유형을 몰라 설치할 머신을 적지 않는다
   if (rec === undefined) return `Plugin "${pluginId}" is not installed.`;
   if (rec.status === 'disabled') return `Plugin "${pluginId}" is disabled. Enable it in the Plugins view.`;
   if (rec.status === 'error') return `Plugin "${pluginId}" failed to load: ${rec.error ?? 'unknown error'}`;

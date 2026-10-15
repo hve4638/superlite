@@ -126,10 +126,12 @@ export function createDecks(
     } else if (ev.type === 'card') {
       store.cards.set(ev.card.id, ev.card);
       registering.delete(ev.card.id);
+      if (moving.get(ev.card.id) === ev.card.deck) moving.delete(ev.card.id);
       syncKey(ev.card.deck);
     } else if (ev.type === 'cardRemoved') {
       const card = store.cards.get(ev.card);
       store.cards.delete(ev.card);
+      moving.delete(ev.card);
       sharedLocal.delete(ev.card);
       for (const p of places()) for (const c of [...p.tab.cards.tabs]) if (sidOf(c) === ev.card) dropCard(p, c);
       if (ev.reason !== 'unpreserve') {
@@ -231,14 +233,15 @@ export function createDecks(
     for (const c of [...p.tab.cards.tabs]) {
       const sid = sidOf(c);
       // 이 deck 에 없는 보존 card 를 뺀다 — 등록 중인 것(방금 만든 터미널·플러그인 card)은 남긴다
-      if (sid !== undefined && !want.includes(sid) && !registering.has(sid) && (!store.cards.has(sid) || store.cards.get(sid)!.deck !== key)) dropCard(p, c);
+      if (sid !== undefined && !want.includes(sid) && !registering.has(sid) && moving.get(sid) !== key && (!store.cards.has(sid) || store.cards.get(sid)!.deck !== key)) dropCard(p, c);
     }
     if (!alive(p)) return;
     if (!deck) {
       delete p.tab.key;
       return;
     }
-    for (const id of want) if (!p.tab.cards.tabs.some((c) => sidOf(c) === id)) addFromStore(p, id);
+    // 다른 deck 으로 옮기는 중인 card 는 알림이 올 때까지 옛 deck 의 자리에 다시 붙이지 않는다
+    for (const id of want) if (!p.tab.cards.tabs.some((c) => sidOf(c) === id) && (moving.get(id) ?? key) === key) addFromStore(p, id);
     reorder(p.tab, want);
     // 이름·multi·연동 (와이어 v36) — 보존 card 의 표시 이름은 보관소 것. multi·unlinked 는 켜기만 (일방향)
     p.tab.deckName = deck.name;
@@ -253,6 +256,9 @@ export function createDecks(
   }
   /** 이 세션이 보관소에 등록 중인 card id — 응답·알림 전에 맞추기가 돌아도 빼지 않게 */
   const registering = new Set<string>();
+  /** 이 세션이 다른 deck 으로 옮기는 중인 card id → 목적 deck 열쇠 ('' = 열쇠를 받는 중). 그 deck 으로 옮겨졌다는 card 알림이 올 때
+   *  내린다 — 그 사이의 맞추기가 목적 자리에서 빼거나 옛 deck 의 자리에 다시 붙이지 않게 (다른 사유의 card 알림에는 내리지 않는다) */
+  const moving = new Map<string, string>();
 
   function alive(p: Place): boolean {
     return editorsM.editors.groups.some((g) => g.tabs.includes(p.tab));
@@ -390,15 +396,14 @@ export function createDecks(
     for (const g of editorsM.editors.groups) for (const t of g.tabs) if (t.kind === 'deck' && t.key === undefined) adopt({ groupId: g.id, tab: t });
   }
 
-  /** 플러그인 보존 card 등록 (views.open preserve) — id 를 여기서 만들어 먼저 탭에 적는다: 보관소 알림이 응답보다 먼저 와도 맞추기가
-   *  같은 card 로 알아본다 */
-  function preservePluginCard(card: PluginTab, viewKey?: string): void {
+  /** 플러그인 보존 card 등록 (views.open preserve — card.added 로 들어온 아직 id 없는 card) — id 를 여기서 만들어 먼저 탭에 적는다: 보관소
+   *  알림이 응답보다 먼저 와도 맞추기가 같은 card 로 알아본다. 뷰 key 는 탭 id(pluginTabId 꼴)의 꼬리 */
+  function preservePluginCard(p: Place, card: PluginTab): void {
     if (!store.live || !backend.storeCardAdd) return;
-    const p = places().find((x) => x.tab.cards.tabs.includes(card)) ?? deckPlaceOf(card);
-    if (!p) return;
-    const id = card.card ?? `c${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    const id = `c${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
     card.card = id;
-    const key = viewKey;
+    const base = `plugin:${card.pluginId}/${card.viewId}`;
+    const key = card.id.length > base.length ? card.id.slice(base.length + 1) : undefined;
     void register(p, card, id, 'plugin', {
       pluginId: card.pluginId, viewId: card.viewId, title: card.name,
       ...(key !== undefined ? { key } : {}), ...(card.state !== undefined ? { state: card.state } : {}), ...(card.icon !== undefined ? { icon: card.icon } : {}),
@@ -412,12 +417,6 @@ export function createDecks(
     if (!store.live || sid === undefined || !sc || !backend.storeCardUpdate) return;
     if (Object.entries(patch).every(([k, v]) => JSON.stringify(sc.desc[k]) === JSON.stringify(v))) return; // 같은 값이면 RPC 를 내지 않는다
     void backend.storeCardUpdate(sid, { desc: { ...sc.desc, ...patch } }).catch((e: unknown) => console.warn(`storeCardUpdate 실패: ${errText(e)}`));
-  }
-  function deckPlaceOf(card: Card): Place | null {
-    for (const g of editorsM.editors.groups) {
-      for (const t of g.tabs) if (t.kind === 'deck' && t.cards.tabs.includes(card)) return { groupId: g.id, tab: t };
-    }
-    return null;
   }
 
   // ---- 사용자 동작
@@ -513,22 +512,52 @@ export function createDecks(
     for (const c of local) emitLocal(c, deck, mode === 'remove' ? 'deck-close' : 'cleanup');
   }
 
-  /** 자리에서 보존 card 순서를 바꿨다 (카드 목록 끌기) — 보관소 순서를 이 자리의 순서로 고친다 */
-  async function pushOrder(groupId: number, tabId: string): Promise<void> {
-    const tab = editorsM.hostOf(tabId, groupId)?.tab;
-    if (!store.live || tab?.kind !== 'deck' || tab.key === undefined) return;
-    const key = tab.key;
-    const want = [...(store.decks.get(key)?.cards ?? [])];
-    const local = tab.cards.tabs.map(sidOf).filter((id): id is string => id !== undefined && want.includes(id));
+  // ---- card 이벤트 (ticket deck-card-membership-events, 사용자 결정 2026-10-10) — card 를 넣고 옮기는 쪽(views.open·card 바 끌기)은
+  //      보관소를 따로 고치지 않는다. 보존 플러그인 card 가 새로 들어오면 등록하고, card 가 옮겨지면 옮겨 간 자리의 보존 card 소속·순서를
+  //      보관소에 올린다. 터미널 등록은 tmux 세션이 확정돼야 id 가 있어 onTmuxReady 가 맡는다. 서비스 owner·ctx.card·shared 는 card id 라
+  //      덱을 옮겨도 바꿀 것이 없다
+  editorsM.onCardEvent((ev) => {
+    if (ev.kind === 'card.moved') return void pushPlace(ev.to.deck, ev.cards, ev.from.deck !== ev.to.deck);
+    if (ev.card.kind === 'plugin' && ev.card.preserve === true && ev.card.card === undefined) preservePluginCard({ groupId: ev.groupId, tab: ev.deck }, ev.card);
+  });
+
+  /** card 가 이 자리로 옮겨졌다 (같은 덱 안 순서 또는 다른 덱에서 — cross) — 보관소 deck 을 이 자리의 보존 card 순서로 고친다. 다른
+   *  deck 에서 온 보존 card 는 이 deck 으로 옮긴다 (열쇠가 없는 자리면 열쇠를 받는다. 데몬이 tmux 세션 환경의 덱 id 를 따라 적는다).
+   *  같은 덱 안 순서는 열쇠가 있는 자리만 (종전 pushOrder 그대로 — 입양 전 자리를 새 deck 으로 만들지 않게) */
+  async function pushPlace(tab: DeckTab, moved: Card[], cross: boolean): Promise<void> {
+    if (!store.live || !backend.storeCardMove || (!cross && tab.key === undefined)) return;
+    if (tab.key === undefined) {
+      // 입양 전의 자리 — 옮겨 오지 않은 보존 card 가 있으면 그 deck 이 이 자리의 열쇠다
+      const other = tab.cards.tabs.find((c) => !moved.includes(c) && store.cards.has(sidOf(c) ?? ''));
+      if (other) tab.key = store.cards.get(sidOf(other)!)!.deck;
+    }
+    const joining = cross ? moved.map(sidOf).filter((id): id is string => id !== undefined && store.cards.has(id) && store.cards.get(id)!.deck !== tab.key) : [];
+    if (tab.key === undefined && joining.length === 0) return;
+    const initial = tab.key ?? '';
+    for (const id of joining) moving.set(id, initial);
+    let key = initial;
+    const sent = new Set<string>();
     try {
+      key = await keyOf(tab);
+      // 그 사이 다시 옮겨졌으면(목적이 바뀌었으면) 건드리지 않는다
+      for (const id of joining) if (moving.get(id) === initial) moving.set(id, key);
+      const want = [...(store.decks.get(key)?.cards ?? [])];
+      // 같은 card 의 자리가 둘이면(같은 열쇠의 다른 자리에서 온 인스턴스) 한 번만 센다
+      const local = [...new Set(tab.cards.tabs.map(sidOf).filter((id): id is string => id !== undefined && (want.includes(id) || joining.includes(id))))];
       for (let i = 0; i < local.length; i++) {
         if (want[i] === local[i]) continue;
-        await backend.storeCardMove!(local[i]!, key, i);
-        want.splice(want.indexOf(local[i]!), 1);
+        await backend.storeCardMove(local[i]!, key, i);
+        sent.add(local[i]!);
+        const j = want.indexOf(local[i]!);
+        if (j >= 0) want.splice(j, 1);
         want.splice(i, 0, local[i]!);
       }
     } catch (e) {
       notify('error', `Move card: ${errText(e)}`);
+      void load(); // 자리를 보관소대로 되돌린다 (옮긴 card 는 옛 deck 의 자리로 — 그 자리가 닫혔으면 Sessions 뷰에 남는다)
+    } finally {
+      // 이동 알림이 오지 않을 card(보내지 못함·실패)는 표시를 내린다
+      for (const id of joining) if (!sent.has(id) && (moving.get(id) === key || moving.get(id) === initial)) moving.delete(id);
     }
   }
 
@@ -653,7 +682,7 @@ export function createDecks(
   }
 
   return {
-    store, load, places, sidOf, preserved, removeCard, closeDeck, pushOrder, openDeck, preservePluginCard, updatePluginDesc, sharedFor,
+    store, load, places, sidOf, preserved, removeCard, closeDeck, openDeck, updatePluginDesc, sharedFor,
     deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard,
   };
 }

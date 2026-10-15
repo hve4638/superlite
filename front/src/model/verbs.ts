@@ -6,8 +6,10 @@
 // 하위 동사 목록)·`superlite card send --help`. 이름 충돌은 throw — 내장은 플러그인이 덮을 수 없고 플러그인끼리도 먼저 등록한
 // 쪽이 이긴다 (사용자 확정 2026-09-24). 플러그인 동사는 그 플러그인이 deactivate 될 때 함께 지운다 (onPluginDeactivate 훅).
 // 지연 활성화: 이름이 없으면 `verb:<이름>` 필터로 대기 중인 플러그인을 pluginBus.wakePlugins 로 깨운 뒤 한 번 더 찾는다. 응답 없이 흘리는 동사(agent-event)는 데몬 직행이라 레지스트리 밖이다.
+// 머신별 인스턴스 (ticket plugin-placement-local-remote): 같은 플러그인의 이 PC 판과 원격 판이 같은 이름을 함께 등록한다. 요청은 보낸
+// 터미널의 세션에서 켜지는 인스턴스의 것으로 간다 (plugin.instanceKey). 다른 플러그인끼리는 켜지는 세션이 겹칠 때만 충돌이다.
 import type { PluginVerbs, VerbArg, VerbArgs, VerbContext, VerbDef } from '../../../plugin-api';
-import { onPluginDeactivate } from './plugin';
+import { inScope, instanceKey, machineOf, onPluginDeactivate, type PluginRecord } from './plugin';
 import { wakePlugins } from './pluginBus';
 import type { SessionCtx } from './session';
 import { activeSessionCtx, sessions, type SessionTab } from './sessions';
@@ -25,37 +27,70 @@ export interface BuiltinVerbDef extends Omit<VerbDef, 'run'> {
   run(args: VerbArgs, ctx: VerbCtx): unknown | Promise<unknown>;
 }
 
-interface Entry extends BuiltinVerbDef {
-  /** 등록한 플러그인 id — 내장은 null */
-  owner: string | null;
+/** 등록한 플러그인 인스턴스 — 내장은 null */
+interface Owner {
+  key: string;
+  id: string;
+  machine: string;
+  /** 이 PC 의 ui 플러그인 — 모든 세션에서 켜진다 */
+  everywhere: boolean;
 }
 
-const registry = new Map<string, Entry>();
+interface Entry extends BuiltinVerbDef {
+  owner: Owner | null;
+}
+
+/** 이름 → 그 이름을 등록한 항목들 (내장이면 하나, 플러그인이면 머신별 인스턴스마다) */
+const registry = new Map<string, Entry[]>();
 
 /** 내장 동사 등록 (host.ts·이후 repo 안 모듈). 이름이 이미 있으면 throw */
 export function registerVerb(def: BuiltinVerbDef): void {
   register(def, null);
 }
 
-function register(def: BuiltinVerbDef, owner: string | null): void {
-  if (!/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/.test(def.name)) throw new Error(`invalid verb name "${def.name}"`);
-  const prev = registry.get(def.name);
-  if (prev !== undefined) {
-    throw new Error(`verb "${def.name}" is already registered${prev.owner === null ? ' (built-in)' : ` by plugin "${prev.owner}"`}`);
-  }
-  registry.set(def.name, { ...def, owner });
+/** 이름 충돌 — 내장은 무엇과도, 다른 플러그인끼리는 켜지는 세션이 겹칠 때(한쪽이 이 PC 의 ui 이거나 같은 머신). 같은 플러그인의 다른
+ *  머신 인스턴스는 충돌이 아니다 (요청 세션으로 고른다) */
+function clash(a: Owner | null, b: Owner | null): boolean {
+  if (a === null || b === null) return true;
+  if (a.id === b.id) return false;
+  return a.everywhere || b.everywhere || a.machine === b.machine;
 }
 
-function unregisterVerbs(owner: string): void {
-  for (const [name, e] of registry) if (e.owner === owner) registry.delete(name);
+function register(def: BuiltinVerbDef, owner: Owner | null): void {
+  if (!/^[a-z][a-z0-9-]*(\.[a-z][a-z0-9-]*)*$/.test(def.name)) throw new Error(`invalid verb name "${def.name}"`);
+  const list = registry.get(def.name) ?? [];
+  const prev = list.find((e) => clash(e.owner, owner));
+  if (prev !== undefined) {
+    throw new Error(`verb "${def.name}" is already registered${prev.owner === null ? ' (built-in)' : ` by plugin "${prev.owner.id}"`}`);
+  }
+  registry.set(def.name, [...list, { ...def, owner }]);
+}
+
+function unregisterVerbs(key: string): void {
+  for (const [name, list] of registry) {
+    const kept = list.filter((e) => e.owner?.key !== key);
+    if (kept.length === 0) registry.delete(name);
+    else registry.set(name, kept);
+  }
 }
 onPluginDeactivate(unregisterVerbs);
 
+/** 그 머신의 세션에서 켜지는 항목 — 내장, 또는 그 머신에서 켜지는 인스턴스의 것 */
+function entryAt(name: string, machine: string): Entry | undefined {
+  return registry.get(name)?.find((e) => e.owner === null || instanceKey(e.owner.id, machine) === e.owner.key);
+}
+
+/** 그 머신에서 보이는 항목 전부 (사용법 목록) */
+function entriesAt(machine: string): Entry[] {
+  return [...registry.keys()].map((n) => entryAt(n, machine)).filter((e): e is Entry => e !== undefined);
+}
+
 /** 플러그인 api.verbs (plugin.ts createApi 의 조립 지점이 부른다) */
-export function createVerbsApi(id: string): PluginVerbs {
+export function createVerbsApi(rec: PluginRecord): PluginVerbs {
+  const owner: Owner = { key: rec.key, id: rec.id, machine: rec.machine, everywhere: rec.machine === '' && rec.type === 'ui' };
   return {
     register(def) {
-      register({ ...def, run: (a, c) => def.run(a, c) }, id);
+      register({ ...def, run: (a, c) => def.run(a, c) }, owner);
     },
     // as 가 있으면 그 요청자(자기 동사의 run 이 받은 VerbContext)로 — card.new 처럼 요청자 tmux 가 필요한 동사를 플러그인 동사가
     // 이어 부를 수 있다 (ticket orchestration-plugin: orchestrate 가 요청자 옆에 카드를 만든다). 없으면 워크스페이스 루트·tmux null
@@ -75,15 +110,17 @@ export function createVerbsApi(id: string): PluginVerbs {
  */
 export async function dispatch(tab: SessionTab, ctx: SessionCtx, method: string, p: Record<string, unknown>): Promise<unknown> {
   const argv = (Array.isArray(p.args) ? p.args : []).filter((a): a is string => typeof a === 'string');
-  if (method === 'help') return helpAll();
-  let found = resolve(method, argv);
+  const machine = machineOf(ctx); // 요청한 터미널의 세션 — 그 머신에서 켜지는 인스턴스의 동사
+  if (method === 'help') return helpAll(machine);
+  let found = resolve(method, argv, machine);
   if (found === null) {
-    await wakePlugins(`verb:${method}`);
-    if (argv[0] !== undefined) await wakePlugins(`verb:${method}.${argv[0]}`);
-    found = resolve(method, argv);
+    const here = (key: string): boolean => inScope(key, ctx);
+    await wakePlugins(`verb:${method}`, here);
+    if (argv[0] !== undefined) await wakePlugins(`verb:${method}.${argv[0]}`, here);
+    found = resolve(method, argv, machine);
   }
   if (found === null) {
-    const group = helpGroup(method);
+    const group = helpGroup(method, machine);
     if (group !== null) throw new Error(group);
     throw new Error(`unknown verb: ${method} — see superlite --help`);
   }
@@ -100,10 +137,10 @@ export async function dispatch(tab: SessionTab, ctx: SessionCtx, method: string,
   });
 }
 
-function resolve(method: string, argv: string[]): [Entry, string[]] | null {
-  const sub = argv[0] !== undefined ? registry.get(`${method}.${argv[0]}`) : undefined;
+function resolve(method: string, argv: string[], machine: string): [Entry, string[]] | null {
+  const sub = argv[0] !== undefined ? entryAt(`${method}.${argv[0]}`, machine) : undefined;
   if (sub !== undefined) return [sub, argv.slice(1)];
-  const top = registry.get(method);
+  const top = entryAt(method, machine);
   return top !== undefined ? [top, argv] : null;
 }
 
@@ -188,15 +225,15 @@ function helpOf(e: BuiltinVerbDef): string {
 }
 
 /** `superlite card` — 그룹의 하위 동사 사용법 (한 줄씩, 좁은 터미널에서 접히지 않게). 하위가 없으면 null */
-function helpGroup(prefix: string): string | null {
-  const subs = [...registry.values()].filter((e) => e.name.startsWith(`${prefix}.`));
+function helpGroup(prefix: string, machine: string): string | null {
+  const subs = entriesAt(machine).filter((e) => e.name.startsWith(`${prefix}.`));
   if (subs.length === 0) return null;
   return ['Usage:', ...subs.map((e) => `  ${usageLine(e)}`)].join('\n');
 }
 
 /** `superlite --help` — 등록된 동사 전부, 이름순, 사용법 한 줄 + 설명 */
-function helpAll(): string {
-  const all = [...registry.values()].sort((a, b) => a.name.localeCompare(b.name));
+function helpAll(machine: string): string {
+  const all = entriesAt(machine).sort((a, b) => a.name.localeCompare(b.name));
   const lines = ['Usage: superlite <verb> [args...]', '       superlite <verb> --help', ''];
   for (const e of all) {
     lines.push(`  ${usageLine(e)}`);

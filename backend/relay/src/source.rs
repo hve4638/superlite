@@ -148,7 +148,12 @@ pub struct Record {
 
 /// 설치본의 출처 기록 — 없거나 깨졌거나 모르는 출처면 None
 pub fn read_record(dir: &Path) -> Option<Record> {
-    let r: Record = serde_json::from_str(&std::fs::read_to_string(dir.join(SOURCE_RECORD)).ok()?).ok()?;
+    parse_record(&std::fs::read_to_string(dir.join(SOURCE_RECORD)).ok()?)
+}
+
+/// 출처 기록 원문 → 기록. 깨졌거나 모르는 출처면 None (원격 설치본의 기록은 rplugins 가 ssh 로 읽어 넘긴다)
+pub fn parse_record(text: &str) -> Option<Record> {
+    let r: Record = serde_json::from_str(text).ok()?;
     Kind::from_name(&r.source).map(|_| r)
 }
 
@@ -221,10 +226,18 @@ pub fn installed_dir(name: &str) -> Result<PathBuf, String> {
     Ok(crate::conf::plugins_dir().ok_or("설정 폴더 없음")?.join(name))
 }
 
+/// 설치 자리 — 이 PC 의 설치 폴더 또는 원격 머신의 설치 폴더 (ticket plugin-placement-local-remote — workspace 플러그인은 세션
+/// 머신에 설치된다). 원격이어도 받기·풀기는 이 PC 의 relay 가 하고 rplugins::place 가 tar 로 넘긴다 (소스는 작고, local 출처는 이 PC 에만 있다)
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Here,
+    Remote(String),
+}
+
 pub enum Job {
-    Install(Kind, Src),
+    Install(Kind, Src, Target),
     /// 설치본 폴더 이름·그 기록·폴더 자리 (핸들러가 시작 전에 잡는다)
-    Update(Kind, String, Record, fetch::Claim),
+    Update(Kind, String, Record, fetch::Claim, Target),
 }
 
 /// 그 출처의 설치본 기록 — 없거나 다른 출처면 사유
@@ -233,11 +246,27 @@ fn record_of(kind: Kind, dir: &Path, name: &str) -> Result<Record, String> {
 }
 
 /// 업데이트 시작 전 검사 — 그 출처의 기록이 있어야 하고 폴더 자리를 잡는다(받기 중이면 거부)
-pub fn begin_update(kind: Kind, name: &str) -> Result<Job, String> {
-    let dir = installed_dir(name)?;
-    let rec = record_of(kind, &dir, name)?;
-    let claim = fetch::claim(&dir).ok_or_else(|| format!("{name} 폴더를 다른 작업(받기·제거)이 쓰는 중입니다. 끝난 뒤 다시 시도하세요"))?;
-    Ok(Job::Update(kind, name.to_string(), rec, claim))
+pub async fn begin_update(kind: Kind, name: &str, target: Target) -> Result<Job, String> {
+    let busy = || format!("{name} 폴더를 다른 작업(받기·제거)이 쓰는 중입니다. 끝난 뒤 다시 시도하세요");
+    let (rec, claim) = match &target {
+        Target::Here => {
+            let dir = installed_dir(name)?;
+            (record_of(kind, &dir, name)?, fetch::claim(&dir).ok_or_else(busy)?)
+        }
+        Target::Remote(host) => {
+            let rec = crate::rplugins::record_of(host, kind, name).await?;
+            (rec, fetch::claim(&crate::rplugins::spot(host, name)).ok_or_else(busy)?)
+        }
+    };
+    Ok(Job::Update(kind, name.to_string(), rec, claim, target))
+}
+
+/// 같은 id 의 설치본 r 이 이 출처·repo·path 의 것인지 — 아니면 덮지 않는다 (동봉·수동 설치본·다른 출처)
+fn same_place(kind: Kind, src: &Src, id: &str, r: &Record) -> Result<(), String> {
+    if r.source != kind.name() || !r.repo.eq_ignore_ascii_case(&src.repo) || r.path != src.path {
+        return Err(format!("{id} 는 이미 다른 출처({}:{})에서 설치되었습니다. 제거한 뒤 다시 설치하세요", r.source, r.repo));
+    }
+    Ok(())
 }
 
 /// 설치·업데이트 한 건 — 진행 줄 뒤 마지막 줄 {"ok":true,"id","resolved","commit"(,"unchanged":true)} 또는 {"error"}
@@ -264,11 +293,11 @@ pub async fn run(_op: Op, job: Job, tx: Sender<String>) {
 }
 
 async fn work(job: Job, tmp: &Path, tx: &Sender<String>) -> Result<Value, String> {
-    let (kind, src, prev, mut claim) = match job {
-        Job::Install(kind, src) => (kind, src, None, None),
-        Job::Update(kind, name, rec, claim) => {
+    let (kind, src, prev, mut claim, at) = match job {
+        Job::Install(kind, src, at) => (kind, src, None, None, at),
+        Job::Update(kind, name, rec, claim, at) => {
             let src = Src { repo: rec.repo.clone(), r#ref: rec.r#ref.clone(), path: rec.path.clone() };
-            (kind, src, Some((name, rec)), Some(claim))
+            (kind, src, Some((name, rec)), Some(claim), at)
         }
     };
     let plugins = crate::conf::plugins_dir().ok_or("설정 폴더 없음")?;
@@ -283,7 +312,10 @@ async fn work(job: Job, tmp: &Path, tx: &Sender<String>) -> Result<Value, String
             rec.checked_at = now_ms();
             rec.latest = Some(Latest { resolved: resolved.clone(), commit: commit.clone() });
             rec.check_error = None;
-            write_record(&plugins.join(name), &rec)?;
+            match &at {
+                Target::Here => write_record(&plugins.join(name), &rec)?,
+                Target::Remote(host) => crate::rplugins::write_record(host, name, &rec).await?,
+            }
             return Ok(json!({ "id": name, "resolved": resolved, "commit": commit, "unchanged": true }));
         }
     }
@@ -306,32 +338,54 @@ async fn work(job: Job, tmp: &Path, tx: &Sender<String>) -> Result<Value, String
             return Err(format!("새 소스의 플러그인 id 가 바뀌었다 ({name} → {id}). 제거한 뒤 다시 설치하세요"));
         }
     }
-    let target = plugins.join(&id);
-    let _claim = match claim.take() {
-        Some(c) => c,
-        None => fetch::claim(&target).ok_or_else(|| format!("{id} 폴더를 다른 작업(받기·제거)이 쓰는 중입니다. 끝난 뒤 다시 시도하세요"))?,
-    };
-    let prev_files = if target.symlink_metadata().is_ok() {
-        let r = read_record(&target).ok_or_else(|| format!("같은 id 의 플러그인이 이미 있다 (외부 출처 설치본이 아니다): {}", target.display()))?;
-        if r.source != kind.name() || !r.repo.eq_ignore_ascii_case(&src.repo) || r.path != src.path {
-            return Err(format!("{id} 는 이미 다른 출처({}:{})에서 설치되었습니다. 제거한 뒤 다시 설치하세요", r.source, r.repo));
-        }
-        r.files
-    } else {
-        Vec::new()
-    };
+    let busy = || format!("{id} 폴더를 다른 작업(받기·제거)이 쓰는 중입니다. 끝난 뒤 다시 시도하세요");
     let files = top_names(&root)?;
-    tokio::task::spawn_blocking({
-        let (root, target) = (root.clone(), target.clone());
-        move || place(&root, &target, &prev_files, &old)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
     let now = now_ms();
     let latest = Some(Latest { resolved: resolved.clone(), commit: commit.clone() });
-    let rec = Record { source: kind.name().to_string(), repo: src.repo, r#ref: src.r#ref, path: src.path, resolved: resolved.clone(), commit: commit.clone(), files, installed_at: now, checked_at: now, latest, check_error: None };
-    write_record(&target, &rec)?;
-    eprintln!("backend: 플러그인 설치 완료 {} ← {}:{}@{resolved} ({commit})", target.display(), rec.source, rec.repo);
+    let rec = Record { source: kind.name().to_string(), repo: src.repo.clone(), r#ref: src.r#ref.clone(), path: src.path.clone(), resolved: resolved.clone(), commit: commit.clone(), files, installed_at: now, checked_at: now, latest, check_error: None };
+    let shown = match &at {
+        Target::Here => {
+            let target = plugins.join(&id);
+            let _claim = match claim.take() {
+                Some(c) => c,
+                None => fetch::claim(&target).ok_or_else(busy)?,
+            };
+            let prev_files = if target.symlink_metadata().is_ok() {
+                let r = read_record(&target).ok_or_else(|| format!("같은 id 의 플러그인이 이미 있다 (외부 출처 설치본이 아니다): {}", target.display()))?;
+                same_place(kind, &src, &id, &r)?;
+                r.files
+            } else {
+                Vec::new()
+            };
+            tokio::task::spawn_blocking({
+                let (root, target) = (root.clone(), target.clone());
+                move || place(&root, &target, &prev_files, &old)
+            })
+            .await
+            .map_err(|e| e.to_string())??;
+            write_record(&target, &rec)?;
+            target.display().to_string()
+        }
+        Target::Remote(host) => {
+            let _claim = match claim.take() {
+                Some(c) => c,
+                None => fetch::claim(&crate::rplugins::spot(host, &id)).ok_or_else(busy)?,
+            };
+            let prev_files = match crate::rplugins::existing(host, &id).await? {
+                crate::rplugins::Existing::None => Vec::new(),
+                crate::rplugins::Existing::Plain => return Err(format!("같은 id 의 플러그인이 {host} 에 이미 있다 (외부 출처 설치본이 아니다): {id}")),
+                crate::rplugins::Existing::Recorded(r) => {
+                    same_place(kind, &src, &id, &r)?;
+                    r.files
+                }
+            };
+            // 기록은 새 내용과 함께 싣는다 — 놓기가 끝나면 원격에도 기록이 있다
+            write_record(&root, &rec)?;
+            crate::rplugins::place(host, &id, &root, None, &prev_files, tx).await?;
+            format!("ssh {host} {id}")
+        }
+    };
+    eprintln!("backend: 플러그인 설치 완료 {shown} ← {}:{}@{resolved} ({commit})", rec.source, rec.repo);
     Ok(json!({ "id": id, "resolved": resolved, "commit": commit }))
 }
 
@@ -415,11 +469,17 @@ fn place(root: &Path, target: &Path, prev_files: &[String], old: &Path) -> Resul
 
 /// 새 버전 확인 — force 가 아니면 마지막 확인에서 출처의 간격(Kind::check_every_ms) 안일 때 기록 그대로. 설치·업데이트 중이면
 /// 확인하지 않는다. 반환 (기록, 이번에 출처에 물었는지). 출처 실패는 기록의 checkError 로 (확인 시각은 남겨 거듭 묻지 않는다)
-pub async fn check(kind: Kind, name: &str, force: bool) -> Result<(Record, bool), String> {
+pub async fn check(kind: Kind, name: &str, force: bool, at: Target) -> Result<(Record, bool), String> {
     static CHECKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
-    let dir = installed_dir(name)?;
+    // 원격 설치본의 기록은 ssh 로 읽고 쓴다 (ticket plugin-placement-local-remote)
+    let read = || async {
+        match &at {
+            Target::Here => record_of(kind, &installed_dir(name)?, name),
+            Target::Remote(host) => crate::rplugins::record_of(host, kind, name).await,
+        }
+    };
     let _g = CHECKING.lock().await; // 창 여럿이 동시에 켜져도 한 번만 묻는다 — 뒤 호출은 앞 호출이 적은 시각을 본다
-    let rec = record_of(kind, &dir, name)?;
+    let rec = read().await?;
     let now = now_ms();
     if (!force && now.saturating_sub(rec.checked_at) < kind.check_every_ms()) || RUNNING.load(Ordering::SeqCst) {
         return Ok((rec, false));
@@ -429,7 +489,7 @@ pub async fn check(kind: Kind, name: &str, force: bool) -> Result<(Record, bool)
     if RUNNING.load(Ordering::SeqCst) {
         return Ok((rec, false));
     }
-    let mut rec = record_of(kind, &dir, name)?;
+    let mut rec = read().await?;
     match res {
         Ok((resolved, commit)) => {
             rec.latest = Some(Latest { resolved, commit });
@@ -438,7 +498,10 @@ pub async fn check(kind: Kind, name: &str, force: bool) -> Result<(Record, bool)
         Err(e) => rec.check_error = Some(e),
     }
     rec.checked_at = now;
-    write_record(&dir, &rec)?;
+    match &at {
+        Target::Here => write_record(&installed_dir(name)?, &rec)?,
+        Target::Remote(host) => crate::rplugins::write_record(host, name, &rec).await?,
+    }
     Ok((rec, true))
 }
 

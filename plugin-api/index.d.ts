@@ -20,6 +20,13 @@ export interface PluginManifest {
   services?: PluginServiceDef[];
   /** 정적 기여 (테마·문법·스니펫, VS Code 와 같은 키·값 모양) — 지금은 파싱만 한다 */
   contributes?: Record<string, unknown>;
+  /** 플러그인 유형 (ticket plugin-placement-local-remote, 이름은 VS Code extensionKind). "ui" 는 데몬이 로드할 것이 없는 플러그인 —
+   *  이 PC(relay 가 도는 머신)에 설치하고 모든 세션에서 켜진다. fs·proc 는 쓰지만 services·apps·folder.deploy 는 못 쓴다.
+   *  "workspace" 는 세션 머신에 파일·프로세스가 필요한 플러그인 — 세션 머신(로컬 세션이면 이 PC, 원격 세션이면 그 원격)에 설치하고
+   *  그 머신의 세션에서만 켜진다. 생략하면 apps·services 가 있을 때 "workspace", 없을 때 "ui".
+   *  services[].unit 의 "workspace" 와 뜻이 다르다 (이쪽은 설치 머신, unit 은 서비스 개수 단위).
+   *  같은 id 의 이 PC 판과 원격 판이 한 페이지에 함께 로드될 수 있다 — 창 전체에서 하나뿐인 이름(customElements 등)을 등록하지 않는다 */
+  type?: 'ui' | 'workspace';
 }
 
 export interface PluginAppDef {
@@ -448,25 +455,28 @@ export interface PluginProc {
 }
 
 // ---- 플러그인 폴더 (ticket plugin-fetch-deploy, 사용자 확정 2026-10-04 slcode 배포 구조). 플러그인 파일은 자기 폴더에 둔다는
-//      규약과 그 경로까지만 — 경계 강제는 없다 (신뢰 기반). 폴더는 호스트(relay 가 도는 사용자 PC)에 있고, 원격 세션에서 쓸 것은
-//      deploy 로 원격에 올린 사본을 쓴다
+//      규약과 그 경로까지만 — 경계 강제는 없다 (신뢰 기반). 폴더는 이 플러그인이 설치된 머신에 있다 (ticket plugin-placement-local-remote
+//      — ui 플러그인과 이 PC 의 workspace 플러그인은 이 PC, 원격 머신에 설치한 workspace 플러그인은 그 원격)
 
-/** fetch 진행 — download 는 받은 바이트(total 은 Content-Length, 모르면 null), extract 는 푼 zip 항목 수 */
+/** fetch 진행 — download 는 받은 바이트(total 은 Content-Length, 모르면 null), extract 는 푼 zip 항목 수, upload 는 원격 설치본의
+ *  받기를 이 PC 가 대신 받아 원격에 넘길 때 보낸 바이트 */
 export type FetchProgress =
   | { phase: 'download'; done: number; total: number | null }
-  | { phase: 'extract'; done: number; total: number };
+  | { phase: 'extract'; done: number; total: number }
+  | { phase: 'upload'; done: number; total: number };
 
 export interface PluginFolder {
-  /** 호스트의 이 플러그인 폴더 절대 경로 — 로더가 읽은 폴더 (설치 폴더 또는 개발 폴더) */
+  /** 이 플러그인 폴더의 절대 경로 — 설치된 머신의 경로 (설치 폴더 또는 개발 폴더, 원격 설치본이면 원격 경로) */
   readonly path: string;
   /** 폴더 안 파일 하나 (텍스트, path 기준 상대 경로). 없으면 null */
   read(rel: string): Promise<string | null>;
-  /** url(http·https, 리다이렉트를 따라간다)의 zip 을 받아 path/sub 에 푼다. 기존 sub 는 다 푼 뒤에 통째로 교체된다 (실패하면 그대로).
+  /** url(http·https, 리다이렉트를 따라간다)의 zip 을 받아 path/sub 에 푼다. 원격 설치본이면 원격이 직접 받고, 원격에 curl·unzip 이
+   *  없거나 인터넷에 닿지 않으면 이 PC 가 받아 넘긴다. 기존 sub 는 다 푼 뒤에 통째로 교체된다 (실패하면 그대로).
    *  유닉스 모드(실행 비트)는 유지되고, sub 밖을 가리키는 항목·심링크 항목이 있으면 거부한다. 같은 창에서 같은 sub 를 받는 중이면
    *  그것에 합친다. 다른 창이 받는 중이면 거부. 완료 값은 풀린 폴더 최상위 manifest.json (없거나 JSON 이 아니면 null) */
   fetch(url: string, sub: string, opts?: { onProgress?(p: FetchProgress): void }): Promise<{ manifest: unknown }>;
-  /** 활성 세션의 데몬 머신에서 쓸 path/sub 의 절대 경로 — 로컬 세션은 path/sub 그대로, 원격은 올린 사본
-   *  `$HOME/.cache/<SLUG>/plugins/<id>/<내용 해시>/` (원격 하나당 내용이 바뀔 때만 올라간다) */
+  /** 세션의 데몬 머신에서 쓸 path/sub 의 절대 경로 — 폴더가 이미 그 머신에 있어 path/sub 그대로다 (ticket plugin-placement-local-remote
+   *  부터 올리지 않는다). ui 플러그인은 부를 수 없다 (throw — 세션 머신에 파일이 필요하면 type "workspace") */
   deploy(sub: string): Promise<string>;
 }
 
@@ -536,8 +546,11 @@ export interface PluginEvents {
   on<K extends Exclude<PluginEventKind, 'file.changed'>>(filter: PluginEventFilter<K> & { debounce?: undefined }, handler: (ev: PluginEventOf<K>) => void): () => void;
 }
 
+/** activate 가 받는 api. 플러그인은 설치된 머신마다 따로 로드되고 api 도 그 인스턴스의 것이다 (ticket plugin-placement-local-remote).
+ *  workspace 플러그인의 세션 멤버(fs·proc·services·folder.deploy·platform)와 views.open 은 활성 세션이 그 플러그인의 머신이면 활성
+ *  세션, 아니면 이 창에 있는 그 머신의 세션으로 간다 (views.open 의 near 가 있으면 그 터미널의 세션). ui 플러그인은 활성 세션이다 */
 export interface PluginApi {
-  /** 다른 플러그인의 activate 반환값 — depends 에 적은 플러그인만 보장된다. 없으면 undefined */
+  /** 다른 플러그인의 activate 반환값 — depends 에 적은 플러그인만 보장된다 (같은 머신의 것, 없으면 이 PC 의 ui 플러그인). 없으면 undefined */
   plugins: { get<T = unknown>(id: string): T | undefined };
   storage: PluginStorage;
   /** 토스트 알림. opts.card 가 있으면 토스트 대신 그 탭·카드(id — ctx.tabId 또는 터미널 카드 'terminal:N')의 알림 센터에 항목으로
@@ -561,7 +574,7 @@ export interface PluginApi {
   commands: PluginCommands;
   /** 플러그인 폴더 — 경로·읽기·URL 받기·데몬 머신으로 deploy (ticket plugin-fetch-deploy) */
   folder: PluginFolder;
-  /** 활성 세션의 데몬 머신(원격이면 원격) OS·아키텍처 (ticket plugin-fetch-deploy) */
+  /** 세션의 데몬 머신(원격이면 원격) OS·아키텍처 (ticket plugin-fetch-deploy) */
   platform(): Promise<PluginPlatform>;
 }
 

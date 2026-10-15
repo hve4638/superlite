@@ -1,0 +1,114 @@
+import { PluginEntry, SOURCE_RECORD, plugin_file_path } from './conf'
+import { claim, client, download, extract, send, Claim, Refuse } from './fetch'
+import { manifest_id, name_ok, parse_record, read_record, Kind, Record } from './source'
+import { command, walk_dir, write_tar, Entry, DONE_MARK } from './ssh'
+
+role: 원격 머신의 플러그인 설치 폴더 (ticket plugin-placement-local-remote, ws decision/plugin-architecture "플러그인 유형과 설치 위치") — workspace 플러그인은 세션 머신에 설치되고 그 머신의 세션에서만 켜진다. 원격의 설치 폴더는 데몬 설정 폴더와 같은 자리 `${XDG_CONFIG_HOME:-$HOME/.config}/<SLUG>/plugins/<id>/`(채널별)라 같은 채널의 superlite 는 어느 PC 에서 붙든 같은 폴더를 보고 그 원격에서는 한 벌만 돈다 (사용자 목표: 다른 PC 의 superlite 사이 버전·구성 불일치 제거). relay 가 ssh 로 목록·파일 읽기·놓기·제거·받기를 한다 — 와이어 변경 없음. 원격 명령은 `sh -s`(스크립트는 stdin) 또는 `sh -c '<스크립트>'`(stdin 은 tar) — 로그인 셸이 sh 계열이 아니어도 같은 문법. tar 를 받는 스크립트에는 역슬래시를 쓰지 않는다 (fish 의 작은따옴표가 `\\` 를 바꾼다). 테스트는 ssh 없이 이 머신의 sh 로 같은 스크립트를 돌린다 (host 이름이 XDG_CONFIG_HOME 을 고르고, `nonet-` 이면 PATH 에 curl·unzip 이 없다)
+
+// 원격 스크립트의 약속 종료 코드 — 대상 없음(3), 받기 도구 curl·unzip 없음(90), 받기 접속 실패(91). ssh 자신의 실패는 255
+val MISSING
+val NO_TOOLS
+val NO_NET
+fn sq(s) -> quoted {
+  role: sh 작은따옴표 인용
+}
+fn root_line() -> line {
+  role: 스크립트 첫 줄 — 원격 설치 폴더를 P 에 (`${XDG_CONFIG_HOME:-$HOME/.config}/<SLUG>/plugins`)
+}
+fn name_check(name) {
+  role: 설치본 폴더 이름(= id) 검사 — source::installed_dir 와 같은 규칙 (구분자·`..`·선행 `.` 거부)
+}
+export fn spot(host, rel) -> path {
+  role: 원격 자리의 작업 키(fetch::claim) — `ssh:<host>/<플러그인 폴더 이름>[/<sub>]`. 설치·제거는 폴더 통째, 받기는 그 안의 sub — 서로 막는다 (원격의 $HOME 은 이 PC 가 모르므로 폴더 이름으로 맞춘다)
+}
+fn remote(host, script?) -> Command {
+  role: 원격 명령 — script 가 없으면 `sh -s`, 있으면 `sh -c '<스크립트>'` (ssh::command, 테스트는 이 머신의 /bin/sh)
+}
+fn conn(host, out) -> out {
+  role: ssh 접속 실패(255)는 사람이 읽는 사유로, 그 밖의 종료는 호출자가 본다
+}
+fn failed(out) -> reason {
+  role: stderr 마지막 줄, 없으면 종료 코드
+}
+fn run(host, script) -> out {
+  role: 원격 sh 스크립트 1회 — stdin 으로 보내고 끝까지 기다린다
+}
+fn list_script() -> script {
+  role: 설치 폴더의 하위 폴더 중 plugin.json 이 있는 것마다 `D <절대 경로>`·`M <초>`·`J <바이트>` + plugin.json·(기록이 있으면) `S <바이트>` + 기록. 버전 표식(M)은 폴더 자신과 기록 파일 중 늦은 mtime — 놓기·업데이트가 폴더를 맞바꾸고 기록을 쓰므로 바뀐다 (프론트가 main.js 주소의 ?v= 로 쓴다). stat 은 GNU(-c %Y)·BSD(-f %m) 둘 다. 점으로 시작하는 폴더(놓기 임시)는 `*/` 가 거른다
+}
+fn parse_list(out) -> PluginEntry[] {
+  role: list_script 출력의 틀(길이를 앞세운 내용)을 읽는다 — dir 은 원격 절대 경로, mtime 은 ms, dev 는 false, source 는 기록 원문 객체
+}
+export fn list(host) -> PluginEntry[] {
+  role: GET /plugins?host= — 원격 설치 폴더의 플러그인 목록 (conf::list_plugins 와 같은 항목). 폴더가 없으면 빈 목록
+}
+// 파일 캐시 — (host, 경로, 버전 표식) → 내용, 합계 32MiB 를 넘으면 비운다. main.js 는 로드마다 읽히는데 ssh 왕복이라 같은 판이면 다시 묻지 않는다. 표식이 없는 읽기(api.folder.read — 받은 뒤 바뀌는 manifest.json 등)는 담지 않는다
+val FILES
+val FILES_CAP
+export fn read_file(host, dir, rel, v?) -> bytes? {
+  role: GET /plugins/file?host= — 원격 dir(절대 경로) 아래의 rel (conf::plugin_file_path 규칙). 없으면 None
+}
+export class Existing {
+  role: 원격에 같은 이름의 설치본이 있는지 (rust enum None | Plain | Recorded(Record)) — Plain 은 출처 기록 없이 있음(복사한 수동·개발 플러그인)
+}
+export fn existing(host, name) -> Existing
+export fn record_of(host, kind, name) -> Record {
+  role: 원격 설치본의 출처 기록 — 그 출처의 것이 아니면 사유 (업데이트·확인)
+}
+export fn write_record(host, name, rec) {
+  role: 원격 설치본의 출처 기록을 쓴다 (업데이트가 받지 않은 경우·새 버전 확인) — heredoc 으로 임시 파일에 쓰고 옮긴다
+}
+export fn uninstall(host, name) {
+  role: POST /plugins/uninstall?host= — 원격 설치본 폴더 삭제. 원격 설치 폴더의 것은 출처와 무관하게 지운다 (superlite 가 놓은 자리). 받기·업데이트 중이면 거부
+}
+class Progress {
+  role: 업로드 진행 AsyncWrite 감싸기 — 보낸 바이트를 세어 1MiB 마다 {"phase":"upload","done","total"} 을 try_send (받는 쪽이 밀리면 건너뛴다)
+}
+fn mark() -> mark {
+  role: 업로드 끝 표식 내용 — 업로드마다 고유 (pid·시각·순번)
+}
+fn untar_into_i(mark) -> script {
+  role: tar 를 받아 임시 폴더 I 에 풀고 끝 표식(ssh::DONE_MARK)의 내용이 mark 일 때만 표식을 지우는 앞부분 (놓기·받기 공용) — 아니면 I 를 지우고 실패. tar 는 항목 경계에서 끊긴 스트림을 오류 없이 받으므로 표식이 끝까지 왔다는 증거다
+}
+fn place_script(name, prev, mark) -> script {
+  role: 놓기 (sh -c, stdin 은 tar) — 원격 <설치 폴더>/<name> 자리로. 대상이 있으면 그 안의 최상위 항목 중 출처 기록·prev(지난 설치가 놓은 것)가 아니고 새 내용에도 없는 것을 새 폴더로 옮겨 남긴다 (source::place 와 같은 규칙 — 플러그인이 만든 bin/·.fetch/). 옮긴 이름은 목록 파일에 적어 실패하면 되돌린다. 기존 대상은 비켰다가 성공하면 지운다
+}
+fn sub_script(dir, sub, stem, mark) -> script {
+  role: 받기 놓기 (sh -c, stdin 은 tar) — 원격 플러그인 폴더의 하위 sub 자리로 (fetch::swap 과 같다, 임시는 `.fetch/`). 끝에 sub 의 manifest.json 을 찍는다
+}
+fn upload(host, script, entries, mark, tx) -> stdout {
+  role: 항목들을 ssh::write_tar 로 원격 명령의 stdin 에 흘린다 (메모리에 만들지 않는다), 진행은 Progress. 반환은 원격 stdout
+}
+export fn place(host, name, root, only?, prev, tx) {
+  role: 이 PC 의 폴더 root 를 원격 <설치 폴더>/<name> 에 놓는다 — only 가 있으면 그 최상위 이름과 출처 기록만 싣는다(출처 설치본의 복사 — 플러그인이 받은 bin/ 은 싣지 않는다), `.fetch` 는 늘 뺀다. source::work 의 원격 설치·업데이트와 copy 가 쓴다
+}
+fn same_place(a, b) -> bool {
+  role: 같은 플러그인의 다른 판인지 — 출처·repo(대소문자 무시)·path
+}
+export fn copy(host, dir, tx) -> result {
+  role: POST /plugins/copy — 이 PC 의 설치본(또는 개발 폴더)을 원격 설치 폴더에 (Install on <원격>). 출처 설치본은 기록의 files 와 기록만(원격 설치본도 같은 출처로 Update 된다), 그 밖은 `.fetch` 를 뺀 폴더 전체. 원격에 같은 id 가 있으면 같은 자리(같은 출처·repo·path, 또는 둘 다 기록 없음)일 때만 갈아 끼운다. 결과 {"id"}
+}
+// 직접 받기가 접속에 실패한 원격 — relay 가 도는 동안 다음 받기는 바로 이 PC 를 거친다 (원격 접속 제한 10초를 매번 기다리지 않게)
+val NO_DIRECT
+export class Job {
+  role: 받기 한 건 — host·원격 플러그인 폴더(절대 경로)·sub·임시 이름 바탕·작업 자리(Claim)
+}
+export fn begin(host, dir, sub) -> Job {
+  role: 인자 검사 + 자리 잡기 (fetch::begin 의 원격판) — sub 는 conf::plugin_file_path 규칙, dir 은 원격 절대 경로. 같은 자리를 받는 중이면 Refuse::Busy
+}
+class Direct {
+  role: 직접 받기 결과 (rust enum Done(manifest) | Fallback(사유, 접속 실패였는지) | Fail(사유))
+}
+fn direct_script(dir, sub, stem, url) -> script {
+  role: 원격이 직접 받는다 (sh -s) — curl·unzip 이 없으면 NO_TOOLS, HEAD·받기가 접속에 실패하면 NO_NET (HTTP 오류는 실패). 진행은 `T <전체>`(HEAD 의 Content-Length)·`P <받은 바이트>`(1초마다)·`X <푼 수> <전체>`, 끝은 `M` 줄 뒤 manifest.json. 받기·풀기는 `.fetch/` 에서 하고 다 푼 뒤 기존 sub 와 맞바꾼다 (fetch.rs 와 같다). unzip 은 zip 의 유닉스 모드(실행 비트)를 살리고 `../` 항목을 건너뛴다
+}
+fn manifest_of(bytes) -> json
+fn direct(job, url, tx) -> Direct {
+  role: direct_script 를 돌리며 stdout 을 줄 단위로 읽어 진행(download·extract)을 흘린다. 받는 쪽이 끊기면 원격 받기도 죽인다
+}
+fn forward(job, url, tx) -> manifest {
+  role: 로컬 포워딩 — 이 PC 가 fetch::download·extract 로 이 PC 의 temp 에 받아 풀고 upload(sub_script) 로 원격 sub 자리에 놓는다. 진행은 download·extract·upload. 임시 폴더는 지운다
+}
+export fn run_fetch(job, url, this_pc, tx) {
+  role: POST /plugins/fetch?host= — 원격 설치본의 받기 (api.folder.fetch). this_pc(via=local, 설정 "이 PC 를 거쳐 받기")가 아니고 그 원격이 NO_DIRECT 에 없으면 direct, Fallback 이면(접속 실패면 NO_DIRECT 에 넣고) forward. 마지막 줄은 fetch::run 과 같다 ({"ok":true,"manifest"} 또는 {"error"})
+}

@@ -25,6 +25,9 @@ export class Record {
 export fn read_record(dir) -> Record? {
   role: 설치본의 출처 기록 — 없거나 깨졌거나 모르는 출처면 None
 }
+export fn parse_record(text) -> Record? {
+  role: 출처 기록 원문 → 기록 (read_record 와 같은 규칙). 원격 설치본의 기록은 rplugins 가 ssh 로 읽어 넘긴다 (ticket plugin-placement-local-remote)
+}
 fn write_record(dir, rec)
 fn now_ms() -> ms
 export fn name_ok(s) -> bool
@@ -47,20 +50,26 @@ export fn begin_op() -> Op? {
 export fn installed_dir(name) -> path {
   role: 설치본 폴더 이름 → `plugins_dir()/<name>`. 구분자·`..`·선행 `.` 거부
 }
+export class Target {
+  role: 설치 자리 (rust enum Here | Remote(host), ticket plugin-placement-local-remote — workspace 플러그인은 세션 머신에 설치된다) — Here 는 이 PC 의 설치 폴더, Remote 는 그 원격의 설치 폴더(rplugins). 원격이어도 받기·풀기는 이 PC 의 relay 가 하고 tar 로 넘긴다 (소스는 작고, local 출처는 이 PC 에만 있다)
+}
 export class Job {
-  role: Install(Kind, Src) | Update(Kind, 폴더 이름, 기록, 폴더 Claim — 핸들러가 시작 전에 잡는다)
+  role: Install(Kind, Src, Target) | Update(Kind, 폴더 이름, 기록, 폴더 Claim — 핸들러가 시작 전에 잡는다, Target)
 }
 fn record_of(kind, dir, name) -> Record {
   role: 그 출처의 설치본 기록 — 없거나 다른 출처면 사유
 }
-export fn begin_update(kind, name) -> Job {
-  role: 업데이트 시작 전 검사 — 그 출처의 기록이 있어야 하고 폴더 자리를 잡는다(받기·제거 중이면 사유)
+export fn begin_update(kind, name, target) -> Job {
+  role: 업데이트 시작 전 검사 — 그 출처의 기록이 있어야 하고 폴더 자리를 잡는다(받기·제거 중이면 사유). Remote 는 기록을 ssh 로 읽고(rplugins::record_of) 자리는 rplugins::spot
+}
+fn same_place(kind, src, id, r) {
+  role: 같은 id 의 설치본 r 이 이 출처·repo(대소문자 무시)·path 의 것인지 — 아니면 거부 (동봉·수동 설치본·다른 출처를 덮지 않는다)
 }
 export fn run(op, job, tx) {
   role: work 뒤 임시 폴더(`plugins/.source-install/`) 정리, 마지막 줄 {"ok":true,"id","resolved","commit"(,"unchanged":true)} 또는 {"error"}
 }
 fn work(job, tmp, tx) -> result {
-  role: 진행 {"phase":"resolve"} → resolve_or_err. 업데이트이고 커밋이 같으면 받지 않고 기록(확인 시각·latest)만 고쳐 unchanged. 아니면 Kind::archive(github 는 download 진행, local 은 {"phase":"archive"}) → extract(spawn_blocking) → single_dir 로 최상위 폴더를 벗기고 path 로 내려가 plugin.json 의 id(manifest_id) → 업데이트면 id 가 폴더 이름과 같아야 한다 → 대상 자리 잡기(설치는 여기서 claim) → 대상이 이미 있으면 기록이 있고 같은 출처·repo(대소문자 무시)·path 여야 한다(아니면 거부 — 동봉·수동 설치본·다른 출처를 덮지 않는다) → place → 새 기록 쓰기
+  role: 진행 {"phase":"resolve"} → resolve_or_err. 업데이트이고 커밋이 같으면 받지 않고 기록(확인 시각·latest)만 고쳐 unchanged. 아니면 Kind::archive(github 는 download 진행, local 은 {"phase":"archive"}) → extract(spawn_blocking) → single_dir 로 최상위 폴더를 벗기고 path 로 내려가 plugin.json 의 id(manifest_id) → 업데이트면 id 가 폴더 이름과 같아야 한다 → 대상 자리 잡기(설치는 여기서 claim) → 대상이 이미 있으면 기록이 있고 same_place 여야 한다 → Here 는 place 뒤 새 기록 쓰기, Remote 는 새 기록을 root 에 쓴 뒤 rplugins::place (원격의 지난 기록은 rplugins::existing 으로 — 기록 없는 같은 id 는 거부)
 }
 fn single_dir(out) -> path {
   role: 풀린 폴더의 유일한 최상위 폴더 (GitHub archive 는 `<repo>-<커밋>/`, local·remote 의 git archive 는 `src/` 하나) — 아니면 거부
@@ -74,6 +83,6 @@ fn top_names(dir) -> names {
 fn place(root, target, prev_files, old) {
   role: 새로 푼 root 를 target 자리로. 대상이 없으면 rename 하나. 있으면 그 안에서 prev_files·SOURCE_RECORD 가 아니고 새 소스에도 없는 최상위 항목을 root 로 옮기고(같은 파일 시스템 rename — 400MB bin/ 도 즉시), 기존 target 을 old 로 비킨 뒤 root 를 target 으로, 성공하면 old 삭제. 중간 실패는 옮긴 항목과 기존 target 을 되돌린다 (Windows 에서 안의 실행 파일이 돌고 있으면 비키기가 실패해 그대로 남는다)
 }
-export fn check(kind, name, force) -> record_and_checked {
-  role: 새 버전 확인 — CHECKING 뮤텍스로 직렬(창 여럿이 동시에 켜져도 한 번만 묻는다). force 가 아니고 마지막 확인에서 Kind::check_every_ms 안이거나 설치·업데이트 중이면 기록 그대로 (checked false). 묻고 나면 latest 또는 checkError 를 적고 checkedAt 을 지금으로 (실패해도 — 거듭 묻지 않게). 묻는 동안 업데이트가 기록을 새로 썼을 수 있어, 그때 설치·업데이트가 돌고 있으면 쓰지 않고 아니면 기록을 다시 읽어 확인 칸만 얹는다
+export fn check(kind, name, force, target) -> record_and_checked {
+  role: 새 버전 확인 — CHECKING 뮤텍스로 직렬(창 여럿이 동시에 켜져도 한 번만 묻는다). force 가 아니고 마지막 확인에서 Kind::check_every_ms 안이거나 설치·업데이트 중이면 기록 그대로 (checked false). 묻고 나면 latest 또는 checkError 를 적고 checkedAt 을 지금으로 (실패해도 — 거듭 묻지 않게). 묻는 동안 업데이트가 기록을 새로 썼을 수 있어, 그때 설치·업데이트가 돌고 있으면 쓰지 않고 아니면 기록을 다시 읽어 확인 칸만 얹는다. Remote 는 기록을 ssh 로 읽고 쓴다 (rplugins::record_of·write_record)
 }

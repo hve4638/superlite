@@ -5,40 +5,35 @@ import { ctx } from './ctx'
 import { cardsOf } from './editors'
 import { backendApiUrl } from './host'
 import { errText, notify } from './notifications'
-import { plugins, PluginRecord } from './plugin'
+import { activeMachine, instanceKey, machineOf, plugins, sessionFor, PluginRecord } from './plugin'
+import { settings } from './settings'
 import { openView } from './pluginViews'
-import { allSessionCtxs, remoteHost, sessions } from './sessions'
+import { allSessionCtxs } from './sessions'
 import { SessionCtx } from './session'
 import { emitEvent, wakePlugins } from './pluginBus'
 import { registerVerb } from './verbs'
 import { connectService, listServices, onServiceMessage, onServiceState, openService, openServiceLog, sendService, servicesState, startService, stopService } from './services'
 
-role: 플러그인 앱 백엔드의 프론트 쪽 (ticket plugin-apps, decision/plugin-architecture B "앱 백엔드"·"앱 등록·기동"·"원격 배치"). 와이어 v33 부터 앱은 백그라운드 서비스(model/services)의 한 종류 — "workspace·stdio·persistent, kind app" 로 startService 한다 (ticket background-service, 사용자 결정 2026-09-25). api.apps 계약은 그대로(start 는 이미 돌면 거부). 앱 정의는 로드된 플러그인 목록(plugins.list, active·waiting)의 매니페스트 apps[] 에서 그때그때 읽는다 — 별도 등록부가 없어 플러그인이 deactivate 되면 정의는 사라지고 도는 프로세스는 남는다 (앱 수명은 tmux 세션이 쥔다 — 결정 B). 켜는 길 셋(api.apps.start·심 동사 `superlite app start`·팔레트 "App: Start <plugin>/<app>")은 모두 startApp 하나를 부른다. 대상은 활성 세션(ctx())의 데몬 — 원격 세션(sessions 활성 탭 root 가 ssh://)이면 relay POST /plugins/deploy 로 그 플러그인의 backend/ 를 원격에 올린(내용 해시 폴더, 이미 있으면 그대로) 뒤 그 절대 경로를 cwd 로 기동, 로컬은 플러그인 폴더의 backend/ 가 곧 cwd. 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자 집합 — 이벤트는 services 가 활성 세션 백엔드마다 받아 나눠 준 것 중 앱(workspace·kind app) 것만 watchAppEvents 가 받는다 (아직 활성화된 적 없는 배경 세션의 이벤트는 받지 않는다; 어느 세션의 앱이든 같은 키면 받는다 — 플러그인 코드는 문서에 하나). 앱 started 이벤트는 `app:<id>` 필터의 대기 플러그인을 깨우고(pluginBus.wakePlugins) 버스에 app.started 를, stopped 는 app.stopped 를 넣는다(pluginBus.emitEvent). 이 모듈은 최상위 부작용이 없다 — 모듈 평가 순환(verbs → plugin → pluginApps → verbs) 때문에 최상위에서 plugins·registry 를 만지면 TDZ 다 (2026-09-24 실측: session.ts 에서 import 하자 verbs 의 onPluginDeactivate 가 plugin 의 Set 보다 먼저 돌아 부팅이 깨졌다). host.ts 가 부팅 끝에 initServices 뒤 initPluginApps 를 한 번 부른다. Sessions 뷰 others 절의 원장은 services.servicesState 로 옮겼다 (앱 포함). 항목 열기(openApp)는 url 앱이면 URL 탭, 매니페스트 apps[].view 가 있으면 그 플러그인 뷰(state {app}), 없으면 앱 pane 을 터미널 탭으로(로그) — 사용자 확정 2026-09-24. url 앱(ticket plugin-url-app, 결정 C): 매니페스트 apps[].url 이 있는 앱은 start 뒤 그 URL 을 URL 탭(editors.openUrl proxy:true, UrlTab.app 에 키 `<plugin>/<app>`)으로 연다 — 원격 세션이면 UrlView 가 relay 포워드를 거치고 로컬·웹·https 는 원래 주소(model/forward 판정, 여기서 forward 를 부르지 않는다 — 포워드 수명은 탭). url 이 빈 문자열이면 동적 포트 — start 한 세션을 urlPending 에 두고 stdout 첫 줄 JSON {"url"}(서비스 message)이 오면 그 세션에서 연다 (이벤트는 같은 root 의 세션 전부에 방송되므로). 앱 stopped 는 그 백엔드의 세션들에서 같은 키의 URL 탭을 닫는다 (사용자 확정 2026-09-25: 탭은 URL 을 안 뒤 열고 stop 때 닫는다)
+role: 플러그인 앱 백엔드의 프론트 쪽 (ticket plugin-apps, decision/plugin-architecture B "앱 백엔드"·"앱 등록·기동"·"원격 배치"). 와이어 v33 부터 앱은 백그라운드 서비스(model/services)의 한 종류 — "workspace·stdio·persistent, kind app" 로 startService 한다 (ticket background-service, 사용자 결정 2026-09-25). api.apps 계약은 그대로(start 는 이미 돌면 거부). 앱 정의는 로드된 플러그인 목록(plugins.list, active·waiting)의 매니페스트 apps[] 에서 그때그때 읽는다 — 별도 등록부가 없어 플러그인이 deactivate 되면 정의는 사라지고 도는 프로세스는 남는다 (앱 수명은 tmux 세션이 쥔다 — 결정 B). 켜는 길 셋(api.apps.start·심 동사 `superlite app start`·팔레트 "App: Start <plugin>/<app>")은 모두 startApp 하나를 부른다. 대상은 그 플러그인 인스턴스가 켜지는 세션의 데몬이고 cwd 는 플러그인 폴더의 backend/ — workspace 플러그인은 세션 머신에 설치되므로 폴더가 이미 그 머신에 있다 (ticket plugin-placement-local-remote, 원격 업로드 /plugins/deploy 는 없어졌다). 앱 정의는 그 머신에서 켜지는 인스턴스의 것만 (appDefs(machine)). 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자 집합 — 이벤트는 services 가 활성 세션 백엔드마다 받아 나눠 준 것 중 앱(workspace·kind app) 것만 watchAppEvents 가 받는다 (아직 활성화된 적 없는 배경 세션의 이벤트는 받지 않는다; 어느 세션의 앱이든 같은 키면 받는다 — 플러그인 코드는 문서에 하나). 앱 started 이벤트는 `app:<id>` 필터의 대기 플러그인을 깨우고(pluginBus.wakePlugins) 버스에 app.started 를, stopped 는 app.stopped 를 넣는다(pluginBus.emitEvent). 이 모듈은 최상위 부작용이 없다 — 모듈 평가 순환(verbs → plugin → pluginApps → verbs) 때문에 최상위에서 plugins·registry 를 만지면 TDZ 다 (2026-09-24 실측: session.ts 에서 import 하자 verbs 의 onPluginDeactivate 가 plugin 의 Set 보다 먼저 돌아 부팅이 깨졌다). host.ts 가 부팅 끝에 initServices 뒤 initPluginApps 를 한 번 부른다. Sessions 뷰 others 절의 원장은 services.servicesState 로 옮겼다 (앱 포함). 항목 열기(openApp)는 url 앱이면 URL 탭, 매니페스트 apps[].view 가 있으면 그 플러그인 뷰(state {app}), 없으면 앱 pane 을 터미널 탭으로(로그) — 사용자 확정 2026-09-24. url 앱(ticket plugin-url-app, 결정 C): 매니페스트 apps[].url 이 있는 앱은 start 뒤 그 URL 을 URL 탭(editors.openUrl proxy:true, UrlTab.app 에 키 `<plugin>/<app>`)으로 연다 — 원격 세션이면 UrlView 가 relay 포워드를 거치고 로컬·웹·https 는 원래 주소(model/forward 판정, 여기서 forward 를 부르지 않는다 — 포워드 수명은 탭). url 이 빈 문자열이면 동적 포트 — start 한 세션을 urlPending 에 두고 stdout 첫 줄 JSON {"url"}(서비스 message)이 오면 그 세션에서 연다 (이벤트는 같은 root 의 세션 전부에 방송되므로). 앱 stopped 는 그 백엔드의 세션들에서 같은 키의 URL 탭을 닫는다 (사용자 확정 2026-09-25: 탭은 URL 을 안 뒤 열고 stop 때 닫는다)
 
 export type AppDef
-export fn appDefs() -> AppDef[] {
-  role: 켜진 플러그인(disabled·error 제외 — activate 진행 중 포함) 전부의 앱 정의 — 정의만 된 앱도 포함 (팔레트·`superlite app list`)
+export fn appDefs(machine?) -> AppDef[] {
+  role: 켜진 플러그인(disabled·error 제외 — activate 진행 중 포함) 전부의 앱 정의 — 정의만 된 앱도 포함 (팔레트·`superlite app list`). 그 머신(기본 활성 세션)에서 켜지는 인스턴스의 것만 — dir 은 그 머신의 경로
 }
-export fn resolveApp(ref) -> AppDef {
+export fn resolveApp(ref, machine?) -> AppDef {
   role: `<plugin>/<app>` 또는 앱 id 만(하나에만 맞을 때) → 정의. 없거나 여럿이면 에러 (후보를 나열)
-}
-fn rootOf(s) -> root {
-  role: 세션 컨텍스트의 탭 root (원격이면 ssh://host/…) — 탭 root 는 뒤에 채워지기도 해서 컨텍스트 값이 아니라 sessions 탭을 본다
-}
-fn backendCwd(d, s, sub?) -> cwd {
-  role: 세션 s 가 원격 세션이면 relay /plugins/deploy 로 sub(기본 backend/)를 올리고 원격 절대 경로를, 로컬이면 `<dir>/<sub>`. api.folder.deploy 도 이것
 }
 export fn readNdjson(res, progress) -> result {
   role: relay 의 NDJSON 작업 응답(POST /plugins/fetch·/plugins/github/*)을 읽는다 — 진행 줄({phase})은 progress 로, 마지막 줄 {ok: true, …} 가 결과·{error} 는 reject. 시작 전 거부(400·409)는 응답 본문이 사유. 마지막 줄 없이 끝나면 끊김으로 reject. model/plugin 의 GitHub 설치도 쓴다 (ticket plugin-github-install)
 }
-fn runFetch(dir, url, sub, progress) -> result {
-  role: relay POST /plugins/fetch 를 readNdjson 으로 — 결과는 {manifest}(없으면 null)
+fn runFetch(host, dir, url, sub, progress) -> result {
+  role: relay POST /plugins/fetch 를 readNdjson 으로 — 결과는 {manifest}(없으면 null). host 가 있으면 그 원격의 플러그인 폴더 (원격이 직접 받고 안 되면 이 PC 가 넘긴다), 그 원격이 settings.plugins.viaThisPc 에 있으면 via=local
 }
-export fn createFolderApi(rec, at?) -> PluginFolder {
-  role: api.folder (ticket plugin-fetch-deploy) — 레코드의 폴더(relay 머신 = 호스트). path 는 rec.dir, read 는 relay /plugins/file(404 → null), fetch 는 runFetch — 같은 페이지 안 같은 `<dir>\n<sub>` 는 진행 중인 것에 합친다(fetching 맵, 진행 구독자 집합) — 개발 폴더 플러그인이 받는 도중 재로드돼 다시 불러도 relay 409 를 보지 않게. deploy 는 backendCwd(at(), sub) — at 은 세션 getter(기본 활성 세션, 뷰 ctx 의 것은 그 뷰의 세션)
+export fn createFolderApi(rec) -> PluginFolder {
+  role: api.folder (ticket plugin-fetch-deploy) — 레코드의 폴더. 폴더는 그 플러그인이 설치된 머신에 있다 (ticket plugin-placement-local-remote — 원격 설치본이면 relay 가 ssh 로). path 는 rec.dir, read 는 relay /plugins/file(&host, 404 → null), fetch 는 runFetch — 같은 페이지 안 같은 `<머신>\n<dir>\n<sub>` 는 진행 중인 것에 합친다(fetching 맵, 진행 구독자 집합) — 개발 폴더 플러그인이 받는 도중 재로드돼 다시 불러도 relay 409 를 보지 않게. deploy 는 올리지 않고 `<dir>/<sub>` (폴더가 이미 세션 머신에 있다), ui 플러그인은 throw (type workspace 안내)
 }
 export fn platform(s?) -> PluginPlatform {
-  role: api.platform (ticket plugin-fetch-deploy) — s(기본 활성 세션)의 데몬 머신 {os, arch} (Rust std 표기). relay GET /plugins/platform — 로컬 세션은 host 없이(relay 머신), 원격은 ?host=
+  role: api.platform (ticket plugin-fetch-deploy) — s(기본 활성 세션)의 데몬 머신 {os, arch} (Rust std 표기). relay GET /plugins/platform — 로컬 세션은 host 없이(relay 머신), 원격은 ?host=(plugin.machineOf)
 }
 fn appRef(plugin, app) -> ServiceRef {
   role: 앱의 서비스 좌표 — workspace 단위
@@ -46,12 +41,12 @@ fn appRef(plugin, app) -> ServiceRef {
 export fn appInfoOf(s) -> AppInfo {
   role: 서비스 목록 항목 → 플러그인 API 의 AppInfo (service → app)
 }
-export fn startApp(d) -> AppInfo {
-  role: 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수. backendCwd 뒤 services.startService(workspace·persistent·stdio·kind app·url) — attach-or-start 라 started false 면 거부(reject, api.apps 계약). url 앱이면 기동 뒤 openUrlApp(고정 url) 또는 urlPending 등록(빈 url — stdout 통지 대기)
+export fn startApp(d, s?) -> AppInfo {
+  role: 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수. s(기본 활성 세션)에 services.startService(cwd `<dir>/backend`, workspace·persistent·stdio·kind app·url) — attach-or-start 라 started false 면 거부(reject, api.apps 계약). url 앱이면 기동 뒤 그 세션에 openUrlApp(고정 url) 또는 urlPending 등록(빈 url — stdout 통지 대기)
 }
-export fn stopApp(plugin, app)
-export fn listApps(all?) -> AppInfo[] {
-  role: 살아 있는 앱 — services.listServices 중 kind app (all 이면 그 데몬 서버 전부)
+export fn stopApp(plugin, app, s?)
+export fn listApps(all?, s?) -> AppInfo[] {
+  role: 살아 있는 앱 — 세션 s(기본 활성)의 services.listServices 중 kind app (all 이면 그 데몬 서버 전부)
 }
 export fn openApp(info) {
   role: Sessions 뷰 others 항목 열기 — url 앱(정의의 url 이 있거나 데몬 항목의 url 이 null 이 아님)이면 openUrlApp (주소는 정의 url → 데몬 url → urlKnown 순, 셋 다 비면 '아직 통지 없음' 에러), 아니면 정의의 view 가 있으면 pluginViews.openView(plugin, view, {app}, {as tab, key app}), 없으면 servicesState 의 같은 세션 id 항목으로 services.openServiceLog (앱 tmux pane 을 터미널 탭으로 — 로그). 폴백 "pid:N" 은 pane 이 없어 에러
@@ -72,7 +67,7 @@ fn watchAppEvents() {
   role: services.onServiceMessage·onServiceState 를 한 번 구독해 앱 것만 받는다 — message(workspace 단위)는 `<plugin>/<app>` 구독자에게(핸들러 예외는 console.error 로 격리), state(serviceKind app)는 started 면 wakePlugins(`app:<id>`) + emitEvent(app.started), stopped 면 emitEvent(app.stopped) + urlPending·urlKnown 정리 + 그 백엔드에서 closeUrlApp, 그리고 onAppState 구독자에게. message 에 문자열 url 이 있으면 urlKnown 에 적고 urlPending 의 세션이 있으면 그 세션에 openUrlApp
 }
 export fn createServicesApi(rec, at?) -> PluginServices {
-  role: api.services (ticket background-service, 와이어 v33) — 플러그인 레코드로 닫는다 (매니페스트 services[] 를 레코드에서 바로 — activate 중에도). start(attach-or-start)·stop·list(이 플러그인의 kind service 만)·send·connect(띄우지 않고 붙기)·open(start 뒤 connect = services.openService)·onMessage(연결 없는 선구독). opts.owner 는 card 단위의 카드 id. start·open 의 opts.command·cwd 는 매니페스트 값 대신(인스턴스별 인자 — 에이전트 카드의 `slcode new <폴더>`, ticket agent-plugin-card 2026-10-04). cwd 기본값: opts.cwd, 선언의 cwd, 없으면 workspace·card 는 생략(데몬이 세션 root), machine 은 backendCwd(플러그인 backend/ — 원격이면 올린 사본). 대상 세션은 at(세션 getter, 기본 ctx — 부를 때의 활성 세션; 뷰 ctx 의 것은 그 뷰의 세션 고정, ticket plugin-api-card-session)이고 start·open 은 한 호출 안에서 세션을 한 번 정한다. onMessage(id, cb, {owner}) 는 services.onServiceMessage 를 좌표(플러그인·서비스·unit·owner, 메시지마다 at() 의 백엔드)로 걸러 — 구독 때 at() 백엔드를 watchServiceEvents 로 건다 — start 전에도 건다 — 데몬이 start 때 링크해 즉시 방송하므로 open() 뒤 연결 객체의 onMessage 는 첫 줄(동적 URL 통지)을 놓친다
+  role: api.services (ticket background-service, 와이어 v33) — 플러그인 레코드로 닫는다 (매니페스트 services[] 를 레코드에서 바로 — activate 중에도). start(attach-or-start)·stop·list(이 플러그인의 kind service 만)·send·connect(띄우지 않고 붙기)·open(start 뒤 connect = services.openService)·onMessage(연결 없는 선구독). opts.owner 는 card 단위의 카드 id. start·open 의 opts.command·cwd 는 매니페스트 값 대신(인스턴스별 인자 — 에이전트 카드의 `slcode new <폴더>`, ticket agent-plugin-card 2026-10-04). cwd 기본값: opts.cwd, 선언의 cwd, 없으면 workspace·card 는 생략(데몬이 세션 root), machine 은 `<dir>/backend`(폴더가 그 머신에 있다). ui 플러그인은 throw (type workspace 안내). 대상 세션은 at(세션 getter — api.* 는 plugin.sessionFor; 뷰 ctx 의 것은 그 뷰의 세션 고정, ticket plugin-api-card-session)이고 start·open 은 한 호출 안에서 세션을 한 번 정한다. onMessage(id, cb, {owner}) 는 services.onServiceMessage 를 좌표(플러그인·서비스·unit·owner, 메시지마다 at() 의 백엔드)로 걸러 — 구독 때 at() 백엔드를 watchServiceEvents 로 건다 — start 전에도 건다 — 데몬이 start 때 링크해 즉시 방송하므로 open() 뒤 연결 객체의 onMessage 는 첫 줄(동적 URL 통지)을 놓친다
 }
 export fn initPluginApps() {
   role: 부팅 끝(host.ts, 내장 동사·initServices 뒤)에 한 번 — registerAppVerbs + watchAppEvents + installAppCommands
@@ -80,11 +75,11 @@ export fn initPluginApps() {
 export fn connectApp(plugin, app) -> AppConnection {
   role: 통로 한 벌 — send(message) 는 services.sendService, onMessage(handler) 는 구독 등록 뒤 해제 함수 반환, close() 는 이 통로가 건 핸들러만 해제. 프로세스는 stop 이 죽인다
 }
-export fn createAppsApi(pluginId) -> PluginApps {
-  role: api.apps — 플러그인 id 로 닫는다. start·stop 은 자기 매니페스트(plugins.list, 상태 무관)의 apps[].id 여야 하고 없으면 에러. connect 는 검증 없이 (activate 안에서 부르는 것이 보통인데 로더는 activate 가 끝난 뒤에야 plugins.list 를 채운다 — 구독 키는 이름뿐, 잘못된 id 는 send 가 데몬에서 거부). list 는 이 플러그인의 살아 있는 앱만
+export fn createAppsApi(rec) -> PluginApps {
+  role: api.apps — 플러그인 레코드(인스턴스)로 닫는다. start·stop 은 자기 매니페스트(레코드, 상태 무관)의 apps[].id 여야 하고 없으면 에러. 대상 세션은 plugin.sessionFor(rec). connect 는 검증 없이 (구독 키는 이름뿐, 잘못된 id 는 send 가 데몬에서 거부). list 는 이 플러그인의 살아 있는 앱만
 }
 fn registerAppVerbs() {
-  role: 심 동사 app.start <id>·app.stop <id>·app.list (id 는 `<plugin>/<app>` 또는 유일한 앱 id). list 는 정의 전부에 running 상태(세션 id·이름·not connected)를 붙이고, 정의 없이 도는 것(플러그인 꺼짐·재로드)은 "no manifest" 로 덧붙인다
+  role: 심 동사 app.start <id>·app.stop <id>·app.list (id 는 `<plugin>/<app>` 또는 유일한 앱 id) — 요청한 터미널의 세션(VerbCtx.ctx)과 그 머신의 앱 정의로. list 는 정의 전부에 running 상태(세션 id·이름·not connected)를 붙이고, 정의 없이 도는 것(플러그인 꺼짐·재로드)은 "no manifest" 로 덧붙인다
 }
 fn installAppCommands() {
   role: 팔레트 "App: Start <plugin>/<app>"·"App: Stop <plugin>/<app>" — 정의 목록(appDefs 키)이 바뀔 때 apps.* 명령을 걷고 다시 건다

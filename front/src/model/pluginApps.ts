@@ -3,9 +3,9 @@
 // (ticket background-service, 사용자 결정 2026-09-25). 플러그인 API(api.apps)의 계약은 그대로다: start 는 이미 돌면 거부.
 // 앱 정의는 로드된 플러그인 목록(plugins.list)의 매니페스트 apps[] 에서 그때그때 읽는다 — 별도 등록부가 없어 플러그인이
 // deactivate 되면 정의는 사라지고 도는 프로세스는 남는다 (앱 수명은 tmux 세션이 쥔다). 켜는 길 셋(api.apps.start·
-// `superlite app start`·팔레트 "App: Start …")은 모두 startApp 하나를 부른다. 대상은 활성 세션의 데몬 — 원격 세션이면
-// relay POST /plugins/deploy 로 그 플러그인의 backend/ 를 원격에 올린(내용 해시 폴더, 이미 있으면 그대로) 뒤 그 경로를
-// cwd 로 기동한다. 로컬은 플러그인 폴더의 backend/ 가 곧 cwd. 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자
+// `superlite app start`·팔레트 "App: Start …")은 모두 startApp 하나를 부른다. 대상은 그 플러그인 인스턴스가 켜지는 세션의 데몬이고
+// cwd 는 플러그인 폴더의 backend/ — 폴더가 이미 그 머신에 있다 (ticket plugin-placement-local-remote: workspace 플러그인은 세션 머신에
+// 설치되므로 원격 업로드가 없다). 메시지 통로(connect)는 `<plugin>/<app>` 키의 구독자
 // 집합 — 이벤트는 services 가 활성 세션 백엔드마다 받아 나눠 준 것을 kind app 만 골라 받는다 (아직 활성화된 적 없는 배경
 // 세션의 앱 이벤트는 받지 않는다 — 플러그인은 활성 세션에 앱을 띄운다). 앱 started 이벤트는 `app:<id>` 필터의 대기
 // 플러그인을 깨우고(pluginBus.wakePlugins) 버스에 app.started·app.stopped 를 넣는다(emitEvent). 이 모듈은 최상위에 부작용을 두지 않는다 —
@@ -18,8 +18,9 @@
 // 싣고, 앱 stopped 이벤트가 그 백엔드의 세션들에서 같은 키의 탭을 닫는다 (사용자 확정 2026-09-25: 탭은 URL 을 알게 된 뒤
 // 열고, stop 때 닫는다). 포워드 수명은 탭이 쥔다 — 여기서 forward 를 직접 부르지 않는다
 //
-// api.folder·api.platform (ticket plugin-fetch-deploy): 플러그인 폴더(호스트) 경로·파일 읽기, relay POST /plugins/fetch 로 URL 의
-// zip 을 폴더의 하위 폴더에 받기, 하위 폴더를 활성 세션의 데몬 머신으로 deploy(앱 backend/ 와 같은 길), 데몬 머신의 OS·아키텍처
+// api.folder·api.platform (ticket plugin-fetch-deploy): 플러그인 폴더 경로·파일 읽기, relay POST /plugins/fetch 로 URL 의 zip 을 폴더의
+// 하위 폴더에 받기, 하위 폴더의 데몬 머신 경로(deploy), 데몬 머신의 OS·아키텍처. 폴더는 플러그인이 설치된 머신에 있다 — 원격 설치본이면
+// relay 가 ssh 로 읽고, 원격이 직접 받거나 이 PC 가 받아 넘긴다 (ticket plugin-placement-local-remote)
 //
 // 세션 (ticket plugin-api-card-session): api.services·folder·platform 은 세션 getter(at)로 닫는다 — api.* 는 ctx(부를 때의 활성
 // 세션), 플러그인 뷰 ctx 의 것은 그 뷰의 세션 고정(plugin.viewSessionApi). 배경 세션의 카드가 자기 세션 데몬과 주고받게
@@ -31,9 +32,10 @@ import { ctx } from './ctx';
 import { cardsOf } from './editors';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
-import { plugins, type PluginRecord } from './plugin';
+import { activeMachine, instanceKey, machineOf, plugins, sessionFor, type PluginRecord } from './plugin';
+import { settings } from './settings';
 import { openView } from './pluginViews';
-import { allSessionCtxs, remoteHost, sessionCtxOf, sessions } from './sessions';
+import { allSessionCtxs } from './sessions';
 import type { SessionCtx } from './session';
 import { emitEvent, wakePlugins } from './pluginBus';
 import { registerVerb } from './verbs';
@@ -46,19 +48,20 @@ export interface AppDef {
   def: PluginAppDef;
 }
 
-/** 켜진 플러그인(disabled·error 제외 — activate 진행 중인 것도 포함) 전부의 앱 정의 — 정의만 된 앱도 포함 (팔레트·`superlite app list`) */
-export function appDefs(): AppDef[] {
+/** 켜진 플러그인(disabled·error 제외 — activate 진행 중인 것도 포함) 전부의 앱 정의 — 정의만 된 앱도 포함 (팔레트·`superlite app list`).
+ *  그 머신(기본 활성 세션)의 세션에서 켜지는 인스턴스의 것만 */
+export function appDefs(machine = activeMachine()): AppDef[] {
   const out: AppDef[] = [];
   for (const rec of plugins.list) {
-    if (rec.status === 'disabled' || rec.status === 'error') continue;
+    if (rec.status === 'disabled' || rec.status === 'error' || instanceKey(rec.id, machine) !== rec.key) continue;
     for (const def of rec.manifest.apps ?? []) out.push({ plugin: rec.id, dir: rec.dir, def });
   }
   return out;
 }
 
 /** `<plugin>/<app>` 또는 앱 id 만(하나에만 맞을 때) → 정의. 없거나 여럿이면 에러 */
-export function resolveApp(ref: string): AppDef {
-  const all = appDefs();
+export function resolveApp(ref: string, machine = activeMachine()): AppDef {
+  const all = appDefs(machine);
   const slash = ref.indexOf('/');
   if (slash > 0) {
     const [p, a] = [ref.slice(0, slash), ref.slice(slash + 1)];
@@ -84,22 +87,6 @@ export function appInfoOf(s: ServiceInfo): AppInfo {
   return { plugin: s.plugin, app: s.service, id: s.id, name: s.name, root: s.root, url: s.url, connected: s.connected, created: s.created };
 }
 
-/** 세션의 탭 root 문자열 — 원격이면 ssh://host/…. 탭 root 는 뒤에 채워지기도 해서(빈 root 세션) 컨텍스트의 값이 아니라 탭을 본다 */
-function rootOf(s: SessionCtx): string {
-  return sessions.list.find((t) => sessionCtxOf(t.id) === s)?.root ?? '';
-}
-
-/** 원격 세션이면 플러그인 폴더의 sub(기본 backend/)를 원격에 올리고(relay, 내용 해시 폴더) 그 절대 경로를, 로컬이면 플러그인
- *  폴더의 sub 를 */
-async function backendCwd(d: { plugin: string; dir: string }, s: SessionCtx, sub = 'backend'): Promise<string> {
-  const host = remoteHost(rootOf(s));
-  if (host === null) return `${d.dir}/${sub}`;
-  const url = backendApiUrl('/plugins/deploy', { host, id: d.plugin, dir: d.dir, sub });
-  if (url === null) throw new Error('relay is not reachable — cannot upload the app backend');
-  const res = await fetch(url, { method: 'POST' });
-  if (!res.ok) throw new Error(`${sub} upload failed: ${await res.text()}`);
-  return (await res.text()).trim();
-}
 
 /** 같은 페이지 안에서 받는 중인 `<dir>\n<sub>` — 두 번째 호출은 진행 중인 것에 합친다. 개발 폴더 플러그인은 받는 도중
  *  재로드될 수 있는데(mtime 폴링), 새 인스턴스가 다시 불러도 relay 의 409(같은 자리 동시 받기 거부)를 보지 않게 */
@@ -128,20 +115,24 @@ export async function readNdjson<P, R>(res: Response, progress: (p: P) => void):
   throw new Error('작업이 끝나기 전에 relay 연결이 끊겼습니다');
 }
 
-/** relay POST /plugins/fetch — 진행 줄은 progress 로, 마지막 줄이 결과 또는 사유 */
-async function runFetch(dir: string, url: string, sub: string, progress: (p: FetchProgress) => void): Promise<{ manifest: unknown }> {
-  const u = backendApiUrl('/plugins/fetch', { dir, sub, url });
+/** relay POST /plugins/fetch — 진행 줄은 progress 로, 마지막 줄이 결과 또는 사유. host 가 있으면 그 원격의 플러그인 폴더 — 원격이 직접
+ *  받고, 그 원격이 "이 PC 를 거쳐 받기" 설정(settings.plugins.viaThisPc)에 있으면 이 PC 가 받아 넘긴다 */
+async function runFetch(host: string, dir: string, url: string, sub: string, progress: (p: FetchProgress) => void): Promise<{ manifest: unknown }> {
+  const at: Record<string, string> = host === '' ? {} : settings.plugins.viaThisPc.includes(host) ? { host, via: 'local' } : { host };
+  const u = backendApiUrl('/plugins/fetch', { dir, sub, url, ...at });
   if (u === null) throw new Error('relay 에 닿을 수 없어 받을 수 없습니다');
   const r = await readNdjson<FetchProgress, { manifest?: unknown }>(await fetch(u, { method: 'POST' }), progress);
   return { manifest: r.manifest ?? null };
 }
 
-/** api.folder (ticket plugin-fetch-deploy) — 플러그인 레코드의 폴더(relay 머신 = 호스트). deploy 만 세션(at)의 데몬 머신으로 */
-export function createFolderApi(rec: PluginRecord, at: () => SessionCtx = ctx): PluginFolder {
+/** api.folder (ticket plugin-fetch-deploy) — 플러그인 레코드의 폴더. 폴더는 그 플러그인이 설치된 머신에 있다 (ticket
+ *  plugin-placement-local-remote — 원격 설치본이면 relay 가 ssh 로 다룬다). deploy 는 올리지 않고 그 머신의 경로를 준다 */
+export function createFolderApi(rec: PluginRecord): PluginFolder {
+  const host: Record<string, string> = rec.machine !== '' ? { host: rec.machine } : {};
   return {
     path: rec.dir,
     async read(rel) {
-      const u = backendApiUrl('/plugins/file', { dir: rec.dir, path: rel });
+      const u = backendApiUrl('/plugins/file', { dir: rec.dir, path: rel, ...host });
       if (u === null) throw new Error('relay 에 닿을 수 없어 읽을 수 없습니다');
       const res = await fetch(u);
       if (res.status === 404) return null;
@@ -149,11 +140,11 @@ export function createFolderApi(rec: PluginRecord, at: () => SessionCtx = ctx): 
       return await res.text();
     },
     async fetch(url, sub, opts) {
-      const key = `${rec.dir}\n${sub}`;
+      const key = `${rec.machine}\n${rec.dir}\n${sub}`;
       let job = fetching.get(key);
       if (!job) {
         const listeners = new Set<(p: FetchProgress) => void>();
-        const done = runFetch(rec.dir, url, sub, (p) => listeners.forEach((l) => l(p))).finally(() => fetching.delete(key));
+        const done = runFetch(rec.machine, rec.dir, url, sub, (p) => listeners.forEach((l) => l(p))).finally(() => fetching.delete(key));
         job = { listeners, done };
         fetching.set(key, job);
       }
@@ -165,14 +156,17 @@ export function createFolderApi(rec: PluginRecord, at: () => SessionCtx = ctx): 
         if (l) job.listeners.delete(l);
       }
     },
-    deploy: (sub) => backendCwd({ plugin: rec.id, dir: rec.dir }, at(), sub),
+    async deploy(sub) {
+      if (rec.type === 'ui') throw new Error(`plugin "${rec.id}" is a ui plugin — declare "type": "workspace" in plugin.json to put files on the session machine`);
+      return `${rec.dir}/${sub}`;
+    },
   };
 }
 
 /** api.platform (ticket plugin-fetch-deploy) — s(기본 활성 세션)의 데몬 머신. 로컬 세션은 relay 머신 그 자체, 원격은 relay 가 ssh 로 uname */
 export async function platform(s: SessionCtx = ctx()): Promise<PluginPlatform> {
-  const host = remoteHost(rootOf(s));
-  const u = backendApiUrl('/plugins/platform', host === null ? {} : { host });
+  const host = machineOf(s);
+  const u = backendApiUrl('/plugins/platform', host === '' ? {} : { host });
   if (u === null) throw new Error('relay 에 닿을 수 없어 플랫폼을 알 수 없습니다');
   const res = await fetch(u);
   if (!res.ok) throw new Error(`플랫폼 확인 실패: ${await res.text()}`);
@@ -180,27 +174,27 @@ export async function platform(s: SessionCtx = ctx()): Promise<PluginPlatform> {
 }
 
 /** 앱 기동 — 셋(api·동사·팔레트)이 다 이 함수를 부른다. 데몬이 이미 돌고 있으면 거부한다 (serviceStart 는 attach-or-start 라
- *  started false 면 거부로 바꾼다 — api.apps 계약) */
-export async function startApp(d: AppDef): Promise<AppInfo> {
-  const cwd = await backendCwd(d, ctx());
+ *  started false 면 거부로 바꾼다 — api.apps 계약). s 는 대상 세션 (기본 활성) — 앱 정의는 그 머신에서 켜지는 인스턴스의 것이라 dir 이
+ *  그 머신의 경로다 */
+export async function startApp(d: AppDef, s: SessionCtx = ctx()): Promise<AppInfo> {
   const r = await startService({
-    ...appRef(d.plugin, d.def.id), command: d.def.command, cwd, lifetime: 'persistent', channel: 'stdio', kind: 'app', url: d.def.url,
-  });
+    ...appRef(d.plugin, d.def.id), command: d.def.command, cwd: `${d.dir}/backend`, lifetime: 'persistent', channel: 'stdio', kind: 'app', url: d.def.url,
+  }, s);
   if (!r.started) throw new Error(`이미 실행 중: ${keyOf(d)}`);
   if (d.def.url !== undefined) {
-    if (d.def.url !== '') openUrlApp(ctx(), keyOf(d), d.def.url);
-    else urlPending.set(keyOf(d), ctx());
+    if (d.def.url !== '') openUrlApp(s, keyOf(d), d.def.url);
+    else urlPending.set(keyOf(d), s);
   }
   return appInfoOf(r);
 }
 
-export function stopApp(plugin: string, app: string): Promise<void> {
-  return stopService(appRef(plugin, app));
+export function stopApp(plugin: string, app: string, s: SessionCtx = ctx()): Promise<void> {
+  return stopService(appRef(plugin, app), s);
 }
 
-/** 살아 있는 앱 — 활성 세션의 워크스페이스 것 (all 이면 그 데몬 서버 전부) */
-export async function listApps(all = false): Promise<AppInfo[]> {
-  return (await listServices(all)).filter((s) => s.kind === 'app').map(appInfoOf);
+/** 살아 있는 앱 — 세션(기본 활성)의 워크스페이스 것 (all 이면 그 데몬 서버 전부) */
+export async function listApps(all = false, s: SessionCtx = ctx()): Promise<AppInfo[]> {
+  return (await listServices(all, s)).filter((x) => x.kind === 'app').map(appInfoOf);
 }
 
 /** Sessions 뷰 others 항목 클릭 — 매니페스트 apps[].view 가 있으면 그 플러그인 뷰(state {app}), 없으면 앱의 tmux pane 을 터미널
@@ -345,47 +339,48 @@ export function connectApp(plugin: string, app: string): AppConnection {
   };
 }
 
-/** api.apps — 플러그인 id 로 닫는다. id 는 그 플러그인 매니페스트의 apps[].id */
-export function createAppsApi(pluginId: string): PluginApps {
+/** api.apps — 플러그인 레코드(인스턴스)로 닫는다. id 는 그 플러그인 매니페스트의 apps[].id. 대상 세션은 그 인스턴스가 켜지는 세션
+ *  (plugin.sessionFor — 활성 세션이 그 머신이면 활성, 아니면 그 머신의 세션) */
+export function createAppsApi(rec: PluginRecord): PluginApps {
+  const pluginId = rec.id;
   // 상태와 무관하게 자기 매니페스트에서 (disabled·error 여도 자기 것은 자기 것)
   const own = (id: string): AppDef => {
-    const rec = plugins.list.find((r) => r.id === pluginId);
-    const def = rec?.manifest.apps?.find((x) => x.id === id);
-    if (!rec || !def) throw new Error(`plugin "${pluginId}" has no app "${id}" in its manifest`);
+    const def = rec.manifest.apps?.find((x) => x.id === id);
+    if (!def) throw new Error(`plugin "${pluginId}" has no app "${id}" in its manifest`);
     return { plugin: rec.id, dir: rec.dir, def };
   };
   return {
-    start: (id) => startApp(own(id)),
-    stop: (id) => stopApp(pluginId, own(id).def.id),
-    list: async () => (await listApps()).filter((a) => a.plugin === pluginId),
-    // 검증 없이 — activate 안에서 부르는 것이 보통인데 로더는 activate 가 끝난 뒤에야 plugins.list 를 채운다 (loadPlugins).
-    // 구독 키는 이름뿐이라 매니페스트가 필요 없고, 잘못된 id 는 send 가 데몬에서 거부된다
+    start: (id) => startApp(own(id), sessionFor(rec)),
+    stop: (id) => stopApp(pluginId, own(id).def.id, sessionFor(rec)),
+    list: async () => (await listApps(false, sessionFor(rec))).filter((a) => a.plugin === pluginId),
+    // 검증 없이 — 구독 키는 이름뿐이라 매니페스트가 필요 없고, 잘못된 id 는 send 가 데몬에서 거부된다
     connect: (id) => connectApp(pluginId, id),
   };
 }
 
 /** api.services (ticket background-service) — 플러그인 레코드로 닫는다. id 는 그 매니페스트의 services[].id. cwd 기본값은
- *  workspace·card 면 데몬이 세션 root 를, machine 이면 플러그인의 backend/ (원격 세션이면 원격에 올린 사본 — apps 와 같다).
- *  대상 세션은 at — 기본은 부를 때의 활성 세션, 뷰 ctx 의 것은 그 뷰의 세션 */
+ *  workspace·card 면 데몬이 세션 root 를, machine 이면 플러그인의 backend/ (폴더가 그 머신에 있다 — apps 와 같다).
+ *  대상 세션은 at — api.* 는 그 인스턴스가 켜지는 세션(plugin.sessionFor), 뷰 ctx 의 것은 그 뷰의 세션 */
 export function createServicesApi(rec: PluginRecord, at: () => SessionCtx = ctx): PluginServices {
   const def = (id: string) => {
+    if (rec.type === 'ui') throw new Error(`plugin "${rec.id}" is a ui plugin — declare "type": "workspace" in plugin.json to run services`);
     const d = rec.manifest.services?.find((x) => x.id === id);
     if (!d) throw new Error(`plugin "${rec.id}" has no service "${id}" in its manifest`);
     return d;
   };
   const ref = (id: string, owner?: string): ServiceRef => ({ plugin: rec.id, service: id, unit: def(id).unit ?? 'workspace', owner });
   // opts.command·cwd 는 매니페스트 값 대신 — 인스턴스마다 인자가 다른 서비스(에이전트 카드의 `slcode new <폴더>`, ticket agent-plugin-card 2026-10-04)
-  const spec = async (id: string, s: SessionCtx, opts?: { owner?: string; command?: string; cwd?: string }) => {
+  const spec = (id: string, opts?: { owner?: string; command?: string; cwd?: string }) => {
     const d = def(id);
     const unit = d.unit ?? 'workspace';
-    const cwd = opts?.cwd ?? d.cwd ?? (unit === 'machine' ? await backendCwd({ plugin: rec.id, dir: rec.dir }, s) : undefined);
+    const cwd = opts?.cwd ?? d.cwd ?? (unit === 'machine' ? `${rec.dir}/backend` : undefined);
     return { ...ref(id, opts?.owner), command: opts?.command ?? d.command, cwd, lifetime: d.lifetime, channel: d.channel, address: d.address, web: d.web, kind: 'service' as const };
   };
-  // 세션은 부를 때 한 번 정한다 — 기동 중(deploy 대기 등)에 활성 세션이 바뀌어도 한 호출은 한 데몬으로
+  // 세션은 부를 때 한 번 정한다 — 기동 중에 활성 세션이 바뀌어도 한 호출은 한 데몬으로
   return {
     async start(id, opts) {
       const s = at();
-      return startService(await spec(id, s, opts), s);
+      return startService(spec(id, opts), s);
     },
     stop: (id, opts) => stopService(ref(id, opts?.owner), at()),
     list: async () => (await listServices(false, at())).filter((s) => s.plugin === rec.id && s.kind === 'service'),
@@ -393,7 +388,7 @@ export function createServicesApi(rec: PluginRecord, at: () => SessionCtx = ctx)
     connect: (id, opts) => connectService(ref(id, opts?.owner), opts?.timeoutMs, at()),
     async open(id, opts) {
       const s = at();
-      return openService(await spec(id, s, opts), opts?.timeoutMs, s);
+      return openService(spec(id, opts), opts?.timeoutMs, s);
     },
     // 연결과 무관한 선구독 — 데몬은 start 때 헬퍼와 링크하고 stdout 줄을 즉시 방송하므로, open() 이 돌려준 연결에 onMessage 를 걸면 그
     // 사이의 첫 줄(동적 URL 통지 등)을 놓친다 (2026-10-04 실측 코드). start 전에 걸 수 있게 좌표(플러그인·서비스·unit·owner)만으로 거른다.
@@ -421,8 +416,8 @@ function registerAppVerbs(): void {
     name: 'app.start',
     help: 'Start a plugin app backend (in a tmux session on this session\'s daemon)',
     args: [{ name: 'id', kind: 'positional', required: true, help: '<plugin>/<app>, or <app> when unique' }],
-    async run(a) {
-      const info = await startApp(resolveApp(a.id as string));
+    async run(a, c) {
+      const info = await startApp(resolveApp(a.id as string, machineOf(c.ctx)), c.ctx);
       return `started ${info.plugin}/${info.app} (${info.name})`;
     },
   });
@@ -430,18 +425,18 @@ function registerAppVerbs(): void {
     name: 'app.stop',
     help: 'Stop a running plugin app backend',
     args: [{ name: 'id', kind: 'positional', required: true, help: '<plugin>/<app>, or <app> when unique' }],
-    async run(a) {
-      const d = resolveApp(a.id as string);
-      await stopApp(d.plugin, d.def.id);
+    async run(a, c) {
+      const d = resolveApp(a.id as string, machineOf(c.ctx));
+      await stopApp(d.plugin, d.def.id, c.ctx);
       return `stopped ${keyOf(d)}`;
     },
   });
   registerVerb({
     name: 'app.list',
     help: 'List plugin apps — defined ones with their running state',
-    async run() {
-      const defs = appDefs();
-      const live = await listApps();
+    async run(_a, c) {
+      const defs = appDefs(machineOf(c.ctx));
+      const live = await listApps(false, c.ctx);
       if (defs.length === 0 && live.length === 0) return '(no plugin apps)';
       const lines = defs.map((d) => {
         const l = live.find((x) => x.plugin === d.plugin && x.app === d.def.id);

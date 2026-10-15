@@ -2,6 +2,7 @@ import { reactive } from 'vue';
 import { notify } from '../../model/notifications';
 import { DND_EDITOR, DND_FILE, multiWindow, sessionRoot, sessions } from '../../model/sessions';
 import { windowLabel } from '../../model/window';
+import type { Card } from '../../model/editors';
 
 // WHY: dataTransfer 는 보안상 dragover 중 내용을 읽을 수 없다 — 드래그 중인 대상의
 //      식별자는 모듈 상태로 공유해야 드롭 존이 출처를 알고 하이라이트·no-op 판정을 한다.
@@ -16,6 +17,14 @@ export const editorDrag = reactive({
    *  편집기 쪽 드롭은 여전히 path 하나만 연다 (ponytail) */
   paths: [] as string[],
 });
+
+/** card 바 끌기의 dataTransfer 형식 — text/plain 이면 편집기에 놓을 때 card id 가 글로 들어가고, 받는 card 바가 다른 끌기와 가리지 못한다 */
+export const DND_CARD = 'application/x-superlite-card';
+
+/** card 바 사이 끌기 (ticket deck-card-membership-events) — 끄는 card 와 그 출처 덱. 같은 세션(ctx)의 다른 card 바가 받는다 (같은 창
+ *  안). card 바 안의 순서 끌기 상태는 목록마다 따로 든다 (CardList) — 받는 쪽이 놓으면 null 로 되돌려 출처 목록도 상태를 걷는다
+ *  (출처 행이 옮겨져 사라지면 dragend 를 내지 않는 엔진이 있다) */
+export const cardDrag = reactive({ src: null as null | { ctx: object; groupId: number; hostTabId: string; card: Card } });
 
 export function startTabDrag(groupId: number, tabId: string): void {
   editorDrag.kind = 'tab';

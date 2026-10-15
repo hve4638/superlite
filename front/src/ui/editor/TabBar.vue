@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { cardBarShown, isHtml, reloadPreview, tabTitle } from '../../model/editors';
+import { cardBarShown, cardsOf, isHtml, reloadPreview, tabTitle } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
 import { DND_EDITOR, deferOpenUntilMirror, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { windowLabel } from '../../model/window';
 import { DETACH_DX, DETACH_DY, insertIndexAt, pointerOutside } from '../dndUtil';
-import { editorDrag, endEditorDrag, isForeignDrag, readForeignDrop, startTabDrag } from './tabDnd';
+import { DND_CARD, cardDrag, editorDrag, endEditorDrag, isForeignDrag, readForeignDrop, startTabDrag } from './tabDnd';
 import FileIcon from '../widgets/FileIcon.vue';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import { configTooltip, isConfigPath } from '../../model/configfiles';
@@ -18,7 +18,7 @@ import StripScroll from '../widgets/StripScroll.vue';
 const props = defineProps<{ group: EditorGroup }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
 const scope = useSessionScope();
-const { editors, toggleCardBar, closeEmptyGroup, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } = scope.ctx.editors;
+const { editors, toggleCardBar, closeEmptyGroup, hostOf, moveCards, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } = scope.ctx.editors;
 const { terminals, createTerminal, requestKill: requestKillTerminal } = scope.ctx.terminals;
 const { closeDeck, renameDeck } = scope.ctx.decks;
 const tabDot = (tab: Tab) => scope.ctx.terminals.agent.dotOfTab(tab);
@@ -215,17 +215,32 @@ function onDragEnd(e: DragEvent) {
 // foreign = 다른 창에서 끌고 온 에디터 탭·탐색기 경로 (dragover 중엔 타입만 읽힌다 — 탭이면 삽입선)
 const dropIndex = ref<number | null>(null);
 const foreign = ref<'none' | 'tab' | 'file'>('none');
-// 삽입선을 보이는 드래그 — 탭 이동과 타이틀바 새 탭 아이콘 (파일·폴더 드롭은 끝에 붙는다)
-const tabDragging = computed(() => editorDrag.kind === 'tab' || editorDrag.kind === 'new-folder' || editorDrag.kind === 'new-terminal' || foreign.value === 'tab');
+// cardOver = card 바에서 끌고 온 card — 놓으면 그 card 하나로 새 덱 탭, 혼자인 card 면 그 탭을 옮긴다 (ticket deck-card-membership-events, 사용자 요청 2026-10-11)
+const cardOver = ref(false);
+// 삽입선을 보이는 드래그 — 탭 이동과 타이틀바 새 탭 아이콘, card (파일·폴더 드롭은 끝에 붙는다)
+const tabDragging = computed(() => editorDrag.kind === 'tab' || editorDrag.kind === 'new-folder' || editorDrag.kind === 'new-terminal' || foreign.value === 'tab' || cardOver.value);
 
 function markForeign(e: DragEvent): void {
   if (isForeignDrag(e)) foreign.value = e.dataTransfer?.types.includes(DND_EDITOR) ? 'tab' : 'file';
+  markCard(e);
+}
+/** 끌고 온 card 가 탭에 혼자인가 — 그러면 새 덱 대신 그 탭을 옮긴다 (결과가 같다) */
+function loneCard(src: NonNullable<typeof cardDrag.src>): boolean {
+  const host = hostOf(src.hostTabId, src.groupId)?.tab;
+  return host !== undefined && cardsOf(host).length === 1;
+}
+/** 같은 세션의 card 바에서 온 card 만 받는다. 보존 card 를 새 덱으로 옮기는 것은 보관소 거울을 받은 뒤에만 (CardList 와 같은 이유 — 그 전의
+ *  이동은 보관소에 닿지 못한다) */
+function markCard(e: DragEvent): void {
+  const src = cardDrag.src;
+  cardOver.value = src !== null && src.ctx === scope.ctx && hostOf(src.hostTabId, src.groupId) !== null && e.dataTransfer?.types.includes(DND_CARD) === true
+    && (loneCard(src) || scope.ctx.decks.store.live || !scope.ctx.decks.preserved(src.card));
 }
 
 // 탭 위 드래그 — 좌/우 절반 기준으로 삽입 지점 결정 (VS Code 동일)
 function onTabDragOver(e: DragEvent, i: number) {
   markForeign(e);
-  if (editorDrag.kind === 'none' && foreign.value === 'none') return;
+  if (editorDrag.kind === 'none' && foreign.value === 'none' && !cardOver.value) return;
   e.preventDefault();
   e.stopPropagation();
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
@@ -237,16 +252,23 @@ function onTabDragOver(e: DragEvent, i: number) {
 // 탭 밖 빈 영역 — 끝에 삽입. 다른 그룹의 탭, 같은 그룹의 순서 변경, 탐색기 파일, 다른 창의 탭 모두 받는다
 function onTabsDragOver(e: DragEvent) {
   markForeign(e);
-  if (editorDrag.kind === 'none' && foreign.value === 'none') return;
+  if (editorDrag.kind === 'none' && foreign.value === 'none' && !cardOver.value) return;
   e.preventDefault();
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
   if (tabDragging.value) dropIndex.value = props.group.tabs.length;
 }
 
 function onTabsDrop(e: DragEvent) {
-  if (editorDrag.kind === 'none' && foreign.value === 'none') return;
+  if (editorDrag.kind === 'none' && foreign.value === 'none' && !cardOver.value) return;
   e.preventDefault();
-  if (foreign.value !== 'none') {
+  if (cardOver.value && cardDrag.src) {
+    const src = cardDrag.src;
+    // null 로 되돌려 출처 card 바도 끌기 상태를 걷는다 (CardList 의 watch)
+    cardDrag.src = null;
+    const index = dropIndex.value ?? props.group.tabs.length;
+    if (loneCard(src)) moveTabToGroup(src.groupId, src.hostTabId, props.group.id, index);
+    else moveCards(src.groupId, src.hostTabId, [src.card.id], null, { groupId: props.group.id, index });
+  } else if (foreign.value !== 'none') {
     onForeignDrop(e);
   } else if (editorDrag.kind === 'tab') {
     moveTabToGroup(editorDrag.groupId, editorDrag.tabId, props.group.id, dropIndex.value ?? undefined);
@@ -261,6 +283,7 @@ function onTabsDrop(e: DragEvent) {
   }
   dropIndex.value = null;
   foreign.value = 'none';
+  cardOver.value = false;
   endEditorDrag();
 }
 
@@ -269,6 +292,7 @@ function onTabsDragLeave(e: DragEvent) {
   if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) return;
   dropIndex.value = null;
   foreign.value = 'none';
+  cardOver.value = false;
 }
 
 // 다른 창의 에디터 탭 병합·탐색기 경로 열기 — 같은 root 의 세션에만 (readForeignDrop 이 검사). 탭 상태는

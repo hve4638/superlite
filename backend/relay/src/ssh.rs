@@ -878,84 +878,29 @@ pub async fn clean_remote(host: &str) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-// ---------------------------------------------------------------- 플러그인 backend/ 배치 (와이어 v30, ticket plugin-apps)
+// ---------------------------------------------------------------- 플러그인 폴더 업로드 (ticket plugin-placement-local-remote)
 
-/// 플러그인 폴더의 하위 폴더(기본 `backend/`, ticket plugin-fetch-deploy 부터 /plugins/deploy 의 sub)를 원격에 올린다 (ws
-/// decision/plugin-architecture "원격 배치") — 헬퍼(ensure_remote_bin)와 같은
-/// 내용 해시 폴더 방식: `$HOME/.cache/<SLUG>/plugins/<플러그인 id>/<해시>/`. 해시는 상대 경로·모드·내용의 sha256 앞 16자라
-/// 파일이 하나라도 바뀌면 새 폴더가 생기고, 같은 내용은 두 번 올리지 않는다. 존재 검사(exec 하나 — 있으면 절대 경로를
-/// 찍는다)와 업로드(tar 스트림을 stdin 으로, 임시 폴더에 풀고 mv — 동시 접속 둘이 반쯤 풀린 폴더를 보지 않게)를 나눈다.
-/// tar 는 원격에 없을 때만 만든다 — 받은 바이너리 폴더는 200MB 를 넘는다. 해시는 dir_hash 가 캐시한다.
-/// 런타임(node·python)은 원격에 있어야 한다. 반환은 원격의 절대 경로 — 데몬 serviceStart(와이어 v33) 의 cwd. 앱 start 때마다 부른다
-/// (사용자 결정 2026-09-24 권장안: 로드 때 전부가 아니라 쓰는 앱만, 코드 변경은 다음 start 에 반영)
-pub async fn ensure_remote_backend(host: &str, plugin_id: &str, local: &std::path::Path) -> Result<String, String> {
+/// 플러그인 원격 작업(rplugins.rs — 원격 설치 폴더의 목록·파일·설치·받기)의 ssh 명령 골격. host 검사, 접속 10초(닿지 않는 원격이
+/// 플러그인 목록을 오래 붙잡지 않게 — exec 와 같다), 고정 저장본 옵션. 원격 명령은 호출자가 붙인다 (`sh -s` 또는 tar 를 받는 명령)
+pub(crate) fn command(host: &str) -> Result<Command, String> {
     if !host_ok(host) {
         return Err("잘못된 host".into());
     }
-    if plugin_id.is_empty() || !plugin_id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) {
-        return Err(format!("잘못된 플러그인 id: {plugin_id}"));
-    }
-    if !local.is_dir() {
-        return Err(format!("올릴 폴더가 없다: {}", local.display()));
-    }
-    let (entries, hash) = tokio::task::spawn_blocking({
-        let local = local.to_path_buf();
-        move || dir_hash(&local)
-    })
-    .await
-    .map_err(|e| e.to_string())??;
-    let opts = ssh_opts(host);
-    let dir = format!("$HOME/.cache/{}/plugins/{plugin_id}/{hash}", superlite_common::SLUG);
-    // 있으면 절대 경로(pwd -P)를, 없으면 MISSING — $HOME 을 프론트·데몬이 해석할 필요가 없다
-    let probe = run_ssh(host, &opts, &format!(r#"cd "{dir}" 2>/dev/null && pwd -P || echo MISSING"#), b"").await?;
-    if !probe.status.success() {
-        return Err(ssh_err(&probe));
-    }
-    let have = String::from_utf8_lossy(&probe.stdout).trim().to_string();
-    if !have.is_empty() && have != "MISSING" {
-        return Ok(have);
-    }
-    // run_ssh 와 같은 꼴이되 stdin 은 write_tar 가 흘린다 (tar 를 메모리에 만들지 않는다)
-    let mut child = ssh_cmd(host, &opts).arg(deploy_cmd(&dir, &hash)).spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
-    let mut si = child.stdin.take().unwrap();
-    let sent = write_tar(&mut si, &entries, &hash).await;
-    let _ = si.shutdown().await;
-    drop(si);
-    let out = child.wait_with_output().await.map_err(|e| e.to_string())?;
-    let sent = match (sent, out.status.success()) {
-        (Ok(n), true) => n,
-        (Err(e), true) => return Err(format!("원격 업로드 실패: {e}")),
-        (Ok(_), false) => return Err(format!("원격 업로드 실패: {}", ssh_err(&out))),
-        (Err(e), false) => return Err(format!("원격 업로드 실패: {e} — {}", ssh_err(&out))),
-    };
-    eprintln!("backend: ssh {host} — 플러그인 {plugin_id} {} 업로드 완료 ({sent} bytes, {hash})", local.display());
-    let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    if path.is_empty() {
-        return Err("원격 업로드 뒤 경로를 못 받았다".into());
-    }
-    Ok(path)
-}
-
-/// 폴더 업로드 명령 — stdin 의 tar 를 임시 폴더(.$$)에 풀고 dir 로 옮긴다 (동시 접속 둘이 반쯤 풀린 폴더를 보지 않게). 끝 표식
-/// (DONE_MARK, 내용 = 해시)이 tar 의 마지막 항목이라 그것이 온전히 있어야 스트림이 끝까지 온 것이다 — tar 는 파일 경계에서 끊긴
-/// 스트림을 오류 없이 받는다 (GNU tar exit 0 확인, ticket remote-attach-drop-clean-fails — 요청이 끊기면 핸들러 future 가 drop 돼
-/// 헬퍼 업로드와 같은 꼴로 stdin 이 닫힌다). 표식이 없거나 tar 가 실패하면 임시 폴더를 지우고 실패. 성공하면 절대 경로를 찍는다
-fn deploy_cmd(dir: &str, hash: &str) -> String {
-    format!(
-        r#"rm -rf "{dir}.$$" && mkdir -p "{dir}.$$" && if tar xf - -C "{dir}.$$" && [ "$(cat "{dir}.$$/{DONE_MARK}" 2>/dev/null)" = "{hash}" ]; then rm -f "{dir}.$$/{DONE_MARK}" && rm -rf "{dir}" && mv "{dir}.$$" "{dir}" && cd "{dir}" && pwd -P; else rm -rf "{dir}.$$"; echo "받은 tar 가 끝까지 오지 않았거나 풀지 못함 (임시 폴더 지움)" >&2; false; fi"#
-    )
+    let mut opts = vec!["ConnectTimeout=10".to_string()];
+    opts.extend(ssh_opts(host));
+    Ok(ssh_cmd(host, &opts))
 }
 
 /// 올릴 항목 하나 — 상대 경로, 실제 경로, 메타데이터(심링크는 대상의 것)
-struct Entry {
-    rel: String,
-    path: PathBuf,
-    md: std::fs::Metadata,
+pub(crate) struct Entry {
+    pub(crate) rel: String,
+    pub(crate) path: PathBuf,
+    pub(crate) md: std::fs::Metadata,
 }
 
 /// 폴더 아래 파일·폴더를 경로순으로 (같은 내용은 같은 바이트·같은 해시). 심링크는 따라간다(대상이 폴더면 안으로 —
 /// node_modules/.bin 류), .git 은 건너뛴다
-fn walk_dir(root: &std::path::Path) -> Result<Vec<Entry>, String> {
+pub(crate) fn walk_dir(root: &std::path::Path) -> Result<Vec<Entry>, String> {
     fn walk(dir: &std::path::Path, rel: &str, depth: usize, out: &mut Vec<Entry>) -> Result<(), String> {
         if depth > 32 {
             return Err(format!("폴더가 너무 깊다(심링크 순환?): {rel}"));
@@ -1005,62 +950,21 @@ fn mode_of(e: &Entry) -> Result<u32, String> {
     }
 }
 
-/// 폴더 → 내용 해시 캐시 (메타데이터 서명, 해시). 카드를 열 때마다 deploy 가 불리는데 받은 바이너리 폴더는 200MB 를 넘어
-/// 매번 다 읽을 수 없다 (ticket plugin-fetch-deploy). 서명(상대 경로·크기·mtime·unix 모드)이 같으면 해시를 다시 쓴다 —
-/// 받기(fetch.rs)가 폴더를 맞바꾸거나 앱 backend/ 를 고치면 mtime 이 바뀌어 저절로 무효가 된다
-static HASHES: std::sync::Mutex<Option<std::collections::HashMap<PathBuf, (String, String)>>> = std::sync::Mutex::new(None);
-
-/// 폴더의 항목들과 내용 해시 (상대 경로·모드·내용의 sha256 앞 16자)
-fn dir_hash(root: &std::path::Path) -> Result<(Vec<Entry>, String), String> {
-    use sha2::Digest;
-    let entries = walk_dir(root)?;
-    let mut sig = sha2::Sha256::new();
-    for e in &entries {
-        sig.update(e.rel.as_bytes());
-        sig.update([0u8, e.md.is_dir() as u8]);
-        sig.update(e.md.len().to_le_bytes());
-        let mtime = e.md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos());
-        sig.update(mtime.to_le_bytes());
-        #[cfg(unix)]
-        sig.update(mode_of(e)?.to_le_bytes());
-    }
-    let sig: String = sig.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if let Some((s, h)) = HASHES.lock().unwrap().get_or_insert_with(Default::default).get(root) {
-        if *s == sig {
-            return Ok((entries, h.clone()));
-        }
-    }
-    let mut hasher = sha2::Sha256::new();
-    for e in &entries {
-        let is_dir = e.md.is_dir();
-        hasher.update(e.rel.as_bytes());
-        hasher.update([0u8]);
-        hasher.update(mode_of(e)?.to_le_bytes());
-        hasher.update((if is_dir { 0 } else { e.md.len() }).to_le_bytes());
-        if !is_dir {
-            let mut f = std::fs::File::open(&e.path).map_err(|x| format!("{}: {x}", e.path.display()))?;
-            std::io::copy(&mut f, &mut hasher).map_err(|x| format!("{}: {x}", e.path.display()))?;
-        }
-    }
-    let hash: String = hasher.finalize().iter().take(8).map(|b| format!("{b:02x}")).collect();
-    HASHES.lock().unwrap().get_or_insert_with(Default::default).insert(root.to_path_buf(), (sig, hash.clone()));
-    Ok((entries, hash))
-}
-
-/// 업로드 끝 표식 파일 이름 — tar 의 마지막 항목, 내용은 폴더 해시. 원격이 확인하고 지운다 (ensure_remote_backend)
-const DONE_MARK: &str = ".superlite-upload-done";
+/// 업로드 끝 표식 파일 이름 — tar 의 마지막 항목. 원격이 내용을 확인하고 지운다 (rplugins.rs 의 놓기 스크립트)
+pub(crate) const DONE_MARK: &str = ".superlite-upload-done";
 
 /// 항목들을 ustar 스트림으로 w 에 흘린다 (외부 tar 없이 — Windows relay 도 같은 코드). 파일은 조각으로 복사해 메모리에 올리지
 /// 않는다 — 받은 바이너리 폴더는 400MB 다 (ticket plugin-fetch-deploy). 마지막 항목은 끝 표식(DONE_MARK, 내용 = mark).
 /// 반환은 보낸 바이트 수
-async fn write_tar(w: &mut (impl tokio::io::AsyncWrite + Unpin), entries: &[Entry], mark: &str) -> Result<u64, String> {
+pub(crate) async fn write_tar(w: &mut (impl tokio::io::AsyncWrite + Unpin), entries: &[Entry], mark: &str) -> Result<u64, String> {
     use tokio::io::AsyncReadExt;
     let pipe = |e: std::io::Error| format!("업로드 스트림: {e}");
     let mut sent = 0u64;
     for e in entries {
         let is_dir = e.md.is_dir();
         let size = if is_dir { 0 } else { e.md.len() };
-        w.write_all(&tar_header(&e.rel, mode_of(e)?, is_dir, size)?).await.map_err(pipe)?;
+        let mtime = e.md.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+        w.write_all(&tar_header(&e.rel, mode_of(e)?, is_dir, size, mtime)?).await.map_err(pipe)?;
         if !is_dir {
             let f = tokio::fs::File::open(&e.path).await.map_err(|x| format!("{}: {x}", e.path.display()))?;
             let n = tokio::io::copy(&mut f.take(size), w).await.map_err(|x| format!("{}: {x}", e.path.display()))?;
@@ -1072,7 +976,7 @@ async fn write_tar(w: &mut (impl tokio::io::AsyncWrite + Unpin), entries: &[Entr
         sent += 512 + size.div_ceil(512) * 512;
     }
     let mark = mark.as_bytes();
-    w.write_all(&tar_header(DONE_MARK, 0o644, false, mark.len() as u64)?).await.map_err(pipe)?;
+    w.write_all(&tar_header(DONE_MARK, 0o644, false, mark.len() as u64, 0)?).await.map_err(pipe)?;
     w.write_all(mark).await.map_err(pipe)?;
     w.write_all(&[0u8; 512][..(512 - mark.len() % 512) % 512]).await.map_err(pipe)?;
     sent += 512 + (mark.len() as u64).div_ceil(512) * 512;
@@ -1081,7 +985,7 @@ async fn write_tar(w: &mut (impl tokio::io::AsyncWrite + Unpin), entries: &[Entr
 }
 
 /// ustar 헤더 하나 (내용은 뒤에 512 배수로 채워 붙인다). 긴 이름은 prefix(155)/name(100) 로 가른다
-fn tar_header(rel: &str, mode: u32, is_dir: bool, size: u64) -> Result<[u8; 512], String> {
+fn tar_header(rel: &str, mode: u32, is_dir: bool, size: u64, mtime: u64) -> Result<[u8; 512], String> {
     let name = if is_dir { format!("{rel}/") } else { rel.to_string() };
     let (prefix, base) = if name.len() <= 100 {
         ("", name.as_str())
@@ -1101,7 +1005,7 @@ fn tar_header(rel: &str, mode: u32, is_dir: bool, size: u64) -> Result<[u8; 512]
     put(&mut h, 108, b"0000000\0");
     put(&mut h, 116, b"0000000\0");
     put(&mut h, 124, format!("{size:011o}\0").as_bytes());
-    put(&mut h, 136, b"00000000000\0"); // mtime 0 — 내용 해시 폴더라 시각은 의미 없다 (재현 가능한 바이트)
+    put(&mut h, 136, format!("{mtime:011o}\0").as_bytes()); // 원본 파일의 수정 시각 (원격 설치본이 이 PC 의 것과 같은 시각을 보인다)
     put(&mut h, 156, if is_dir { b"5" } else { b"0" });
     put(&mut h, 257, b"ustar\0");
     put(&mut h, 263, b"00");
@@ -1116,7 +1020,7 @@ fn tar_header(rel: &str, mode: u32, is_dir: bool, size: u64) -> Result<[u8; 512]
 mod backend_tests {
     use super::*;
 
-    /// 만든 tar 를 시스템 tar 가 풀 수 있고, 같은 내용은 같은 해시·다른 내용은 다른 해시
+    /// 만든 tar 를 시스템 tar 가 풀 수 있다 — .git 은 싣지 않고, 마지막 항목은 끝 표식
     #[cfg(unix)]
     #[test]
     fn tar_dir_roundtrips_with_system_tar() {
@@ -1127,17 +1031,9 @@ mod backend_tests {
         std::fs::write(src.join("lib/deep/a.txt"), vec![b'x'; 1000]).unwrap();
         std::fs::create_dir_all(src.join(".git")).unwrap();
         std::fs::write(src.join(".git/HEAD"), "ref").unwrap();
-        let tar_dir = |p: &std::path::Path| {
-            HASHES.lock().unwrap().take(); // 내용 해시 자체를 본다 — 캐시는 따로
-            let (e, h) = dir_hash(p).unwrap();
-            let mut tar = Vec::new();
-            tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(write_tar(&mut tar, &e, &h)).unwrap();
-            (tar, h)
-        };
-        let (tar, h1) = tar_dir(&src);
-        let (_, h1b) = tar_dir(&src);
-        assert_eq!(h1, h1b, "같은 내용은 같은 해시");
-        assert_eq!(h1.len(), 16);
+        let e = walk_dir(&src).unwrap();
+        let mut tar = Vec::new();
+        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(write_tar(&mut tar, &e, "mark")).unwrap();
         let dst = base.join("dst");
         std::fs::create_dir_all(&dst).unwrap();
         let mut child = std::process::Command::new("tar")
@@ -1152,12 +1048,7 @@ mod backend_tests {
         assert_eq!(std::fs::read_to_string(dst.join("server.js")).unwrap(), "console.log(1)\n");
         assert_eq!(std::fs::read(dst.join("lib/deep/a.txt")).unwrap().len(), 1000);
         assert!(!dst.join(".git").exists(), ".git 은 올리지 않는다");
-        assert_eq!(std::fs::read_to_string(dst.join(DONE_MARK)).unwrap(), h1, "마지막 항목은 끝 표식 (내용 = 해시)");
-        std::fs::write(src.join("server.js"), "console.log(2)\n").unwrap();
-        let (_, h2) = tar_dir(&src);
-        assert_ne!(h1, h2, "내용이 바뀌면 해시가 바뀐다");
-        std::fs::write(src.join("server.js"), "console.log(333)\n").unwrap();
-        assert_ne!(dir_hash(&src).unwrap().1, h2, "캐시는 크기·mtime 이 바뀌면 무효");
+        assert_eq!(std::fs::read_to_string(dst.join(DONE_MARK)).unwrap(), "mark", "마지막 항목은 끝 표식");
         std::fs::remove_dir_all(&base).ok();
     }
 
@@ -1213,33 +1104,6 @@ mod backend_tests {
             assert_ne!(t.metadata().unwrap().permissions().mode() & 0o111, 0, "{name}: 실행 비트");
             assert_eq!(left(), 1, "{name}: 임시 파일 없이 정상본 하나");
         }
-        std::fs::remove_dir_all(&base).ok();
-    }
-
-    /// 폴더 업로드는 tar 끝 표식이 온 경우에만 옮긴다 — 항목 경계에서 끊긴 tar 는 tar 자체가 exit 0 으로 받는다
-    #[cfg(unix)]
-    #[test]
-    fn deploy_rejects_tar_cut_at_entry_boundary() {
-        let base = std::env::temp_dir().join(format!("superlite-deploy-{}", std::process::id()));
-        let src = base.join("src");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("a.txt"), vec![b'a'; 1000]).unwrap();
-        std::fs::write(src.join("b.txt"), "b").unwrap();
-        let (e, h) = dir_hash(&src).unwrap();
-        let mut tar = Vec::new();
-        tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(write_tar(&mut tar, &e, &h)).unwrap();
-        let dir = base.join("plugins").join(&h);
-        let cmd = deploy_cmd(dir.to_str().unwrap(), &h);
-        // 끝 표식 항목(헤더 512 + 내용 512) 과 tar 끝(1024) 직전 — 실제 파일은 다 왔지만 표식이 없다
-        let out = sh(&cmd, &tar[..tar.len() - 2048], None);
-        assert!(!out.status.success(), "{out:?}");
-        assert!(!dir.exists());
-        assert_eq!(std::fs::read_dir(base.join("plugins")).unwrap().count(), 0, "임시 폴더를 지운다");
-        let out = sh(&cmd, &tar, None);
-        assert!(out.status.success(), "{out:?}");
-        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), dir.canonicalize().unwrap().to_str().unwrap());
-        assert_eq!(std::fs::read(dir.join("a.txt")).unwrap().len(), 1000);
-        assert!(!dir.join(DONE_MARK).exists(), "표식은 확인 뒤 지운다");
         std::fs::remove_dir_all(&base).ok();
     }
 }

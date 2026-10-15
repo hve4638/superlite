@@ -7,7 +7,7 @@ import { saveSettings, settings, settingsEnabled, type HtmlOpen, type RestoreWin
 import { openSettingsJson } from '../../model/configfiles';
 import { inApp } from '../../model/window';
 import { loadPlugins, pluginsEnabled } from '../../model/plugin';
-import { pluginSettingValue, setPluginSetting, settingsSections, type PluginSettingsEntry } from '../../model/pluginViews';
+import { pluginSettingValue, setPluginSetting, visibleSettingsSections, type PluginSettingsEntry } from '../../model/pluginViews';
 import type { SettingItem } from '../../../../plugin-api';
 
 const enabled = settingsEnabled();
@@ -141,7 +141,7 @@ function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): 
     </section>
 
     <!-- 플러그인이 등록한 설정 절 (ticket plugin-views) -->
-    <section v-for="s in settingsSections" :key="s.pluginId">
+    <section v-for="s in visibleSettingsSections()" :key="s.key">
       <h2>Plugin: {{ s.section.title }}</h2>
       <p v-if="s.section.description" class="desc">{{ s.section.description }}</p>
       <div class="plugin-items">

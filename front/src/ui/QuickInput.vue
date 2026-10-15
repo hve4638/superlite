@@ -196,6 +196,7 @@ const items = computed<Item[]>(() => {
   if (isCommandMode.value) {
     const out: CmdItem[] = [];
     for (const cmd of commandList) {
+      if (cmd.when?.() === false) continue;
       const hl = matchSubsequence(cmd.title, q);
       if (hl === null) continue;
       out.push({ kind: 'command', cmd, highlights: hl });
