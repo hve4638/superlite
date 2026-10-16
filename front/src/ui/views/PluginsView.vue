@@ -45,6 +45,7 @@ import {
   type SearchHit,
   type SourceItem,
 } from '../../model/pluginSources';
+import { openMainLog, restartMain, setMainEnabled } from '../../model/pluginMain';
 import { saveSettings, settings } from '../../model/settings';
 import { errText, notify } from '../../model/notifications';
 import { openSettings } from '../../model/editors';
@@ -117,6 +118,11 @@ function toggleVia(host: string): void {
 }
 
 function toggle(p: PluginRecord): void {
+  // 새 방식(main)은 그 세션 머신 단위 — 그 머신에 붙은 모든 PC 에서 (사용자 결정 2026-10-16)
+  if (p.main) {
+    setMainEnabled(p, p.status === 'disabled').catch((e) => notify('error', `${p.status === 'disabled' ? 'Enable' : 'Disable'} failed: ${errText(e)}`));
+    return;
+  }
   setPluginEnabled(p.id, p.status === 'disabled');
   void saveSettings().then(loadPlugins);
 }
@@ -175,13 +181,14 @@ function recRow(p: PluginRecord, exact = false, found?: SearchHit['found']): Row
     key: `rec:${p.machine}:${p.dir}`,
     name: p.id === p.dir ? name : p.id,
     version: p.version,
-    tags: [...(p.dev ? ['dev'] : []), ...(src ? [src.id] : []), ...(p.machine !== '' && searching.value ? [`@${p.machine}`] : [])],
+    tags: [...(p.main ? ['main'] : []), ...(p.dev ? ['dev'] : []), ...(src ? [src.id] : []), ...(p.machine !== '' && searching.value ? [`@${p.machine}`] : [])],
     kind: p.status === 'error' && p.manifest.id === '' ? null : kindOf(p.type),
     status: off ? 'off' : p.status,
     pill: off ? { text: 'off here', cls: 'disabled' } : { text: p.status === 'waiting' ? 'waiting (lazy)' : p.status, cls: p.status },
     badge: up && !busy ? `update → ${up}` : '',
-    line: busy ? sourceOp.text : p.error ?? (blocked || offLine || (src && p.source ? src.describe(p.source) : p.dir)),
-    lineErr: !busy && p.error !== undefined,
+    // 새 방식의 renderer 오류는 main 상태와 따로 (ticket plugin-main-renderer 3단계)
+    line: busy ? sourceOp.text : p.error ?? (p.rendererError !== undefined ? `Renderer: ${p.rendererError}` : undefined) ?? (blocked || offLine || p.note || (src && p.source ? src.describe(p.source) : p.dir)),
+    lineErr: !busy && (p.error !== undefined || p.rendererError !== undefined),
     title: `${head} — ${off ? 'off here' : p.status}${p.error ? `: ${p.error}` : ''}\n${p.machine !== '' ? `${p.machine}:` : ''}${p.dir}${described ? `\n${described}` : ''}${found ? `\n${other} ${found.item.title}: ${foundText(found.item)}` : ''}`,
     exact,
     found,
@@ -304,6 +311,14 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
         ? [{ label: `Uninstall from ${p.machine}`, run: remove }, { separator: true }]
         : []),
     ...(installableHere(p) ? [{ label: `Install on ${m}`, run: () => installRemote(p, m) }, { separator: true }] : []),
+    // 새 방식 — main 은 그 세션 머신의 node 하나에서 돈다 (ticket plugin-main-renderer 2단계). 다시 띄우면 그 머신의 main 전부가 다시 켜진다
+    ...(p.main
+      ? [
+          { label: `Restart Mains on ${p.machine || 'This PC'}`, run: () => void restartMain(p.machine).catch((err) => notify('error', `Restart failed: ${errText(err)}`)) },
+          { label: 'Open Main Log', run: () => void openMainLog(p.machine).catch((err) => notify('error', `Open Main Log: ${errText(err)}`)) },
+          { separator: true },
+        ]
+      : []),
     { label: 'Reload Plugins', run: () => void loadPlugins() },
     { label: 'Plugin Settings (Dev Folders)', run: openSettings },
   ]);

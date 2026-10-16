@@ -1,0 +1,23 @@
+role: 스티커 메모 폴더 (ticket sticky-memo, 와이어 v41) — 메모 한 장 = `<폴더>/<id>.md` 파일 하나, 내용은 본문만. 데몬(작업 공간 <root>/.superlite/memos · 환경 ~/.superlite/memos)과 앱 네이티브(로컬 — 이 PC 의 ~/.superlite/memos)가 같은 규칙을 쓴다. 폴더는 채널과 무관하다 — dev·stable 이 같은 메모를 본다
+
+export type Memo
+// 파일의 수정 시각(unix ms)·크기 — 내용을 읽지 않고 바뀜을 가리는 기준
+export type Stamp
+// check 결과 — Same(내용 안 읽음) · Changed(새 Memo) · Gone
+export type Check
+export fn workspace_dir(root) -> PathBuf
+export fn machine_dir() -> PathBuf? {
+  role: 홈은 termCwd 와 같은 규칙(HOME 다음 USERPROFILE) — Windows 앱 네이티브와 로컬 데몬이 같은 곳을 본다
+}
+export fn list(dir) -> Memo[] {
+  role: 폴더의 메모 전부(id 순) — 폴더가 없으면 빈 목록, .md 가 아니거나 1MiB 초과·UTF-8 아님·id 규칙 위반 파일은 건너뛴다
+}
+export fn write(dir, id, text) -> Stamp {
+  role: 폴더와 그 위 .superlite/.gitignore(`*`)가 없으면 만들고, 임시 파일에 쓴 뒤 rename. id 는 파일 이름 한 조각 — 구분자·'..'·선행 '.' 거부. 쓴 뒤의 Stamp 를 돌려준다(제 쓰기를 바깥 변경으로 보지 않게)
+}
+export fn check(dir, id, mtime, size) -> Check {
+  role: 바깥 변경 확인 (사용자 결정 2026-10-15) — 파일 정보(stat)만 보고 알고 있는 수정 시각·크기와 같으면 Same(내용을 읽지 않는다), 다르면 그때만 읽어 Changed, 없으면 Gone(목록에서 건너뛰는 파일 — 1MiB 초과·UTF-8 아님도). 같은 밀리초에 같은 크기로 바뀌면 놓친다(나이브)
+}
+export fn delete(dir, id) {
+  role: 없으면 무동작
+}

@@ -4,7 +4,7 @@ import type { DeckTab, EditorGroup, SplitSide } from '../../model/editors';
 import { cardBarShown } from '../../model/editors';
 import { deferOpenUntilMirror, requestTabsMove } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
-import { editorDrag, endEditorDrag, foreignDrag, isForeignDrag, readForeignDrop } from './tabDnd';
+import { editorDrag, endEditorDrag, foreignDrag, isForeignDrag, readForeignDrop, tabDragCard } from './tabDnd';
 import TabBar from './TabBar.vue';
 import TabBody from './TabBody.vue';
 import CardList from './CardList.vue';
@@ -111,6 +111,16 @@ const cardActive = computed(() => deck.value !== null);
 const keptDecks = computed(() =>
   props.group.tabs.filter((t): t is DeckTab => t.kind === 'deck' && (t === deck.value || t.cards.tabs.some((c) => c.kind === 'url' || c.kind === 'plugin'))),
 );
+// card 바가 받는 끌기(탭 바의 card 한 장짜리 탭·탐색기 파일·폴더)면 drop-layer 가 card 바를 덮지 않는다 — card 바 위는 card 넣기,
+// 분할 존은 card 바 왼쪽 본문의 가장자리 (ticket deck-card-drag-add, 사용자 결정 2026-10-15). 받지 않는 끌기(card 가 여럿인 덱 탭·
+// 타이틀바 아이콘·다른 창)는 종전대로 card 바 위도 분할 존
+const cardBar = ref<InstanceType<typeof CardList> | null>(null);
+const layerRight = computed(() => {
+  const t = active.value;
+  if (!t || !cardBarShown(t) || !cardBar.value) return 0;
+  const takes = editorDrag.kind === 'file' || editorDrag.kind === 'folder' || tabDragCard(scope.ctx, props.group.id, t) !== null;
+  return takes ? (cardBar.value.$el as HTMLElement).offsetWidth : 0;
+});
 // 포커스·커서를 소유하는 그룹 — 활성 세션의 활성 그룹만 (배경 세션의 편집기가 포커스·상태바 커서를 뺏지 않게)
 const groupActive = computed(() => scope.active() && editors.activeGroupId === props.group.id);
 
@@ -144,7 +154,7 @@ const SHORTCUTS = [
       <div class="body-row">
         <TabBody v-show="!cardActive" :holder="group" :group-id="group.id" :active="groupActive && !cardActive" @focus="focusGroup" />
         <TabBody v-for="d in keptDecks" v-show="d === deck" :key="d.id" :holder="d.cards" :group-id="group.id" :active="groupActive && d === deck" @focus="focusGroup" />
-        <CardList v-if="active && cardBarShown(active)" :tab="active" :group-id="group.id" />
+        <CardList v-if="active && cardBarShown(active)" ref="cardBar" :tab="active" :group-id="group.id" />
       </div>
       <div v-if="!group.tabs.length" class="watermark">
         <div class="watermark-grid">
@@ -164,6 +174,7 @@ const SHORTCUTS = [
         v-if="editorDrag.kind !== 'none' || foreignDrag.active"
         class="drop-layer"
         :class="dropZone"
+        :style="layerRight > 0 ? { right: `${layerRight}px` } : undefined"
         @dragover="onBodyDragOver"
         @dragleave="dropZone = 'none'"
         @drop="onBodyDrop"

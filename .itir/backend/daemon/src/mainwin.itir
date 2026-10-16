@@ -1,0 +1,47 @@
+import { tmux_terms, sink_send, SinkState } from './term'
+import { Session, Sessions } from '.'
+
+role: 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42) — 이 데몬에 붙은 창(프런트 페이지) 가운데 요청을 받을 창을 고른다. 창은 프런트가 접속마다 winBind 로 알리는 창 id 로 묶는다 (한 창의 세션 탭 여럿이 같은 데몬에 붙을 수 있다 — Session.window). 단위는 tmux 세션과 데몬 전체 (데몬 전체는 2단계 main 이 창을 부를 때 — main_window. 서비스 인스턴스 단위는 쓰는 곳과 함께). 우선순위는 고정 > 그 카드의 마지막 포커스 > 남은 창(이 데몬에서 무엇이든 가장 최근에 포커스한 창, 기록이 없으면 가장 최근에 연결한 창 — AFK 창은 맨 뒤, 고정·마지막 포커스인 창의 자리는 풀지 않는다), 사용자 확정 2026-10-15~16. 후보는 그 tmux 세션 카드를 연 창(attach 된 세션의 터미널, 가려진 카드 포함). 창은 attach 된 세션이 하나도 없으면 고정·포커스 기록과 함께 잊는다. 창 id 를 보내지 않는 옛 프런트의 연결은 그 세션 혼자 창 하나. 상태는 프로세스 전역 하나 (데몬은 머신마다 하나). 셸 동사·git 인증(frontRequest)이 main.resolve_requester 에서 이 규칙으로 간다. 카드 표시는 상태가 바뀔 때 mainWindow{tmux, windows, main, pinned} 이벤트로 민다 — 바뀜 신호(poke)를 30ms 모아 다시 계산하고 세션마다 마지막으로 보낸 값과 다른 것만
+
+export fn poke() {
+  role: 창이나 카드 구성이 바뀌었다 — 연결 종료(ConnCleanup)·터미널 생성·종료·dispose·adopt·win* 가 부른다. 락 없이 어디서든
+}
+export fn init(sessions) {
+  role: 기동 때 한 번 — poke 를 기다려 30ms 뒤 push
+}
+fn views(sessions) -> View[] {
+  role: attach 된 세션마다 (세션, 창 키, 붙은 tmux 세션과 붙은 시각). sessions 락은 Arc 목록 복사 동안만 — 그 아래에서 sink·terms 락을 잡지 않는다
+}
+fn sync(st, views) {
+  role: 창 목록을 붙은 세션에 맞춘다 — 빠진 창은 고정·포커스 기록과 함께 잊고, 처음 보는 창은 연결 순번을 받는다
+}
+fn choose(st, pin?, last?, cands) -> win? {
+  role: 고정 > 단위의 마지막 포커스 (둘 다 후보 안이어야) > 남은 창 (AFK 아닌 쪽, 최근 포커스, 최근 연결 순)
+}
+fn win_key(session) -> key {
+  role: 세션이 속한 창의 키 — winBind 의 창 id, 옛 프런트면 그 세션 혼자 창 하나
+}
+export fn main_window(sessions, tmux?) -> win_and_session? {
+  role: 메인 창과 그 창의 세션 하나 (ticket plugin-main-renderer 2단계 — main 이 창을 부를 때). tmux 가 있으면 그 터미널 단위(main_for_tmux), 없으면 데몬 전체 단위: 붙은 창 전부 가운데 남은 창 규칙 (최근 포커스, 최근 연결, AFK 맨 뒤). 세션은 그 창에서 마지막으로 포커스한 세션 탭 (State.sfocus — focus 가 적는다)
+}
+export fn windows_where(sessions, pred) -> win_and_session[] {
+  role: pred 를 만족하는 세션이 있는 창마다 (창 키, 그 세션 하나) — 인터페이스를 공개한 창 찾기
+}
+export fn main_for_tmux(sessions, tmux) -> Session? {
+  role: tmux 세션 단위의 메인 창에서 그 카드를 가진 세션 (여럿이면 가장 늦게 붙은 쪽). 그 카드를 연 창이 없으면 None — 호출자가 SUPERLITE_SESSION 폴백
+}
+export fn bind(s, window) {
+  role: winBind — Session.window 를 바꾸고 그 세션에 보낸 표시를 잊는다(새 페이지가 이어받았을 수 있다), 처음 보는 창은 연결 순번
+}
+export fn focus(s, tmux?) {
+  role: winFocus — 그 창의 마지막 포커스 순번, tmux 가 있으면 그 카드의 마지막 포커스 창
+}
+export fn afk(s, on) {
+  role: winAfk — 그 창의 AFK
+}
+export fn pin(s, tmux, on) {
+  role: winPin — on 이면 고정을 이 창으로 옮기고, off 면 이 창의 고정만 푼다
+}
+fn push(sessions) {
+  role: 표시 다시 계산 — tmux 세션마다 후보 수·메인·고정을 그 카드를 가진 세션에 mainWindow 이벤트로 (바뀐 것만)
+}

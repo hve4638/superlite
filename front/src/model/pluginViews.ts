@@ -18,7 +18,7 @@ import { activeMachine, createStorage, inScope, instanceKey, machineOf, onPlugin
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
 import { wakePlugins } from './pluginBus';
-import { baseName, editors, setViewOpener, type PluginTab, type Tab, type TabHolder } from './editors';
+import { baseName, cardLabel, editors, setViewOpener, type PluginTab, type Tab, type TabHolder } from './editors';
 import { registerCommand, unregisterCommands } from './commands';
 import { globToRegExp } from './glob';
 import { showViewlet, workbench } from './workbench';
@@ -73,9 +73,19 @@ function findTab(id: string, groups = editors.groups): TabLoc | null {
   return null;
 }
 
-/** 열린 같은 id 의 탭·카드 — sessions 순서로 각 세션의 그룹·카드 목록에서 찾는다 (openView 가 새로 열기 전에) */
+/** 열린 같은 id 의 탭·카드 — sessions 순서로 각 세션의 그룹·카드 목록에서 찾는다 (openView 가 새로 열기 전에). 없으면 숨긴 deck 의
+ *  보존 card — 이 창에 열린 자리가 없어 보관소에만 있다. 그 deck 을 다시 열고 그 자리를 준다 (ticket plugin-card-reopen-hidden-deck —
+ *  새 deck 에 같은 key 의 사본을 만들지 않게). 이미 생긴 사본 쌍은 보관소 순서로 먼저 것 (자동 정리 안 함, 사용자 확정 2026-10-15) */
 function findOpen(id: string, sessions: SessionCtx[]): { loc: TabLoc; at: SessionCtx } | null {
   for (const c of sessions) {
+    const loc = findTab(id, c.editors.editors.groups);
+    if (loc !== null) return { loc, at: c };
+  }
+  for (const c of sessions) {
+    const sc = [...c.decks.store.cards.values()].find((x) => x.kind === 'plugin' && typeof x.desc.pluginId === 'string' && typeof x.desc.viewId === 'string'
+      && pluginTabId(x.desc.pluginId, x.desc.viewId, typeof x.desc.key === 'string' ? x.desc.key : undefined) === id);
+    if (sc === undefined) continue;
+    c.decks.openDeck(sc.deck, { focus: sc.id });
     const loc = findTab(id, c.editors.editors.groups);
     if (loc !== null) return { loc, at: c };
   }
@@ -106,17 +116,36 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
   if (opts?.as === 'card') {
     // 보존 card (ticket deck-card-model) — 덱에 앉으면 덱 모델이 card.added 를 듣고 상태 보관소에 등록한다 (같은 deck 을 연 모든 자리에 나타난다)
     if (opts.preserve) tab.preserve = true;
-    if (!(opts.near !== undefined && openNear(tab, opts.near, at))) at.editors.openCardInDeck(tab, opts.deck);
+    // near 는 deprecated — opener + end 와 같다 (ticket plugin-card-open-after-close)
+    const opener = opts.opener ?? opts.near;
+    const end = opts.opener === undefined || opts.end === true;
+    if (!(opener !== undefined && openAfter(tab, opener, at, end, opts.opener !== undefined && opts.focus === true))) at.editors.openCardInDeck(tab, opts.deck);
   } else at.editors.insertTab(tab);
 }
 
-/** 요청자 카드(VerbContext.tmux) 옆에 뒤에서 — 내장 card.new 와 같은 자리 찾기 (terminals.list → hostTabFor), addCard quiet 라
- *  요청자 화면을 빼앗지 않는다. 그 카드가 세션 at 의 탭에 없으면 false (deck 규칙으로) */
-function openNear(tab: PluginTab, near: string, at: SessionCtx): boolean {
+/** 요청자(터미널 tmux id 또는 플러그인 탭·카드 id) 바로 다음 자리에, end 면 그 덱 맨 끝에 붙인다 — addCard quiet 라 요청자 화면을 빼앗지
+ *  않는다. 혼자 있는 탭이면 덱으로 감싼다. focus 면 사용자가 그 순간 요청자를 보고 있을 때(활성 세션에서 요청자가 그 그룹에 보이는 카드)만
+ *  새 카드를 보인다 — 요청자 그룹이 활성 그룹이면 setActiveCard(포커스까지), 아니면 그 덱의 보이는 카드만 바꾼다 (화면을 나눠 둔 다른 그룹의
+ *  입력을 빼앗지 않게). 요청자가 세션 at 에 없으면 false (deck 규칙으로). ticket plugin-card-open-after-close, 사용자 확정 2026-10-14 */
+function openAfter(tab: PluginTab, opener: string, at: SessionCtx, end: boolean, focus: boolean): boolean {
   const { terminals, editors: ed } = at;
-  const mine = terminals.terminals.list.find((t) => t.tmux?.id === near);
-  const place = mine ? terminals.hostTabFor(mine.id) : null;
-  return place !== null && ed.addCard(place.tabId, tab, { groupId: place.groupId, quiet: true });
+  const term = terminals.terminals.list.find((t) => t.tmux?.id === opener);
+  const loc = findTab(term ? `terminal:${term.id}` : opener, ed.editors.groups);
+  if (loc === null) return false;
+  const host = loc.hostTabId ?? loc.tab.id;
+  const group = ed.editors.groups.find((g) => g.id === loc.groupId);
+  const shown = at === activeCtx.value && group?.activeTabId === host && (loc.hostTabId === undefined || loc.holder.activeTabId === loc.tab.id);
+  // 혼자 있는 탭은 감싸여 요청자가 덱의 0 번이 된다
+  const index = end ? undefined : loc.hostTabId === undefined ? 1 : loc.holder.tabs.indexOf(loc.tab) + 1;
+  if (!ed.addCard(host, tab, { groupId: loc.groupId, index, quiet: true })) return false;
+  if (focus && shown) {
+    if (ed.editors.activeGroupId === loc.groupId) ed.setActiveCard(loc.groupId, host, tab.id);
+    else {
+      const deck = ed.hostOf(host, loc.groupId)?.tab;
+      if (deck?.kind === 'deck') deck.cards.activeTabId = tab.id;
+    }
+  }
+  return true;
 }
 
 /** files glob 이 맞는 뷰로 path 를 연다 (탭, state {path}, key path) — editors.openFile 의 훅이자 api.views.openFor */
@@ -197,6 +226,9 @@ export interface PluginSettingsEntry {
   /** 저장된 값 (plugin-storage `$settings`) — 없는 키는 항목 default */
   values: Record<string, unknown>;
   loaded: boolean;
+  /** 새 방식 플러그인(매니페스트 settings)의 절 — 값은 그 세션 머신에 (model/pluginMain, ticket plugin-main-renderer 2단계). 바뀐 값은
+   *  데몬이 mainSetting 으로 모든 창에 알리고 main 의 onChange 를 부른다 */
+  store?: { set(key: string, value: unknown): Promise<void> };
 }
 /** 플러그인 절 — 인스턴스마다 (등록 순) */
 export const settingsSections = reactive([] as PluginSettingsEntry[]);
@@ -219,8 +251,19 @@ export function pluginSettingValue(entry: PluginSettingsEntry, key: string): unk
 }
 
 /** 설정 탭의 변경 — 저장하고 플러그인 onChange 에 알린다. 값은 id 단위라 같은 플러그인의 다른 머신 인스턴스에도 알린다 */
+/** 설정 탭의 값 바꾸기 — 새 방식 절(store)은 그 머신에, 아니면 이 PC 의 plugin-storage (setPluginSetting) */
+export async function setEntrySetting(entry: PluginSettingsEntry, key: string, value: unknown): Promise<void> {
+  if (entry.store === undefined) return setPluginSetting(entry.pluginId, key, value);
+  entry.values = { ...entry.values, [key]: value };
+  try {
+    await entry.store.set(key, value);
+  } catch (e) {
+    notify('error', `Plugin "${entry.pluginId}" settings: ${errText(e)}`);
+  }
+}
+
 export async function setPluginSetting(pluginId: string, key: string, value: unknown): Promise<void> {
-  const entries = settingsSections.filter((s) => s.pluginId === pluginId);
+  const entries = settingsSections.filter((s) => s.pluginId === pluginId && s.store === undefined);
   if (entries.length === 0) return;
   const values = { ...entries[0].values, [key]: value };
   for (const e of entries) e.values = values;
@@ -302,6 +345,38 @@ export function notifyFromPlugin(pluginId: string, severity: Severity, message: 
   notify(severity, message, action);
 }
 
+/** 그 탭·카드가 든 세션과 자리 — 배경 세션 포함. 숨긴 deck 은 열지 않는다 */
+function locateAnywhere(id: string): { loc: TabLoc; at: SessionCtx } | null {
+  for (const c of allSessionCtxs()) {
+    const loc = findTab(id, c.editors.editors.groups);
+    if (loc !== null) return { loc, at: c };
+  }
+  return null;
+}
+
+/** 플러그인 탭·카드의 닫기 요청 (내장 동사 card.close, ticket plugin-card-open-after-close) — 터미널의 terminals.requestClose 와 같다
+ *  (사용자 확정 2026-10-15): 표시 이름에 [D] 를 붙이고(보존 card 는 보관소 이름이라 모든 창에 보이고 남는다) 이 창의 알림 센터에 삭제/거부
+ *  항목. 삭제는 card 제거 — 보존 card 는 보관소에서 빠져 모든 자리에서 사라지고 owned 서비스가 끝난다. 거부는 항목만 지우고 [D] 는 남는다.
+ *  같은 card 에 두 번 오면 항목은 하나. 없는 id 면 throw */
+export async function requestPluginCardClose(id: string, reason: string): Promise<void> {
+  const hit = locateAnywhere(id);
+  if (hit === null) throw new Error(`없는 카드: ${id}`);
+  const { loc, at } = hit;
+  const label = cardLabel(loc.tab);
+  if (!label.startsWith('[D]')) await at.decks.renameCard(loc.groupId, loc.hostTabId ?? loc.tab.id, loc.tab.id, `[D]${label}`);
+  if (pluginCardNotices(id).some((n) => n.kind === 'close')) return;
+  const remove = async (): Promise<void> => {
+    // 누를 때 다시 찾는다 — 그 사이 다른 덱·그룹으로 옮겨졌을 수 있다
+    const now = locateAnywhere(id);
+    if (now !== null) await now.at.decks.removeCard(now.loc.groupId, now.loc.hostTabId ?? now.loc.tab.id, now.loc.tab.id, true);
+  };
+  notices.set(id, [...pluginCardNotices(id), {
+    id: nextNoticeId++, kind: 'close', title: '삭제 요청', message: reason,
+    actions: [{ label: '삭제', danger: true, run: remove }, { label: '거부', run: () => {} }],
+  }]);
+  noticesCollapsed.delete(id);
+}
+
 // ---- 등록 해제 (deactivate) — plugin.ts 와 순환 import 라 모듈 평가 때가 아니라 첫 api 조립 때 붙인다
 
 /** 보고 있던 플러그인 뷰릿이 활성 세션에서 안 보이면 탐색기로 — 재로드면 곧 다시 등록되지만 빈 사이드바를 잠깐이라도 남기지 않는다.
@@ -318,7 +393,8 @@ function ensureHooked(): void {
     viewRegistry.delete(key);
     for (let i = sidebarItems.length - 1; i >= 0; i--) if (sidebarItems[i].key === key) sidebarItems.splice(i, 1);
     leaveHiddenViewlet();
-    for (let i = settingsSections.length - 1; i >= 0; i--) if (settingsSections[i].key === key) settingsSections.splice(i, 1);
+    // 새 방식 플러그인의 절(store)은 매니페스트에서 오고 pluginMain 이 맞춘다 — renderer 가 내려가도 남는다
+    for (let i = settingsSections.length - 1; i >= 0; i--) if (settingsSections[i].key === key && settingsSections[i].store === undefined) settingsSections.splice(i, 1);
     settingsListeners.delete(key);
     settingsLoads.delete(key);
     for (const [id, byKey] of pluginCommands) {
@@ -334,9 +410,9 @@ function ensureHooked(): void {
 
 // ---- api 조립 (plugin.ts createApi)
 
-/** 이 창에서 그 tmux 터미널이 든 세션 (views.open 의 near) */
-function sessionWithTerminal(tmux: string): SessionCtx | null {
-  return allSessionCtxs().find((c) => c.terminals.terminals.list.some((t) => t.tmux?.id === tmux)) ?? null;
+/** 이 창에서 그 요청자(tmux 터미널 또는 플러그인 탭·카드)가 든 세션 (views.open 의 opener·near) */
+function sessionWithOpener(ref: string): SessionCtx | null {
+  return allSessionCtxs().find((c) => c.terminals.terminals.list.some((t) => t.tmux?.id === ref) || findTab(ref, c.editors.editors.groups) !== null) ?? null;
 }
 
 export function createViewsApi(rec: PluginRecord): PluginViews {
@@ -348,12 +424,13 @@ export function createViewsApi(rec: PluginRecord): PluginViews {
       views.set(id, def);
       viewRegistry.set(rec.key, views);
     },
-    // 대상 세션 (ticket plugin-placement-local-remote, harness 요청) — workspace 인스턴스는 near 가 있으면 그 터미널의 세션(그 인스턴스가
-    // 켜지는 곳이면, 배경 세션이어도), 아니면 sessionFor(활성 세션이 그 머신이면 활성, 아니면 그 머신의 세션). 같은 key 의 탭·카드는 그
-    // 머신의 세션들에서 찾아 그 자리에서 활성화한다 — near 로 연 뒤 같은 key 로 다시 여는 활성화가 다른 세션에 사본을 만들지 않게.
-    // ui 인스턴스는 종전대로 활성 세션
+    // 대상 세션 (ticket plugin-placement-local-remote, harness 요청) — opener(·near)가 있으면 그 요청자의 세션(그 인스턴스가 켜지는
+    // 곳이면, 배경 세션이어도), 아니면 sessionFor(활성 세션이 그 머신이면 활성, 아니면 그 머신의 세션). workspace 인스턴스는 같은 key 의
+    // 탭·카드를 그 머신의 세션들에서 찾아 그 자리에서 활성화한다 — near 로 연 뒤 같은 key 로 다시 여는 활성화가 다른 세션에 사본을 만들지
+    // 않게. ui 인스턴스는 대상 세션에서만 찾는다
     open(id, state, opts) {
-      const near = rec.type === 'workspace' && opts?.near !== undefined ? sessionWithTerminal(opts.near) : null;
+      const ref = opts?.opener ?? opts?.near;
+      const near = ref !== undefined ? sessionWithOpener(ref) : null;
       const at = near !== null && inScope(rec.key, near) ? near : sessionFor(rec);
       const others = rec.type === 'workspace' ? scopeSessions(rec.key).filter((c) => c !== at) : [];
       openView(rec.id, id, state, opts, at, others);

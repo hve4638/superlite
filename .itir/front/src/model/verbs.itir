@@ -1,5 +1,5 @@
 import { PluginVerbs, VerbArg, VerbArgs, VerbContext, VerbDef } from '../../../plugin-api'
-import { inScope, instanceKey, machineOf, onPluginDeactivate, PluginRecord } from './plugin'
+import { inScope, instanceKey, machineOf, onPluginDeactivate, plugins, PluginRecord } from './plugin'
 import { wakePlugins } from './pluginBus'
 import { SessionCtx } from './session'
 import { activeSessionCtx, sessions, SessionTab } from './sessions'
@@ -48,6 +48,9 @@ fn helpOf(e) -> text {
 fn helpGroup(prefix, machine) -> text? {
   role: `superlite card` — prefix. 로 시작하는 항목의 사용법 한 줄씩 (좁은 터미널에서 접히지 않게, 사용자 지적 2026-09-14). 없으면 null
 }
+fn mainVerbsAt(machine) -> VerbDecl[] {
+  role: 그 머신의 새 방식 플러그인이 매니페스트에 선언한 동사 (ticket plugin-main-renderer 2단계) — 데몬이 창을 거치지 않고 main 으로 보내므로 사용법 목록(helpAll·helpGroup)에만. 숨김·꺼진·데몬이 거부한(mainBad) 플러그인은 빠진다. 꺼진 main 의 동사는 데몬이 창으로 보내고 dispatch 가 "disabled on this machine" 으로 답한다
+}
 fn helpAll(machine) -> text {
-  role: `superlite --help` — 등록된 동사 전부 이름순, 사용법 한 줄 + 설명
+  role: `superlite --help` — 등록된 동사와 mainVerbsAt 전부 이름순, 사용법 한 줄 + 설명
 }

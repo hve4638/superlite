@@ -1541,6 +1541,43 @@ async fn local_write(path: String, data: String, append: bool) -> Result<(), Str
     f.write_all(&bytes).map_err(|e| e.to_string())
 }
 
+/// 로컬 스티커 메모 (ticket sticky-memo) — 이 PC 홈의 ~/.superlite/memos, 곧 이 PC 의 환경 메모 폴더. 원격 세션에서도
+/// 이 PC 의 메모를 다뤄야 해서 데몬이 아니라 네이티브가 직접 읽고 쓴다 (규칙은 common memo — 데몬의 memoList 와 같다)
+fn memo_dir() -> Result<std::path::PathBuf, String> {
+    superlite_common::memo::machine_dir().ok_or_else(|| "홈 폴더를 모른다".to_string())
+}
+
+#[tauri::command]
+fn memo_list() -> Result<serde_json::Value, String> {
+    let list = superlite_common::memo::list(&memo_dir()?).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!(list
+        .into_iter()
+        .map(|m| serde_json::json!({"id": m.id, "text": m.text, "mtime": m.mtime, "size": m.size}))
+        .collect::<Vec<_>>()))
+}
+
+#[tauri::command]
+fn memo_write(id: String, text: String) -> Result<serde_json::Value, String> {
+    let s = superlite_common::memo::write(&memo_dir()?, &id, &text).map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({"mtime": s.mtime, "size": s.size}))
+}
+
+/// 바깥 변경 확인 — 데몬 memoCheck 와 같은 응답 ({same}·{gone}·{text, mtime, size})
+#[tauri::command]
+fn memo_check(id: String, mtime: u64, size: u64) -> Result<serde_json::Value, String> {
+    use superlite_common::memo::{check, Check, Stamp};
+    Ok(match check(&memo_dir()?, &id, Stamp { mtime, size }).map_err(|e| e.to_string())? {
+        Check::Same => serde_json::json!({"same": true}),
+        Check::Gone => serde_json::json!({"gone": true}),
+        Check::Changed(m) => serde_json::json!({"text": m.text, "mtime": m.mtime, "size": m.size}),
+    })
+}
+
+#[tauri::command]
+fn memo_delete(id: String) -> Result<(), String> {
+    superlite_common::memo::delete(&memo_dir()?, &id).map_err(|e| e.to_string())
+}
+
 /// 다운로드 폴더 생성 (빈 폴더도 트리에 남긴다) — create_dir_all
 #[tauri::command]
 fn local_mkdir(path: String) -> Result<(), String> {
@@ -2754,6 +2791,10 @@ fn main() {
             confirm_dialog,
             local_write,
             local_mkdir,
+            memo_list,
+            memo_write,
+            memo_delete,
+            memo_check,
             reveal_in_folder,
             open_url,
             linked::linked_list,

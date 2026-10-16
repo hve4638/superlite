@@ -138,6 +138,9 @@ fn source_target(query) -> Target {
 fn plugin_copy_post() {
   role: POST /plugins/copy?host=&dir= — 이 PC 의 설치본(또는 개발 폴더)을 그 원격의 설치 폴더에 복사 (Install on <원격>, rplugins::copy). source::begin_op 로 설치·업데이트와 한 번에 하나(409), 진행·결과는 NDJSON
 }
+fn runtime_node_post() {
+  role: POST /runtime/node?version=&os=&arch=&dir=&name=[&host=][&via=local] — 세션 머신에 플러그인 main 런타임의 node 를 놓는다 (ticket plugin-main-renderer 2단계, noderun). 인자는 데몬이 `$node` 로 창에 준 것 — 판·OS·아키텍처는 noderun::Dist 가 검사해 nodejs.org 주소를 만들고(임의 주소 없음), name 이 그 배포 이름과 다르거나 dir 이 node 폴더가 아니면 400, 같은 자리를 받는 중이면 409 (fetch::claim). 응답은 /plugins/fetch 와 같은 NDJSON
+}
 fn plugins_bundled_get() {
   role: GET /plugins/bundled — conf::list_bundled 를 JSON 으로 (ticket orchestration-plugin). 로더 목록과 별개
 }

@@ -208,6 +208,7 @@ function onDragEnd(e: DragEvent) {
   }
   dropIndex.value = null;
   foreign.value = 'none';
+  cancelHoverOpen();
   endEditorDrag();
 }
 
@@ -237,8 +238,31 @@ function markCard(e: DragEvent): void {
     && (loneCard(src) || scope.ctx.decks.store.live || !scope.ctx.decks.preserved(src.card));
 }
 
+// 끄는 중 탭 위에 머물면 그 탭을 연다 (ticket deck-card-drag-add, 사용자 요청 2026-10-15) — 탭·탐색기·card·그룹을 끈 채 다른 탭에 잠시
+// 올려 두면 그 탭(덱)이 보여 그 card 바에 놓을 수 있다. 이 창의 끌기만. 순서를 바꾸려 탭을 끌 때도 머문 탭이 잠깐 보이지만, 놓으면 끈 탭이
+// 활성이라 결과는 같다
+const HOVER_OPEN_MS = 700;
+let hoverOpen: { tabId: string; timer: number } | null = null;
+function armHoverOpen(tab: Tab): void {
+  if (editorDrag.kind === 'none' && cardDrag.src === null && cardDrag.group === null) return;
+  if (hoverOpen?.tabId === tab.id) return;
+  cancelHoverOpen();
+  const tabId = tab.id;
+  const timer = tabId === props.group.activeTabId ? 0 : window.setTimeout(() => {
+    hoverOpen = null;
+    if (props.group.tabs.some((t) => t.id === tabId)) setActiveTab(props.group.id, tabId);
+  }, HOVER_OPEN_MS);
+  hoverOpen = { tabId, timer };
+}
+function cancelHoverOpen(): void {
+  if (hoverOpen) clearTimeout(hoverOpen.timer);
+  hoverOpen = null;
+}
+onUnmounted(cancelHoverOpen);
+
 // 탭 위 드래그 — 좌/우 절반 기준으로 삽입 지점 결정 (VS Code 동일)
 function onTabDragOver(e: DragEvent, i: number) {
+  armHoverOpen(props.group.tabs[i]!);
   markForeign(e);
   if (editorDrag.kind === 'none' && foreign.value === 'none' && !cardOver.value) return;
   e.preventDefault();
@@ -251,6 +275,8 @@ function onTabDragOver(e: DragEvent, i: number) {
 
 // 탭 밖 빈 영역 — 끝에 삽입. 다른 그룹의 탭, 같은 그룹의 순서 변경, 탐색기 파일, 다른 창의 탭 모두 받는다
 function onTabsDragOver(e: DragEvent) {
+  // 탭 위에서 받지 않는 끌기(그룹 묶음)는 탭이 막지 않아 여기로 올라온다 — 탭 밖일 때만 머묾을 걷는다
+  if (!(e.target as HTMLElement).closest('.tab')) cancelHoverOpen();
   markForeign(e);
   if (editorDrag.kind === 'none' && foreign.value === 'none' && !cardOver.value) return;
   e.preventDefault();
@@ -259,6 +285,7 @@ function onTabsDragOver(e: DragEvent) {
 }
 
 function onTabsDrop(e: DragEvent) {
+  cancelHoverOpen();
   if (editorDrag.kind === 'none' && foreign.value === 'none' && !cardOver.value) return;
   e.preventDefault();
   if (cardOver.value && cardDrag.src) {
@@ -290,6 +317,7 @@ function onTabsDrop(e: DragEvent) {
 // 자식 요소 사이 이동은 leave 가 아니다 — 삽입선·foreign 이 깜빡이지 않게
 function onTabsDragLeave(e: DragEvent) {
   if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) return;
+  cancelHoverOpen();
   dropIndex.value = null;
   foreign.value = 'none';
   cardOver.value = false;

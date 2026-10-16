@@ -47,6 +47,8 @@ mod local;
 mod remote;
 // 원격 머신의 플러그인 설치 폴더 — 목록·파일·놓기·제거·받기 (ticket plugin-placement-local-remote)
 mod rplugins;
+// 플러그인 main 런타임의 node 설치 (/runtime/node, ticket plugin-main-renderer 2단계)
+mod noderun;
 
 #[cfg(unix)]
 type DaemonStream = tokio::net::UnixStream;
@@ -150,6 +152,7 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/plugin-storage", get(plugin_storage_get).put(plugin_storage_put).options(conf_options))
         .route("/plugins/copy", axum::routing::post(plugin_copy_post))
         .route("/plugins/fetch", axum::routing::post(plugin_fetch_post))
+        .route("/runtime/node", axum::routing::post(runtime_node_post))
         .route("/plugins/platform", get(plugin_platform_get))
         .route("/plugins/{source}/lookup", get(plugin_source_lookup_get))
         .route("/plugins/{source}/install", axum::routing::post(plugin_source_install_post))
@@ -596,6 +599,47 @@ async fn plugin_fetch_post(
     };
     let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
     tokio::spawn(fetch::run(job, url.clone(), tx));
+    ndjson(rx)
+}
+
+/// POST /runtime/node?version=&os=&arch=&dir=&name=[&host=][&via=local] — 세션 머신에 플러그인 main 런타임의 node 를 놓는다 (ticket
+/// plugin-main-renderer 2단계, noderun.rs). 데몬이 node 를 못 찾으면 메인 창에 `$node` 를 보내고 창이 부른다 — 인자는 그 데몬이 준 것
+/// (판·OS·아키텍처·놓을 자리·배포 이름). 주소는 판·OS·아키텍처로 만든 nodejs.org 공식 배포본뿐이다. 응답은 /plugins/fetch 와 같은 NDJSON.
+/// 같은 자리를 받는 중이면 409
+async fn runtime_node_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let q = |k: &str| query.get(k).map_or("", String::as_str);
+    let dist = match noderun::Dist::new(q("version"), q("os"), q("arch")) {
+        Ok(d) => d,
+        Err(e) => return cors((StatusCode::BAD_REQUEST, e).into_response()),
+    };
+    if q("name") != dist.name {
+        return cors((StatusCode::BAD_REQUEST, format!("배포 이름이 맞지 않는다: {} (기대 {})", q("name"), dist.name)).into_response());
+    }
+    let host = remote_host(&query).map(str::to_string);
+    let dir = q("dir").to_string();
+    if let Err(e) = noderun::check_dir(&dir, host.is_some()) {
+        return cors((StatusCode::BAD_REQUEST, e).into_response());
+    }
+    let spot = match &host {
+        Some(h) => rplugins::spot(h, &format!(".node/{}", dist.name)),
+        None => std::path::PathBuf::from(&dir).join(&dist.name),
+    };
+    let Some(claim) = fetch::claim(&spot) else {
+        return cors((StatusCode::CONFLICT, "다른 창이 이미 node 를 받는 중입니다. 끝난 뒤 다시 시도하세요").into_response());
+    };
+    let this_pc = q("via") == "local";
+    let (tx, rx) = tokio::sync::mpsc::channel::<String>(16);
+    tokio::spawn(async move {
+        let _claim = claim;
+        noderun::run(host, dir, dist, this_pc, tx).await;
+    });
     ndjson(rx)
 }
 

@@ -26,6 +26,7 @@ import { forwardSupported } from './forward';
 import { ctx } from './ctx';
 import { closeTabOrDeck } from './decks';
 import { notify } from './notifications';
+import { toggleMemos } from './memo';
 
 export interface Command {
   id: string;
@@ -91,9 +92,11 @@ export function unregisterCommands(pred: (c: Command) => boolean): void {
 
 // WHY: e.key 는 Shift 적용 후 문자를 준다 — Ctrl+Shift+` 가 'ctrl+shift+~' 가 되어
 //      등록 chord 와 어긋난다. 구두점 키는 물리 키(e.code)로 정규화한다.
-const CODE_KEYS: Record<string, string> = { Backquote: '`', Backslash: '\\', Equal: '=', Minus: '-', Digit0: '0' };
+export const CODE_KEYS: Record<string, string> = { Backquote: '`', Backslash: '\\', Equal: '=', Minus: '-', Digit0: '0' };
 
-function chordOf(e: KeyboardEvent): string {
+type KeyLike = Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>;
+
+function chordOf(e: KeyLike): string {
   const parts: string[] = [];
   if (e.ctrlKey) parts.push('ctrl');
   if (e.shiftKey) parts.push('shift');
@@ -114,6 +117,16 @@ export function isWorkbenchChord(e: KeyboardEvent): boolean {
  *      Ctrl+B 는 VS Code 기본과 달리 셸로 보낸다 (사용자 지시, terminal-usability) */
 export function isShellSkippingChord(e: KeyboardEvent): boolean {
   return byChord.get(chordOf(e))?.skipShell === true;
+}
+
+/** 워크벤치 키바인딩의 chord 전부 — 플러그인 sandbox iframe 이 이 키만 창으로 넘긴다 (ticket plugin-main-renderer 3단계) */
+export function keybindingChords(): string[] {
+  return [...byChord.keys()];
+}
+
+/** sandbox iframe 이 넘긴 키 — 워크벤치 키바인딩이면 실행한다 */
+export function runKeybinding(e: KeyLike): void {
+  byChord.get(chordOf(e))?.cmd.run();
 }
 
 export function installKeybindings(target: Window): void {
@@ -285,6 +298,16 @@ export function setupCommands(): void {
       if (g.activeTabId) toggleCardBar(g.id, g.activeTabId);
     },
   }, 'alt+c');
+
+  // 스티커 메모 (ticket sticky-memo) — 상위 단축키: 터미널·편집기 포커스에서도 가로챈다. 터미널의 Ctrl+M(CR)과
+  // 모나코의 Ctrl+M(Tab 포커스 이동 토글, monaco.ts 에서 해제)은 잃는다 (사용자 결정 2026-10-12)
+  register({
+    id: 'memo.toggle',
+    title: 'View: Toggle Sticky Memos',
+    keybinding: 'Ctrl+M',
+    skipShell: true,
+    run: () => toggleMemos(),
+  }, 'ctrl+m');
 
   // 에이전트 훅 설치기 (ticket agent-hooks-status) — ConfirmDialog 뒤 이 세션 데몬 머신의 ~/.claude/settings.json 에
   // superlite 항목만 병합·제거 (사용자 결정 2026-09-13: 설정 파일 병합 방식)

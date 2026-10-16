@@ -1,0 +1,34 @@
+{
+  "id": "main-hello",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "views": [{ "id": "card", "entry": "card.js", "title": "Hello", "icon": "smiley" }],
+  "verbs": [
+    {
+      "name": "hello",
+      "help": "Greet from this machine's plugin main",
+      "visibility": "advertise",
+      "description": "Prints a greeting made by the main-hello plugin on this machine. Use it to check that plugin mains run.",
+      "args": [{ "name": "who", "kind": "positional", "help": "who to greet (default: world)" }]
+    },
+    { "name": "hello.count", "help": "How many times hello ran (stored on this machine)" },
+    {
+      "name": "hello.window",
+      "help": "Show a greeting in this terminal's main window (needs the main-hello-ui plugin)",
+      "args": [{ "name": "text", "kind": "positional", "variadic": true }]
+    },
+    {
+      "name": "hello.card",
+      "help": "Open a hello card next to this terminal (the plugin's renderer opens it)",
+      "args": [{ "name": "text", "kind": "positional", "variadic": true }]
+    },
+    { "name": "hello.pid", "visibility": "hidden", "help": "Print the process id of the plugin main runtime" }
+  ],
+  "settings": {
+    "title": "Main Hello",
+    "description": "Values are stored on the session machine — every PC connected to it sees the same values.",
+    "items": [{ "key": "greeting", "label": "Greeting", "type": "string", "default": "Hello" }]
+  }
+}

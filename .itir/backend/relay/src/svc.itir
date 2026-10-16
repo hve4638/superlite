@@ -28,5 +28,5 @@ fn open_stream(link, svc) -> duplex {
   role: serviceConnect{web} 뒤 tokio duplex 한 끝을 돌려준다 — 서비스 → hyper 는 conn 바이트, hyper → 서비스는 serviceWrite 를 하나씩 기다려(데몬이 요청마다 태스크라 순서 보장), 끝나면 serviceDisconnect. ponytail: 조각마다 왕복 하나
 }
 export fn proxy(svc, token, rest, req) -> Response {
-  role: /svc/<토큰>/<rest> → 서비스 웹의 /<rest>(쿼리 유지) — hyper http1 클라이언트(with_upgrades), 쿠키·authorization 은 빼고 넘긴다. 101 이면 양쪽 upgrade 를 copy_bidirectional 로 잇는다(WebSocket). 모르는 토큰 404, 세션 연결 없음 503, 서비스 실패 502. 응답마다 Referrer-Policy: no-referrer
+  role: /svc/<토큰>/<rest> → 서비스 웹의 /<rest>(쿼리 유지) — hyper http1 클라이언트(with_upgrades), 쿠키·authorization 은 빼고 넘긴다. 101 이면 양쪽 upgrade 를 copy_bidirectional 로 잇는다(WebSocket). 모르는 토큰 404, 세션 연결 없음 503, 서비스 실패 502. 응답마다 Referrer-Policy: no-referrer 와 Access-Control-Allow-Origin: *(자격 없음 — sandbox 안 출처 null 서비스 웹의 module·글꼴, 서비스가 붙인 ACAO 는 덮는다. plugin-main-renderer 4단계)
 }

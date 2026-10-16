@@ -134,6 +134,9 @@ monaco.editor.defineTheme('superlite-dark', {
   });
 }
 
+// Ctrl+M 은 스티커 메모 토글(상위 단축키, ticket sticky-memo) — 모나코 기본의 Tab 포커스 이동 토글을 풀어 창 keydown 으로 올린다
+monaco.editor.addKeybindingRule({ keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyM, command: '-editor.action.toggleTabFocusMode' });
+
 // 내장이 아닌 언어(tmux·ssh_config …) — 첫 모델 전에 등록 (languages/index)
 registerCustomLanguages();
 

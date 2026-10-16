@@ -2,7 +2,8 @@ import { reactive } from 'vue';
 import { notify } from '../../model/notifications';
 import { DND_EDITOR, DND_FILE, multiWindow, sessionRoot, sessions } from '../../model/sessions';
 import { windowLabel } from '../../model/window';
-import type { Card } from '../../model/editors';
+import { cardsOf, type Card, type Tab } from '../../model/editors';
+import type { SessionCtx } from '../../model/session';
 
 // WHY: dataTransfer 는 보안상 dragover 중 내용을 읽을 수 없다 — 드래그 중인 대상의
 //      식별자는 모듈 상태로 공유해야 드롭 존이 출처를 알고 하이라이트·no-op 판정을 한다.
@@ -23,8 +24,33 @@ export const DND_CARD = 'application/x-superlite-card';
 
 /** card 바 사이 끌기 (ticket deck-card-membership-events) — 끄는 card 와 그 출처 덱. 같은 세션(ctx)의 다른 card 바가 받는다 (같은 창
  *  안). card 바 안의 순서 끌기 상태는 목록마다 따로 든다 (CardList) — 받는 쪽이 놓으면 null 로 되돌려 출처 목록도 상태를 걷는다
- *  (출처 행이 옮겨져 사라지면 dragend 를 내지 않는 엔진이 있다) */
-export const cardDrag = reactive({ src: null as null | { ctx: object; groupId: number; hostTabId: string; card: Card } });
+ *  (출처 행이 옮겨져 사라지면 dragend 를 내지 않는 엔진이 있다). group 은 그룹 헤더 끌기 — 그 그룹의 card 들을 다른 card 바가 통째로
+ *  받는다 (ticket deck-card-drag-add, 탭 바는 받지 않는다) */
+export const cardDrag = reactive({
+  src: null as null | { ctx: object; groupId: number; hostTabId: string; card: Card },
+  group: null as null | { ctx: object; groupId: number; hostTabId: string; name: string; cards: Card[] },
+});
+
+/** 덱(host)에 같은 card 가 있는가 — 탭 id 또는 보관소 id (같은 card 가 같은 열쇠의 여러 자리에 다른 탭 id 로 선다) */
+export function hasCard(ctx: SessionCtx, host: Tab, card: Card): boolean {
+  const sid = (c: Card) => (c.kind === 'terminal' || c.kind === 'plugin' ? ctx.decks.sidOf(c) : undefined);
+  const s = sid(card);
+  return cardsOf(host).some((c) => c.id === card.id || (s !== undefined && sid(c) === s));
+}
+
+/** 탭 바에서 끄는 탭을 card 바(groupId 그룹의 host 탭)가 card 로 받으면 그 card 와 출처 덱 (ticket deck-card-drag-add) — card 가 한 장인
+ *  탭만 받는다 (사용자 결정 2026-10-15: single·multi 여부와 무관, card 가 여럿인 덱 탭은 card 바에 넣지 않고 넣는 표시도 하지 않는다).
+ *  자기 탭·같은 card 가 이미 있는 덱·보관소 거울 전의 보존 card 는 받지 않는다 (card 바 사이 끌기와 같은 규칙). 본문 drop-layer 가
+ *  card 바를 비켜 줄지도 이것으로 정한다 (EditorGroupView) */
+export function tabDragCard(ctx: SessionCtx, groupId: number, host: Tab): { card: Card; groupId: number; hostTabId: string } | null {
+  if (editorDrag.kind !== 'tab' || (editorDrag.groupId === groupId && editorDrag.tabId === host.id)) return null;
+  const src = ctx.editors.hostOf(editorDrag.tabId, editorDrag.groupId);
+  const cards = src ? cardsOf(src.tab) : [];
+  if (!src || cards.length !== 1) return null;
+  const card = cards[0]!;
+  if (hasCard(ctx, host, card) || (!ctx.decks.store.live && ctx.decks.preserved(card))) return null;
+  return { card, groupId: src.group.id, hostTabId: src.tab.id };
+}
 
 export function startTabDrag(groupId: number, tabId: string): void {
   editorDrag.kind = 'tab';

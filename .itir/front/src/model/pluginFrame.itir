@@ -1,0 +1,13 @@
+role: 플러그인 sandbox iframe (ticket plugin-main-renderer 3단계, 사용자 확정 2026-10-16) — 새 방식 플러그인의 renderer·화면 코드를 sandbox="allow-scripts" iframe(srcdoc, allow-same-origin 없음 → 출처 null)에서 돌린다. 그 안의 코드는 창의 변수·세션 연결·relay·Tauri 에 닿지 못하고 창과는 MessagePort 하나로만 주고받는다. 창은 메시지마다 검사한다 — 부를 수 있는 것은 FrameSpec.calls 의 경로와 그 iframe 에 돌려준 handle 의 메서드뿐. 처음 load 에만 init{kind, entry, code, paths, values, css, chords, codeKeys}과 포트를 넘기고, 부트(문자열 BOOT — 번들러가 손대지 않게)는 code 를 blob URL 로 import 해 renderer 는 activate(api), 화면은 mount(root, ctx) 를 부르고 ready·fail 로 답한다. 함수 인자는 {$f}(창이 부르면 fn → fnret), 함수·메서드 객체 반환값은 handle {$h} — iframe 이 사라지면 해제 함수(구독)를 부르고 연결(connect·open)을 닫는다. 해제 함수를 부르거나 연결을 닫으면 그 handle 은 지운다. 일반 객체·배열만 풀고 구조화 복제로 온 나머지(Uint8Array 등)는 그대로. 문서 세대를 두어 다시 로드되면 올린다 — 지난 세대의 호출 결과는 새 문서로 보내지 않고 정리하고(해제 함수는 부르고 연결은 닫는다), 지난 세대의 콜백 래퍼는 거부한다. values 는 이을 때마다 다시 읽는다 (다시 로드된 화면은 그때의 state). 중계하는 중첩 key 는 이 문서가 포커스를 가질 때만. 키: 플러그인이 preventDefault 하지 않은 키가 창의 단축키(chords)면 iframe 안 기본 동작을 막고 key{key, code, ctrlKey, shiftKey, altKey, metaKey} 를 보낸다 (무조건 우선 키 목록은 아직 없다 — maintain ticket plugin-focus-shortcuts-lost). 안에 든 iframe(서비스 웹)이 parent 로 보낸 같은 꼴의 {t: 'key', …} 도 자기 문서의 자손에서 온 것이면 같은 규칙으로 넘긴다. 화면 iframe 은 DOM 에서 옮겨져 다시 로드되면 새 문서에 다시 잇고(mount 다시), renderer 는 끝낸다. focus 는 iframe 창이 포커스를 얻을 때. 테마는 만들 때 창의 CSS 사용자 변수 계산값과 color-scheme 을 :root 로 (실행 중 테마 바꾸기가 앱에 없다)
+
+// 창이 받는 키 — 이름은 KeyboardEvent 와 같다
+export type FrameKey
+export type FrameSpec
+val BOOT
+val SRCDOC
+fn themeCss() -> String {
+  role: 창의 CSS 사용자 변수(계산값)와 color-scheme — 다르면 Chrome 이 다른 출처 iframe 을 불투명 배경으로 칠한다. 한 번 계산해 둔다
+}
+export class PluginFrame {
+  role: iframe 하나 — ready(activate·mount 끝, 실패면 거부), gone(사라짐), stop(deactivate·unmount 를 최대 1초 기다린 뒤 지운다 — 잇기 전이거나 DOM 에서 빠졌으면 바로)
+}

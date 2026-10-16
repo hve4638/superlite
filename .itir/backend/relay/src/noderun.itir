@@ -1,0 +1,41 @@
+import { client, download, extract, send } from './fetch'
+import { conn, failed, last_line, remote, sq, NO_DIRECT, NO_NET, NO_TOOLS } from './rplugins'
+
+role: 플러그인 main 런타임의 node 설치 (POST /runtime/node, ticket plugin-main-renderer 2단계, 사용자 결정 2026-10-16) — 세션 머신의 데몬이 쓸 node 를 찾지 못하면 메인 창에 `$node` 를 보내고 창이 이 끝점을 부른다. 받는 곳은 데몬이 알려 준 그 머신의 `<cache>/node/<배포 이름>/`. 주소는 판·OS·아키텍처로 만든 nodejs.org 공식 배포본뿐이다 (임의 주소를 받지 않는다). 원격(host)이면 원격이 curl·tar 로 직접 받고, 도구가 없거나 인터넷에 닿지 않거나 via=local 이면 이 PC 가 받아 압축 파일째 넘기고 원격 tar 가 푼다 (rplugins::run_fetch 와 같은 갈래, 직접 받기 실패 기록 NO_DIRECT 를 같이 쓴다). 이 PC(로컬 세션)면 이 PC 가 받아 푼다 — tar.gz 는 tar 명령, zip(Windows)은 fetch::extract. 이미 있고 `node -v` 가 돌면 받지 않고, 있는데 돌지 않으면(덜 풀린 폴더) 지우고 다시 받는다. 다른 창이 먼저 놓았으면 그것을 쓴다. 이 PC 의 임시 파일 이름에는 난수를 넣고, 원격 직접 받기는 1KB/s 미만이 60초 이어지면 끊는다. 받은 압축 파일은 풀기 전에 이 빌드가 적어 둔 sha256(SHA256SUMS — 릴리스 키 서명 확인)과 비교한다(4단계 사용자 결정) — 원격 직접 받기는 원격의 sha256sum·shasum 으로(둘 다 없으면 NO_TOOLS 로 이 PC 경유), 이 PC 경유·이 PC 는 verify_off. 값을 모르는 판·플랫폼은 받지 않는다. 진행은 플러그인 받기와 같은 NDJSON(download·upload), 마지막 줄 {"ok":true} 또는 {"error"}
+
+export class Dist {
+  role: 받을 배포본 — name(`node-v<판>-<linux|darwin|win>-<x64|arm64>`, 압축 파일의 최상위 폴더 이름이자 설치 폴더 이름)·url·zip 인가·sha256. new 가 판(숫자 셋)·OS·아키텍처를 검사하고 SHA256SUMS 에 없는 압축 파일은 거부한다
+}
+export fn check_dir(dir, remote) {
+  role: 놓을 자리 검사 — 절대 경로이고 마지막 조각이 node, `..` 없음
+}
+fn verify(path, want) {
+  role: 이 PC 에 받은 압축 파일의 sha256 비교 — 다르면 오류
+}
+fn verify_off(path, want) {
+  role: verify 를 spawn_blocking 으로 (async 문맥에서 수십 MB 를 읽는다)
+}
+fn direct_script(dir, name, url, sha256) -> script {
+  role: 원격 직접 받기 (sh -s) — 이미 있으면 끝, curl·tar·sha256 도구(sha256sum|shasum) 없음 NO_TOOLS, 접속 실패 NO_NET, 진행 `T`·`P`, sha256 이 다르면 지우고 실패(경유로 넘기지 않는다), 끝은 place_lines
+}
+fn place_lines() -> script {
+  role: 압축 파일을 임시 폴더에 풀어 $D/$N 에 놓는 끝부분 — 다른 창이 먼저 놓았으면 그것을 쓴다
+}
+fn upload_script(dir, name) -> script {
+  role: 이 PC 경유 (sh -c, stdin 은 압축 파일) — 원격 임시 파일에 받아 place_lines. 역슬래시를 쓰지 않는다 (fish)
+}
+fn direct(host, dir, dist, tx) -> Direct {
+  role: direct_script 를 돌리며 진행을 흘린다 — 결과 Done | Fallback(사유, 접속 실패였는가) | Fail
+}
+fn forward(host, dir, dist, tx) {
+  role: 이 PC 가 받아(fetch::download) verify_off 뒤 원격 명령의 stdin 으로 흘린다 — 진행 download 뒤 upload
+}
+fn remote_install(host, dir, dist, this_pc, tx) {
+  role: this_pc 가 아니고 그 원격이 NO_DIRECT 에 없으면 direct, Fallback 이면(접속 실패면 NO_DIRECT 에 넣고) forward
+}
+fn local_install(dir, dist, tx) {
+  role: 이 PC — 이미 있으면 끝, 받아서 verify_off 뒤 풀고 놓는다
+}
+export fn run(host?, dir, dist, this_pc, tx) {
+  role: POST /runtime/node 의 본체 — 마지막 줄 {"ok":true} 또는 {"error"}
+}

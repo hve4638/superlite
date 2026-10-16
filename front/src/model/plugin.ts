@@ -21,6 +21,7 @@ import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson
 import { checkSourceUpdates, type SourceRecord } from './pluginSources';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
+import { createExpose, mainChanged } from './pluginMain';
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
 import { remoteHost, sessionCtxOf, sessions } from './sessions';
@@ -54,6 +55,15 @@ export interface PluginRecord {
   type: PluginType;
   /** 인스턴스 키 — 이 PC 는 id, 원격은 `id@host`. 등록부와 loaded 의 키 */
   key: string;
+  /** 새 방식(apiVersion 2) workspace 플러그인 — main 은 창이 아니라 세션 머신의 데몬이 켠다 (ticket plugin-main-renderer 2단계).
+   *  창은 import 하지 않고, status·error 는 그 머신 데몬의 상태를 비춘다 (model/pluginMain) */
+  main?: boolean;
+  /** Plugins 뷰 둘째 줄의 상태 설명 (main 레코드 — 어디서 돌고 있는지·node 설치 중) */
+  note?: string;
+  /** main 레코드의 매니페스트를 데몬이 거부했다 (동사 이름 충돌·depends 고리) — 동사 목록·설정 절에서 뺀다 */
+  mainBad?: boolean;
+  /** renderer 를 켜지 못한 사유 (3단계, model/pluginRenderer) — Plugins 뷰에 */
+  rendererError?: string;
 }
 
 /** 설정 탭이 그리는 목록 — 로드 순서(위상 순)대로 */
@@ -187,6 +197,39 @@ function parseManifest(text: string): PluginManifest {
     if (r.contributes === null || typeof r.contributes !== 'object') throw new Error('plugin.json: "contributes" must be an object');
     m.contributes = r.contributes as Record<string, unknown>;
   }
+  // 새 방식 (ticket plugin-main-renderer 2단계) — main 은 세션 머신의 node 에서. 동사·설정은 매니페스트에 선언한다
+  if (r.apiVersion !== undefined) {
+    if (r.apiVersion !== 2) throw new Error(`plugin.json: unsupported "apiVersion" ${JSON.stringify(r.apiVersion)} (this superlite knows 2)`);
+    if (r.type === 'ui') throw new Error('plugin.json: "apiVersion" 2 is for "type": "workspace" plugins');
+    m.apiVersion = 2;
+    if (r.verbs !== undefined) {
+      if (!Array.isArray(r.verbs) || !r.verbs.every((v) => v !== null && typeof v === 'object' && typeof (v as { name?: unknown }).name === 'string')) {
+        throw new Error('plugin.json: "verbs" must be an array of {name, …}');
+      }
+      m.verbs = r.verbs as PluginManifest['verbs'];
+    }
+    if (r.settings !== undefined) {
+      const st = r.settings as { title?: unknown; items?: unknown } | null;
+      if (st === null || typeof st !== 'object' || typeof st.title !== 'string' || !Array.isArray(st.items)) {
+        throw new Error('plugin.json: "settings" must be {title, items: [...]}');
+      }
+      m.settings = r.settings as PluginManifest['settings'];
+    }
+    // 3단계 — renderer 는 창의 sandbox iframe 하나, 화면은 뷰마다 진입 파일 (model/pluginRenderer)
+    if (r.renderer !== undefined) {
+      if (typeof r.renderer !== 'string' || r.renderer === '') throw new Error('plugin.json: "renderer" must be a non-empty string');
+      m.renderer = r.renderer;
+    }
+    if (r.views !== undefined) {
+      const ok = (v: unknown): boolean => {
+        const x = v as Record<string, unknown> | null;
+        return x !== null && typeof x === 'object' && typeof x.id === 'string' && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(x.id) && typeof x.entry === 'string' && x.entry !== ''
+          && (x.files === undefined || strList(x.files) !== null);
+      };
+      if (!Array.isArray(r.views) || !r.views.every(ok)) throw new Error('plugin.json: "views" must be an array of {id, entry, title?, icon?, files?}');
+      m.views = r.views as PluginManifest['views'];
+    }
+  }
   if (r.type !== undefined) {
     if (r.type !== 'ui' && r.type !== 'workspace') throw new Error('plugin.json: "type" must be "ui" or "workspace"');
     if (r.type === 'ui' && ((m.apps?.length ?? 0) > 0 || (m.services?.length ?? 0) > 0)) {
@@ -199,7 +242,7 @@ function parseManifest(text: string): PluginManifest {
 
 /** 매니페스트의 유형 — type 이 없으면 apps·services 가 있을 때 workspace (기존 plugin.json 은 고치지 않아도 된다) */
 export function typeOf(m: PluginManifest): PluginType {
-  return m.type ?? ((m.apps?.length ?? 0) > 0 || (m.services?.length ?? 0) > 0 ? 'workspace' : 'ui');
+  return m.type ?? (m.apiVersion !== undefined || (m.apps?.length ?? 0) > 0 || (m.services?.length ?? 0) > 0 ? 'workspace' : 'ui');
 }
 
 /** depends 위상 정렬 (Kahn). 미설치·순환 의존은 그 플러그인만 error 로 빼고 나머지를 이어 간다. given 은 이미 로드된 다른 머신의
@@ -242,6 +285,13 @@ function orderByDepends(recs: PluginRecord[], given: PluginRecord[] = []): Plugi
 
 function fileUrl(rec: PluginRecord, rel: string): string {
   return backendApiUrl('/plugins/file', { dir: rec.dir, path: rel, v: String(rec.mtime), ...(rec.machine !== '' ? { host: rec.machine } : {}) }) ?? '';
+}
+
+/** 플러그인 폴더 안 파일 하나의 원문 — sandbox iframe 에 넘길 진입 파일 (relay 가 폴더 밖 경로를 거부한다) */
+export async function fileText(rec: PluginRecord, rel: string): Promise<string> {
+  const res = await fetch(fileUrl(rec, rel));
+  if (!res.ok) throw new Error(`${rel}: ${res.status === 404 ? 'not found' : `${res.status} ${await res.text()}`}`);
+  return await res.text();
 }
 
 // ---- 머신별 인스턴스 (ticket plugin-placement-local-remote)
@@ -305,6 +355,11 @@ export function onPluginDeactivate(fn: (id: string) => void): void {
   deactivateHooks.add(fn);
 }
 
+/** 그 인스턴스의 등록(뷰·사이드바·명령·구독·공개 인터페이스)을 지운다 — renderer 가 내려갈 때 (model/pluginRenderer) */
+export function dropRegistrations(key: string): void {
+  for (const fn of deactivateHooks) fn(key);
+}
+
 /** 동적 import + activate — waiting 플러그인을 필터로 깨우는 pluginBus.wakePlugins 도 부른다. 성공하면 plugin.activated 사건 */
 export async function activateOne(rec: PluginRecord): Promise<void> {
   try {
@@ -358,6 +413,10 @@ function recordsOf(index: IndexEntry[], machine: string): PluginRecord[] {
     } else if (machine !== '' && type === 'ui') {
       rec.status = 'error';
       rec.error = `"${manifest.id}" is a ui plugin — ui plugins are installed on this PC, not on a remote machine`;
+    } else if (manifest.apiVersion !== undefined) {
+      // main 은 세션 머신에서 돈다 — 창은 import 하지 않는다. 켜고 끄기도 그 머신 단위라 이 PC 의 끄기 목록을 보지 않는다
+      rec.main = true;
+      rec.status = 'waiting';
     } else if (settings.plugins.disabled.includes(manifest.id)) {
       rec.status = 'disabled';
     } else if (manifest.activate !== undefined && manifest.activate.length > 0) {
@@ -369,6 +428,16 @@ function recordsOf(index: IndexEntry[], machine: string): PluginRecord[] {
     if (rec.status !== 'error') instances.set(rec.key, { id: rec.id, machine, type });
   }
   return recs;
+}
+
+/** 머신 → 그 머신 main 레코드의 서명 (id·폴더·mtime). 다시 로드했을 때 바뀌었으면 그 머신의 데몬도 다시 훑게 한다 (pluginMain.mainChanged —
+ *  첫 로드는 데몬이 기동 때 스스로 훑으므로 부르지 않는다. 창을 열 때마다 main 을 다시 띄우면 다른 PC 의 main 도 끊긴다) */
+const mainSig = new Map<string, string>();
+function noteMains(machine: string): void {
+  const sig = plugins.list.filter((r) => r.main && r.machine === machine).map((r) => `${r.id}|${r.dir}|${r.mtime}`).sort().join('\n');
+  const prev = mainSig.get(machine);
+  mainSig.set(machine, sig);
+  if (prev !== undefined && prev !== sig) mainChanged(machine);
 }
 
 /** 오류를 한 건으로 묶어 알린다 — 플러그인마다 토스트를 내면 상한 3 에 밀려 무엇을 봐야 할지 모른다 (사용자 지적 2026-09-23).
@@ -406,6 +475,7 @@ export async function loadPlugins(): Promise<void> {
     for (const r of ordered) if (r.status === 'active') await activateOne(r);
     plugins.list = [...ordered, ...rest];
     plugins.bundled = await fetchBundled();
+    noteMains('');
     notifyFailed(plugins.list, '');
     for (const host of sessionMachines()) await loadMachine(host, true);
     void checkSourceUpdates();
@@ -445,6 +515,7 @@ async function loadMachine(host: string, announce: boolean): Promise<void> {
   const ordered = orderByDepends(recs.filter((r) => r.status === 'active'), given);
   for (const r of ordered) if (r.status === 'active') await activateOne(r);
   plugins.list = [...plugins.list.filter((r) => r.machine !== host), ...ordered, ...rest];
+  noteMains(host);
   notifyFailed(recs, host);
   notifyMissing(host, announce);
 }
@@ -674,7 +745,7 @@ export function viewSessionApi(pluginId: string, session: SessionCtx | null): Se
   return sessionApi(rec, session === null ? () => sessionFor(rec) : () => session);
 }
 
-function createApi(rec: PluginRecord): PluginApi {
+export function createApi(rec: PluginRecord): PluginApi {
   const id = rec.id;
   records.set(rec.key, rec);
   return {
@@ -694,6 +765,7 @@ function createApi(rec: PluginRecord): PluginApi {
     verbs: createVerbsApi(rec),
     apps: createAppsApi(rec),
     commands: createCommandsApi(rec),
+    expose: createExpose(rec),
   };
 }
 

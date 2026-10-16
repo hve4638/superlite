@@ -106,6 +106,21 @@ export interface FileStat {
   hash?: string;
 }
 
+/** 스티커 메모 장소 (와이어 v41, ticket sticky-memo) — workspace 는 <root>/.superlite/memos, machine 은 데몬 머신 홈의 ~/.superlite/memos */
+export type MemoScope = 'workspace' | 'machine';
+/** 메모 파일의 수정 시각(unix ms)·크기 (와이어 v41) — memoWrite 응답, memoCheck 가 내용을 읽지 않고 바뀜을 가리는 기준 */
+export interface MemoStamp {
+  mtime: number;
+  size: number;
+}
+/** 메모 파일 한 장 (와이어 v41 memoList 항목) — 파일 <id>.md 의 본문과 수정 시각·크기 */
+export interface MemoFile extends MemoStamp {
+  id: string;
+  text: string;
+}
+/** memoCheck 결과 — 같음(내용 없음) · 파일 없음 · 바뀐 내용 */
+export type MemoCheck = { same: true } | { gone: true } | (MemoStamp & { text: string });
+
 /** 터미널의 현재 작업 디렉토리 (와이어 v21 termCwd) — 터미널 경로 링크의 상대 경로·`~` 기준 */
 export interface TermCwd {
   /** tmux 면 활성 pane 의 pane_current_path, plain 은 워크스페이스 root */
@@ -375,6 +390,30 @@ export interface QuickOpenResult {
   limitHit: boolean;
 }
 
+/** 메인 창 표시 한 건 (와이어 v42 mainWindow, ticket plugin-main-renderer) — tmux 세션 단위 */
+export interface MainWindowInfo {
+  tmux: string;
+  windows: number;
+  main: boolean;
+  pinned: boolean;
+}
+
+/** 세션 머신의 플러그인 main 런타임 (와이어 v43 mainPlugins·mainList, ticket plugin-main-renderer 2단계) — 그 머신의 새 방식
+ *  플러그인(apiVersion 2) main 을 데몬이 node 하나에서 켠다. node 는 쓸 node 의 상태, log 는 main 출력이 쌓이는 그 머신의 파일 */
+export interface MainHostState {
+  node: { state: 'unknown' | 'ready' | 'missing' | 'installing' | 'failed'; version?: string; error?: string; path?: string };
+  log: string | null;
+  /** bad 는 매니페스트 오류(동사 이름 충돌·depends 고리 등) — 고치고 다시 훑기 전에는 켜지지 않는다. 실행 중 오류는 status error 만 */
+  plugins: { id: string; dir: string; status: 'active' | 'waiting' | 'error' | 'disabled'; error: string | null; bad?: boolean }[];
+}
+
+/** 창이 공개한 인터페이스 하나 (와이어 v43 winIfaces) — main 이 `<plugin>/<name>` 으로 찾는다. scope own 은 같은 플러그인의 main 만 */
+export interface IfaceDecl {
+  plugin: string;
+  name: string;
+  scope: 'all' | 'own';
+}
+
 export interface ThinBackend {
   workspace(): Promise<WorkspaceInfo>;
   /** path 디렉토리의 직계 엔트리. 정렬은 호출자 책임. 절대 경로(와이어 v16)면 워크스페이스 밖도
@@ -508,6 +547,15 @@ export interface ThinBackend {
    *  대신하지 못하는 것은 절대 경로의 상위 폴더를 만들지 않기 때문이다. name 은 파일명 한 조각
    *  (구분자·'..' 는 데몬이 거부), content 는 base64 */
   pasteImage?(name: string, content: string): Promise<string>;
+  /** 스티커 메모 목록 (와이어 v41, 옵셔널 — WsBackend 만, ticket sticky-memo) — 그 장소 폴더의 <id>.md 전부, 폴더가 없으면 빈 목록 */
+  memoList?(scope: MemoScope): Promise<MemoFile[]>;
+  /** 메모 쓰기 — 폴더와 그 위 .superlite/.gitignore(`*`)가 없으면 만든다. id 는 파일 이름 한 조각(데몬이 구분자·'..' 거부).
+   *  쓴 뒤의 수정 시각·크기를 돌려준다 */
+  memoWrite?(scope: MemoScope, id: string, text: string): Promise<MemoStamp>;
+  /** 메모 지우기 — 없으면 무동작 */
+  memoDelete?(scope: MemoScope, id: string): Promise<void>;
+  /** 메모 한 장의 바깥 변경 확인 — 데몬이 stat 만 보고 stamp 와 같으면 {same}(내용 안 읽음), 다르면 새 내용, 없으면 {gone} */
+  memoCheck?(scope: MemoScope, id: string, stamp: MemoStamp): Promise<MemoCheck>;
   /** 서비스 attach-or-start (와이어 v33, 옵셔널 — WsBackend 만, ticket background-service) — 같은 좌표가 이미 돌면 그것을
    *  돌려주고(started false) 없으면 띄운다. 동시에 불러도 하나만 뜬다 */
   serviceStart?(spec: ServiceSpec): Promise<ServiceInfo & { started: boolean }>;
@@ -569,6 +617,35 @@ export interface ThinBackend {
   /** 에이전트 상태 변경 구독 (와이어 v24 termAgent, 옵셔널 — WsBackend 만). 데몬이 attach 된 모든 세션에 방송하므로
    *  이 세션이 열지 않은 tmux 세션의 것도 온다 — 구독자가 tmux 세션 id 로 탭·카드·사이드바 행에 사영한다 */
   onTermAgent?(cb: (tmuxId: string, status: AgentStatus) => void): void;
+  /** 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42, 옵셔널 — WsBackend 만). 데몬은 셸 동사·git 인증 요청을 그 터미널을 연 창
+   *  가운데 메인 창(고정 > 그 카드의 마지막 포커스 > 남은 창, AFK 는 맨 뒤)으로 보낸다. winBind 는 이 연결이 속한 창 id(페이지마다
+   *  하나), winAfk 는 이 창의 입력 없음 상태 — 둘 다 데몬이 연결마다 잊으므로 WsBackend 가 기억해 재접속(attach 응답)마다 다시
+   *  보낸다. winFocus 는 창이 포커스를 되찾거나 포커스 상태에서 카드를 앞으로 꺼냈을 때 그 카드(터미널이면 tmux 세션 id, 아니면 null).
+   *  winPin 은 그 터미널의 고정을 이 창으로(on) / 이 창의 고정을 푼다(off). 응답 없는 알림이다 */
+  winBind?(window: string): void;
+  winAfk?(afk: boolean): void;
+  winFocus?(tmux: string | null): void;
+  winPin?(tmux: string, on: boolean): void;
+  /** 메인 창 표시 구독 (와이어 v42 mainWindow) — 이 세션이 연 터미널 카드마다 바뀔 때: windows 는 그 카드를 연 창 수(가려진 카드
+   *  포함), main 은 이 창이 메인인가, pinned 는 이 창에 고정됐는가 */
+  onMainWindow?(cb: (info: MainWindowInfo) => void): void;
+  /** 플러그인 main 런타임 (ticket plugin-main-renderer 2단계, 와이어 v43, 옵셔널 — WsBackend 만). 이 세션 데몬의 머신 단위다.
+   *  mainList 는 상태(켤 main 이 있는데 호스트가 없으면 데몬이 다시 띄운다), mainReload 는 다시 훑고 새로 띄우기(설치·제거·업데이트·
+   *  개발 폴더 변경 뒤), mainEnable 은 이 머신에서 켜고 끄기(그 머신에 붙은 모든 PC 에서 — 사용자 결정 2026-10-16), mainData 는 그
+   *  머신에 저장되는 storage·설정값 (설정의 get·all 은 저장값이 없으면 매니페스트 기본값, set 의 value null 은 삭제) */
+  mainList?(): Promise<MainHostState>;
+  mainReload?(): Promise<MainHostState>;
+  mainEnable?(id: string, on: boolean): Promise<MainHostState>;
+  mainData?(id: string, area: 'storage' | 'settings', op: 'get' | 'set' | 'all', key?: string, value?: unknown): Promise<unknown>;
+  /** 그 플러그인의 main 이 api.expose 한 함수를 부른다 (와이어 v44, 3단계) — 창의 renderer·화면 대신. activate 필터로 기다리던 main 은
+   *  이때 켜진다. 반환은 함수의 결과(undefined 는 null) */
+  mainCall?(id: string, iface: string, method: string, args: unknown[]): Promise<unknown>;
+  /** mainPlugins 사건 구독 — 상태가 바뀔 때와 attach 마다 (재접속 뒤 다시 묻는다) */
+  onMainPlugins?(cb: (s: MainHostState) => void): void;
+  /** mainSetting 사건 구독 — 그 머신의 설정값이 바뀌었다 (다른 PC 가 바꿨어도) */
+  onMainSetting?(cb: (id: string, key: string, value: unknown) => void): void;
+  /** 이 창이 공개한 인터페이스 목록 통째 (winIfaces, 응답 없는 알림) — 데몬이 연결마다 잊으므로 기억해 attach 마다 다시 보낸다 */
+  winIfaces?(list: IfaceDecl[]): void;
   /** 에이전트 훅 설치·제거 (와이어 v24, 옵셔널 — WsBackend 만) — 데몬 머신 홈의 에이전트 설정 파일(claude:
    *  ~/.claude/settings.json)에 superlite 항목만 병합·제거. 원격 세션이면 원격 홈. 반환 path 는 그 파일 */
   agentHooks?(agent: 'claude', action: 'install' | 'uninstall'): Promise<{ path: string; installed: boolean }>;

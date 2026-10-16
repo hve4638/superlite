@@ -7,6 +7,9 @@ role: PTY 터미널 — 생성·입출력·리사이즈·정리. 입력은 터�
 export fn owner_of(terms, tty, tmux_id?) -> attached_at? {
   role: 요청자(credential helper·셸 심) 좌표로 이 세션의 터미널 찾기 (와이어 v18) — tmux 세션 id 가 있으면 그것으로, 아니면 plain 셸의 tty 로. 같은 tmux 세션을 여러 탭이 보면 가장 늦게 붙은 것(attached_at — 터미널 id 는 프론트가 세션마다 매겨 세션 간 비교 불가)
 }
+export fn tmux_terms(terms) -> TmuxAt[] {
+  role: 이 세션에 붙어 있는 tmux 세션 id 와 붙은 시각 — 메인 창(mainwin)이 그 카드를 연 창을 센다
+}
 export fn tmux_id_of(terms, id) -> tmux_id? {
   role: 터미널 id 로 붙어 있는 tmux 세션 id (와이어 v21 termCwd) — plain 이거나 없는 터미널이면 None
 }

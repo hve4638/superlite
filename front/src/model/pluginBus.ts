@@ -70,7 +70,8 @@ export async function wakePlugins(filter: string, visible: (key: string) => bool
   if (loader === null) return;
   const jobs: Promise<void>[] = [];
   for (const rec of loader.list()) {
-    if (rec.status !== 'waiting' || !activateMatches(rec, filter) || !visible(rec.key)) continue;
+    // main 레코드(새 방식)는 창이 깨우지 않는다 — main 은 세션 머신에서 돈다 (ticket plugin-main-renderer 2단계)
+    if (rec.status !== 'waiting' || rec.main || !activateMatches(rec, filter) || !visible(rec.key)) continue;
     let p = waking.get(rec.key);
     if (p === undefined) {
       p = loader.activateOne(rec).finally(() => waking.delete(rec.key));

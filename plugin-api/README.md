@@ -6,6 +6,10 @@ superlite 플러그인 API 의 타입 선언. 런타임 코드는 없고 npm 에
 
 화면은 `api.views.register(id, { mount(el, ctx), unmount, files? })` 로 등록한다. `el` 은 Shadow DOM 안이라 플러그인 CSS 가 앱과 갈리고, `files` glob 에 맞는 파일을 열면 편집기 대신 그 뷰가 탭으로 뜬다. 같은 뷰가 탭·카드(`views.open(id, state, { as: 'card' })`)·사이드바 뷰릿(`api.sidebar.register`)에 들어간다. `template/csv-view/` 는 순수 DOM 예시(.csv 표), `template/vue-hello/` 는 Vue 예시다 — `import ... from 'vue'` 는 앱의 import map 이 앱 번들의 vue 로 잇는다.
 
+`plugin.json` 에 `"apiVersion": 2` 를 적으면 새 방식이다. `main` 은 창이 아니라 세션 머신(원격 세션이면 그 원격)의 node 에서 한 번 돌고 `MainApi` 를 받는다. 셸 동사(`verbs`)와 설정(`settings`)은 `plugin.json` 에 선언하고, main 은 `api.verbs.handle(name, run)` 으로 처리 함수만 붙인다. 화면 일은 창의 플러그인이 `api.expose` 로 공개한 함수를 main 이 `api.window` 로 찾아 부른다. `template/main-hello/` 와 짝 ui 플러그인 `template/main-hello-ui/` 가 예시다. apiVersion 이 없는 기존 방식 workspace 플러그인은 원격 머신에서 당분간 그대로 돌고, slcode 가 새 방식으로 옮긴 다음 판부터는 원격 머신에서 로드하지 않는다.
+
+새 방식의 창 쪽 코드는 격리된 iframe(`sandbox="allow-scripts"`)에서 돈다. `renderer` 는 창마다 하나 돌며 명령·사이드바·인터페이스 공개를 맡고(`RendererApi`), 화면은 `views` 에 뷰마다 진입 파일을 적어 그 파일의 `mount(el, ctx)` 가 카드·탭·사이드바마다 따로 돈다(`ViewCtx`). 둘은 변수를 함께 쓰지 못해 `views.post`·`ctx.post` 로 주고받고, 짝 main 은 `main.call` 로 부른다. api 의 함수는 모두 Promise 를 돌려준다. 진입 파일은 번들된 ESM 한 파일이어야 한다(상대 import 와 `vue` import map 은 없다). form 제출, alert, 새 창, `navigator.clipboard`, localStorage 는 iframe 안에서 동작하지 않는다. 화면 안에 넣은 서비스 웹(`webUrl()`)도 같은 제약을 받는다(목록과 대신 쓸 것은 `index.d.ts` 의 새 방식 절). `template/main-hello/` 의 `renderer.js`·`card.js` 가 예시다.
+
 타입을 쓰려면 플러그인의 package.json 에 이 폴더를 건다.
 
 ```json

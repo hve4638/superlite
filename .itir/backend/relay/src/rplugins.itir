@@ -3,13 +3,13 @@ import { claim, client, download, extract, send, Claim, Refuse } from './fetch'
 import { manifest_id, name_ok, parse_record, read_record, Kind, Record } from './source'
 import { command, walk_dir, write_tar, Entry, DONE_MARK } from './ssh'
 
-role: 원격 머신의 플러그인 설치 폴더 (ticket plugin-placement-local-remote, ws decision/plugin-architecture "플러그인 유형과 설치 위치") — workspace 플러그인은 세션 머신에 설치되고 그 머신의 세션에서만 켜진다. 원격의 설치 폴더는 데몬 설정 폴더와 같은 자리 `${XDG_CONFIG_HOME:-$HOME/.config}/<SLUG>/plugins/<id>/`(채널별)라 같은 채널의 superlite 는 어느 PC 에서 붙든 같은 폴더를 보고 그 원격에서는 한 벌만 돈다 (사용자 목표: 다른 PC 의 superlite 사이 버전·구성 불일치 제거). relay 가 ssh 로 목록·파일 읽기·놓기·제거·받기를 한다 — 와이어 변경 없음. 원격 명령은 `sh -s`(스크립트는 stdin) 또는 `sh -c '<스크립트>'`(stdin 은 tar) — 로그인 셸이 sh 계열이 아니어도 같은 문법. tar 를 받는 스크립트에는 역슬래시를 쓰지 않는다 (fish 의 작은따옴표가 `\\` 를 바꾼다). 테스트는 ssh 없이 이 머신의 sh 로 같은 스크립트를 돌린다 (host 이름이 XDG_CONFIG_HOME 을 고르고, `nonet-` 이면 PATH 에 curl·unzip 이 없다)
+role: 원격 머신의 플러그인 설치 폴더 (ticket plugin-placement-local-remote, ws decision/plugin-architecture "플러그인 유형과 설치 위치") — workspace 플러그인은 세션 머신에 설치되고 그 머신의 세션에서만 켜진다. 원격의 설치 폴더는 데몬 설정 폴더와 같은 자리 `${XDG_CONFIG_HOME:-$HOME/.config}/<SLUG>/plugins/<id>/`(채널별)라 같은 채널의 superlite 는 어느 PC 에서 붙든 같은 폴더를 보고 그 원격에서는 한 벌만 돈다 (사용자 목표: 다른 PC 의 superlite 사이 버전·구성 불일치 제거). relay 가 ssh 로 목록·파일 읽기·놓기·제거·받기를 한다 — 와이어 변경 없음. 원격 명령은 `sh -s`(스크립트는 stdin) 또는 `sh -c '<스크립트>'`(stdin 은 tar) — 로그인 셸이 sh 계열이 아니어도 같은 문법. tar 를 받는 스크립트에는 역슬래시를 쓰지 않는다 (fish 의 작은따옴표가 `\\` 를 바꾼다). 테스트는 ssh 없이 이 머신의 sh 로 같은 스크립트를 돌린다 (host 이름이 XDG_CONFIG_HOME 을 고르고, `nonet-` 이면 PATH 에 curl·unzip 이 없다) 원격 명령·종료 코드 도구(sq·remote·conn·failed·last_line·NO_TOOLS·NO_NET·NO_DIRECT)는 noderun(플러그인 main 런타임의 node 설치, ticket plugin-main-renderer 2단계)도 쓴다
 
 // 원격 스크립트의 약속 종료 코드 — 대상 없음(3), 받기 도구 curl·unzip 없음(90), 받기 접속 실패(91). ssh 자신의 실패는 255
 val MISSING
-val NO_TOOLS
-val NO_NET
-fn sq(s) -> quoted {
+export val NO_TOOLS
+export val NO_NET
+export fn sq(s) -> quoted {
   role: sh 작은따옴표 인용
 }
 fn root_line() -> line {
@@ -21,13 +21,16 @@ fn name_check(name) {
 export fn spot(host, rel) -> path {
   role: 원격 자리의 작업 키(fetch::claim) — `ssh:<host>/<플러그인 폴더 이름>[/<sub>]`. 설치·제거는 폴더 통째, 받기는 그 안의 sub — 서로 막는다 (원격의 $HOME 은 이 PC 가 모르므로 폴더 이름으로 맞춘다)
 }
-fn remote(host, script?) -> Command {
+export fn remote(host, script?) -> Command {
   role: 원격 명령 — script 가 없으면 `sh -s`, 있으면 `sh -c '<스크립트>'` (ssh::command, 테스트는 이 머신의 /bin/sh)
 }
-fn conn(host, out) -> out {
+export fn conn(host, out) -> out {
   role: ssh 접속 실패(255)는 사람이 읽는 사유로, 그 밖의 종료는 호출자가 본다
 }
-fn failed(out) -> reason {
+export fn last_line(bytes) -> line {
+  role: 출력의 마지막 비지 않은 줄 (사유 문장)
+}
+export fn failed(out) -> reason {
   role: stderr 마지막 줄, 없으면 종료 코드
 }
 fn run(host, script) -> out {
@@ -89,7 +92,7 @@ export fn copy(host, dir, tx) -> result {
   role: POST /plugins/copy — 이 PC 의 설치본(또는 개발 폴더)을 원격 설치 폴더에 (Install on <원격>). 출처 설치본은 기록의 files 와 기록만(원격 설치본도 같은 출처로 Update 된다), 그 밖은 `.fetch` 를 뺀 폴더 전체. 원격에 같은 id 가 있으면 같은 자리(같은 출처·repo·path, 또는 둘 다 기록 없음)일 때만 갈아 끼운다. 결과 {"id"}
 }
 // 직접 받기가 접속에 실패한 원격 — relay 가 도는 동안 다음 받기는 바로 이 PC 를 거친다 (원격 접속 제한 10초를 매번 기다리지 않게)
-val NO_DIRECT
+export val NO_DIRECT
 export class Job {
   role: 받기 한 건 — host·원격 플러그인 폴더(절대 경로)·sub·임시 이름 바탕·작업 자리(Claim)
 }
@@ -100,7 +103,7 @@ class Direct {
   role: 직접 받기 결과 (rust enum Done(manifest) | Fallback(사유, 접속 실패였는지) | Fail(사유))
 }
 fn direct_script(dir, sub, stem, url) -> script {
-  role: 원격이 직접 받는다 (sh -s) — curl·unzip 이 없으면 NO_TOOLS, HEAD·받기가 접속에 실패하면 NO_NET (HTTP 오류는 실패). 진행은 `T <전체>`(HEAD 의 Content-Length)·`P <받은 바이트>`(1초마다)·`X <푼 수> <전체>`, 끝은 `M` 줄 뒤 manifest.json. 받기·풀기는 `.fetch/` 에서 하고 다 푼 뒤 기존 sub 와 맞바꾼다 (fetch.rs 와 같다). unzip 은 zip 의 유닉스 모드(실행 비트)를 살리고 `../` 항목을 건너뛴다
+  role: 원격이 직접 받는다 (sh -s) — curl·unzip 이 없으면 NO_TOOLS, HEAD·받기가 접속에 실패하면 NO_NET (HTTP 오류는 실패). 진행은 `T <전체>`(HEAD 의 Content-Length)·`P <받은 바이트>`(1초마다)·`X <푼 수> <전체>`, 끝은 `M` 줄 뒤 manifest.json. 받기·풀기는 `.fetch/` 에서 하고 다 푼 뒤 기존 sub 와 맞바꾼다 (fetch.rs 와 같다). unzip 은 zip 의 유닉스 모드(실행 비트)를 살리고 `../` 항목을 건너뛴다. 임시 이름에 `$$` — 두 PC 가 같은 자리를 함께 받아도 서로의 파일을 지우지 않는다(잔여물은 한 시간 넘은 것만 다음 실행이 치우고, 맞바꾸기가 겹쳐 sub 안으로 들어간 새 폴더는 지운다). 1KB/s 미만이 60초면 끊는다
 }
 fn manifest_of(bytes) -> json
 fn direct(job, url, tx) -> Direct {

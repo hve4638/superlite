@@ -1,0 +1,21 @@
+import { MainWindowInfo, ThinBackend } from '../backend/types'
+import { ctx, viewOf } from './ctx'
+import { createEditors } from './editors'
+import { TerminalInstance } from './terminal'
+import { settings } from './settings'
+
+role: 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42) — 이 창(페이지)의 id·포커스·AFK 를 세션마다 그 데몬에 알리고, 데몬이 미는 터미널 카드의 메인 창 표시를 받는다. 데몬은 셸 동사·git 인증 요청을 그 터미널을 연 창 가운데 메인 창(고정 > 그 카드의 마지막 포커스 > 남은 창, AFK 는 맨 뒤 — backend/daemon/src/mainwin)으로 보낸다. 포커스는 창이 포커스를 되찾았을 때와 창이 포커스를 가진 상태에서 카드를 앞으로 꺼냈을 때(활성 세션의 활성 그룹 카드 — 터미널이면 tmux 세션 id, 아니면 null) 알린다. AFK 는 키·포인터 입력이 settings.mainWindow.afkMinutes 동안 없으면 켜지고 입력이 생기면 바로 꺼진다 — iframe(URL 탭·플러그인 뷰, Shadow DOM 안 포함) 안의 입력은 이 문서에 오지 않아 iframe 에 포커스가 있는 동안은 입력이 있는 것으로 본다. 입력 감시는 첫 세션이 만들어질 때 한 번 (모듈 최상위 부작용 없음). 표시는 상태 표시줄(활성 터미널 카드, 그 카드를 연 창이 둘 이상일 때만 — 사용자 결정 2026-10-16, 이 창이 AFK 면 · Away), 고정·해제는 상태 표시줄 클릭 메뉴와 카드 줄 우클릭 메뉴
+
+// 이 페이지의 창 id — 새로고침·복제 탭은 새 창 (sessionStorage 에 두면 복제 탭이 같은 id 를 가진다). 비보안 출처(http 웹 모드)에서도 되게 randomUUID 가 없으면 getRandomValues
+export val windowId
+// 이 창의 AFK (페이지 하나에 하나) — 세션마다의 모듈이 winAfk 로 알리고, 상태 표시줄이 'Away' 로 보인다 (사용자 결정 2026-10-16)
+export val afk
+export fn createMainWindow(backend, editorsM, terminals, isActive) -> MainWindow {
+  role: 세션 하나의 모듈 — backend.winBind(windowId)·onMainWindow 구독(info: tmux 세션 id → MainWindowInfo, reactive Map)·AFK 변화를 winAfk 로·앞 카드 변화와 창 focus 에 winFocus. pin(tmux, on) 은 winPin. 백엔드가 지원하지 않으면(mock·빈 세션) 빈 info 와 무동작 pin
+}
+export type MainWindow
+// 활성 세션의 메인 창 모듈 shim (상태 표시줄)
+export val mainWindow
+export fn pinMenuItems(mw, tmux?) -> MenuItem[] {
+  role: 고정 항목 둘 — Pin Main Connection(이 창에 고정돼 있지 않으면), Unpin Main Connection(이 창에 고정돼 있으면). tmux 가 없으면(plain) 비활성. 상태 표시줄 클릭 메뉴와 카드 우클릭 메뉴가 같이 쓴다
+}

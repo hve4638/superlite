@@ -27,6 +27,9 @@ export interface Settings {
   /** 터미널 git 의 superlite 자격 증명 연결 (ticket git-auth-link-toggle) — terminal 이 false 면 카드 모드와 무관하게 어느
    *  터미널의 git 도 저장 자격을 받지 못한다 (전역 우선, SCM 뷰 자체의 fetch·push 는 무관). SCM 뷰 헤더가 토글한다 */
   gitAuth: { terminal: boolean };
+  /** 메인 창 (ticket plugin-main-renderer) — 입력(키·포인터)이 afkMinutes 분 동안 없으면 이 창은 AFK 다. 데몬은 셸 동사·git 인증을
+   *  받을 창을 고를 때 AFK 창을 맨 뒤로 미룬다 (고정·마지막 포커스인 창은 그대로) */
+  mainWindow: { afkMinutes: number };
 }
 export type RestoreWindows = 'none' | 'one' | 'all';
 export type HtmlOpen = 'preview' | 'source';
@@ -38,6 +41,7 @@ export const DEFAULTS: Settings = {
   htmlOpen: 'preview',
   plugins: { disabled: [], devFolders: [], viaThisPc: [] },
   gitAuth: { terminal: true },
+  mainWindow: { afkMinutes: 30 },
 };
 
 function cloneDefaults(): Settings {
@@ -81,6 +85,8 @@ export function applySettingsText(text: string): void {
   };
   const ga = (raw as { gitAuth?: { terminal?: unknown } }).gitAuth;
   settings.gitAuth = { terminal: typeof ga?.terminal === 'boolean' ? ga.terminal : d.gitAuth.terminal };
+  const mw = (raw as { mainWindow?: { afkMinutes?: unknown } }).mainWindow?.afkMinutes;
+  settings.mainWindow = { afkMinutes: typeof mw === 'number' && mw > 0 ? mw : d.mainWindow.afkMinutes };
 }
 
 /** 기본값과 다른 항목만 담은 JSON 원문 — 저장 형태 */

@@ -336,6 +336,41 @@ pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<V
             std::fs::write(&path, &bytes).map_err(err)?;
             Ok(json!({"path": path.to_string_lossy()}))
         }
+        // 스티커 메모 (와이어 v41, ticket sticky-memo) — scope workspace 는 <root>/.superlite/memos, machine 은 이 머신
+        // 홈의 ~/.superlite/memos. createDir·delete 가 루트 상대 전용이라 홈 폴더를 다룰 수 없어 메모 폴더로 묶은 메서드를 따로 둔다
+        "memoList" | "memoWrite" | "memoDelete" | "memoCheck" => {
+            use superlite_common::memo;
+            let dir = match p["scope"].as_str() {
+                Some("workspace") => memo::workspace_dir(root),
+                Some("machine") => memo::machine_dir().ok_or("홈 폴더를 모른다")?,
+                s => return Err(format!("메모 scope 가 올바르지 않다: {s:?}")),
+            };
+            let id = p["id"].as_str().unwrap_or("");
+            match method {
+                "memoList" => Ok(json!(memo::list(&dir)
+                    .map_err(err)?
+                    .into_iter()
+                    .map(|m| json!({"id": m.id, "text": m.text, "mtime": m.mtime, "size": m.size}))
+                    .collect::<Vec<_>>())),
+                "memoWrite" => {
+                    let s = memo::write(&dir, id, p["text"].as_str().ok_or("text 필요")?).map_err(err)?;
+                    Ok(json!({"mtime": s.mtime, "size": s.size}))
+                }
+                // 바깥 변경 확인 — stat 만 보고 같으면 내용 없이 {same}
+                "memoCheck" => {
+                    let known = memo::Stamp { mtime: p["mtime"].as_u64().unwrap_or(0), size: p["size"].as_u64().unwrap_or(0) };
+                    Ok(match memo::check(&dir, id, known).map_err(err)? {
+                        memo::Check::Same => json!({"same": true}),
+                        memo::Check::Gone => json!({"gone": true}),
+                        memo::Check::Changed(m) => json!({"text": m.text, "mtime": m.mtime, "size": m.size}),
+                    })
+                }
+                _ => {
+                    memo::delete(&dir, id).map_err(err)?;
+                    Ok(Value::Null)
+                }
+            }
+        }
         "createFile" => {
             let path = safe_join(root, req_path(p)?)?;
             let _g = FS_LOCK.lock().await;

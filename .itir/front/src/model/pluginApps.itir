@@ -29,8 +29,11 @@ export fn readNdjson(res, progress) -> result {
 fn runFetch(host, dir, url, sub, progress) -> result {
   role: relay POST /plugins/fetch 를 readNdjson 으로 — 결과는 {manifest}(없으면 null). host 가 있으면 그 원격의 플러그인 폴더 (원격이 직접 받고 안 되면 이 PC 가 넘긴다), 그 원격이 settings.plugins.viaThisPc 에 있으면 via=local
 }
+export fn fetchFolder(machine, dir, url, sub, onProgress?) -> result {
+  role: 그 머신의 플러그인 폴더 dir 아래 sub 에 url 의 zip 을 받아 푼다(runFetch) — 같은 페이지 안 같은 `<머신>\n<dir>\n<sub>` 는 url 이 같으면 진행 중인 것에 합치고(fetching 맵, 진행 구독자 집합) 다르면 거부한다. 창의 api.folder.fetch 와 데몬의 `$fetch`(새 방식 main 의 folder.fetch, 와이어 v45)가 함께 쓴다
+}
 export fn createFolderApi(rec) -> PluginFolder {
-  role: api.folder (ticket plugin-fetch-deploy) — 레코드의 폴더. 폴더는 그 플러그인이 설치된 머신에 있다 (ticket plugin-placement-local-remote — 원격 설치본이면 relay 가 ssh 로). path 는 rec.dir, read 는 relay /plugins/file(&host, 404 → null), fetch 는 runFetch — 같은 페이지 안 같은 `<머신>\n<dir>\n<sub>` 는 진행 중인 것에 합친다(fetching 맵, 진행 구독자 집합) — 개발 폴더 플러그인이 받는 도중 재로드돼 다시 불러도 relay 409 를 보지 않게. deploy 는 올리지 않고 `<dir>/<sub>` (폴더가 이미 세션 머신에 있다), ui 플러그인은 throw (type workspace 안내)
+  role: api.folder (ticket plugin-fetch-deploy) — 레코드의 폴더. 폴더는 그 플러그인이 설치된 머신에 있다 (ticket plugin-placement-local-remote — 원격 설치본이면 relay 가 ssh 로). path 는 rec.dir, read 는 relay /plugins/file(&host, 404 → null), fetch 는 fetchFolder — 개발 폴더 플러그인이 받는 도중 재로드돼 다시 불러도 relay 409 를 보지 않게. deploy 는 올리지 않고 `<dir>/<sub>` (폴더가 이미 세션 머신에 있다), ui 플러그인은 throw (type workspace 안내)
 }
 export fn platform(s?) -> PluginPlatform {
   role: api.platform (ticket plugin-fetch-deploy) — s(기본 활성 세션)의 데몬 머신 {os, arch} (Rust std 표기). relay GET /plugins/platform — 로컬 세션은 host 없이(relay 머신), 원격은 ?host=(plugin.machineOf)

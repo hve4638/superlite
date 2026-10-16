@@ -36,7 +36,10 @@ import {
   type SessionTab,
 } from './sessions';
 import { dispatch, registerVerb, type VerbCtx } from './verbs';
+import { requestPluginCardClose } from './pluginViews';
 import { initPluginApps } from './pluginApps';
+import { handleMainRequest, initPluginMain } from './pluginMain';
+import { initPluginRenderer } from './pluginRenderer';
 import { initServices } from './services';
 import { bootActiveSession, subWindow } from './window';
 
@@ -132,6 +135,9 @@ async function handleRequest(
   params: unknown,
 ): Promise<unknown> {
   const p = (typeof params === 'object' && params !== null ? params : {}) as Record<string, unknown>;
+  // `$` 로 시작하면 데몬의 내부 요청 — 새 방식 플러그인 main 의 알림·인터페이스 호출·node 설치 (와이어 v43, model/pluginMain).
+  // 데몬이 셸 심의 `$` 이름은 막는다
+  if (method.startsWith('$')) return handleMainRequest(ctx, method, p);
   return dispatch(tab, ctx, method, p);
 }
 
@@ -474,26 +480,32 @@ registerVerb({
   name: 'card.close',
   help: 'Ask cards to close (marks [D]; the user confirms when visiting the card)',
   args: [
-    { name: 'target', kind: 'positional', variadic: true, help: TARGET_HELP },
+    { name: 'target', kind: 'positional', variadic: true, help: `${TARGET_HELP}, or a plugin card's tab id (plugin:…)` },
     { name: 'cwd', kind: 'option', value: 'dir', help: 'instead of targets: every card of this workspace sitting in that (deleted) folder' },
   ],
   async run(a, v) {
-    const be = cardBackend(v);
     const { ctx } = v;
     let ids: string[];
+    let plugin: string[] = [];
     if (a.cwd !== undefined) {
       const dead = resolveAgainst(v.cwd, a.cwd as string);
-      const list = await be.listTerminals();
+      const list = await cardBackend(v).listTerminals();
       ids = list.filter((t) => onDeadPath(t.cwd, dead)).map((t) => t.id);
       if (ids.length === 0) return `(그 폴더에 앉은 카드 없음: ${dead})`;
     } else {
       const targets = a.target as string[] | undefined;
       if (targets === undefined) throw new Error('missing <target...> or --cwd <dir>');
-      ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
+      // 플러그인 탭·카드는 그 뷰의 ctx.tabId 로 지목한다 — 터미널 목록이 아니라 이 창의 모든 세션에서 찾고, 카드 제어 백엔드가 없어도 된다
+      // (ticket plugin-card-open-after-close)
+      plugin = targets.filter((t) => t.startsWith('plugin:'));
+      const terms = targets.filter((t) => !t.startsWith('plugin:'));
+      if (terms.length > 0) cardBackend(v);
+      ids = await Promise.all(terms.map((t) => resolveCard(v, t)));
     }
     const reason = a.cwd !== undefined ? `워크트리가 삭제되었습니다: ${a.cwd}` : '에이전트가 닫기를 요청했습니다';
     for (const id of ids) await ctx.terminals.requestClose(id, reason);
-    return ids.map((id) => `close requested ${pubId(id)}`).join('\n');
+    for (const t of plugin) await requestPluginCardClose(t, reason);
+    return [...ids.map((id) => `close requested ${pubId(id)}`), ...plugin.map((t) => `close requested ${t}`)].join('\n');
   },
 });
 
@@ -571,6 +583,8 @@ registerVerb({
 // 부작용이 없다 — 내장 동사가 다 선 뒤 여기서 한 번, services 가 먼저 (pluginApps 가 그 이벤트를 구독한다)
 initServices();
 initPluginApps();
+initPluginMain();
+initPluginRenderer();
 
 /**
  * 바깥 식별자 (사용자 결정 2026-09-24) — 카드·에이전트의 id 는 셸 밖에서 `@N` 으로 보인다. tmux 의 `$N` 은 셸이 `$154` 를 `$1`+`54`

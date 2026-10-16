@@ -763,6 +763,7 @@ fn on_out(r: &Rec, message: Value, sessions: &Sessions) {
         "event": "serviceMessage", "plugin": plugin, "service": service, "unit": r.unit.as_str(), "owner": r.owner,
         "root": r.root.to_string_lossy(), "message": message,
     });
+    crate::pluginhost::service_message(&plugin, &msg); // 새 방식 플러그인의 main 도 듣는다 (services.onMessage)
     announce(sessions, r.unit, &r.root, msg.to_string());
 }
 
@@ -873,7 +874,7 @@ pub(crate) fn adopt_all(sessions: Sessions) {
 /// 로그인 셸 명령 — 터미널과 같은 PATH (ssh 로 뜬 원격 데몬의 환경은 최소라 그대로 물려주면 node 를 못 찾는다).
 /// unix 는 자기 프로세스 그룹의 리더로 띄운다 — 종료(terminate)를 그룹 전체에 보내야 셸 아래의 손자(`tsx` → `node` 등)까지
 /// 끝난다 (셸만 죽이면 손자가 남아 소켓을 계속 쥔다 — 스파이크 core 실측)
-fn shell(command: &str) -> tokio::process::Command {
+pub(crate) fn shell(command: &str) -> tokio::process::Command {
     #[cfg(unix)]
     let mut c = {
         let sh = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into());

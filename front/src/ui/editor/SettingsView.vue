@@ -7,7 +7,7 @@ import { saveSettings, settings, settingsEnabled, type HtmlOpen, type RestoreWin
 import { openSettingsJson } from '../../model/configfiles';
 import { inApp } from '../../model/window';
 import { loadPlugins, pluginsEnabled } from '../../model/plugin';
-import { pluginSettingValue, setPluginSetting, visibleSettingsSections, type PluginSettingsEntry } from '../../model/pluginViews';
+import { pluginSettingValue, setEntrySetting, visibleSettingsSections, type PluginSettingsEntry } from '../../model/pluginViews';
 import type { SettingItem } from '../../../../plugin-api';
 
 const enabled = settingsEnabled();
@@ -20,6 +20,16 @@ function setRestore(e: Event): void {
 function setHtmlOpen(e: Event): void {
   settings.htmlOpen = (e.target as HTMLSelectElement).value as HtmlOpen;
   void saveSettings();
+}
+
+// 메인 창 AFK (ticket plugin-main-renderer) — 0 이하·숫자 아님은 무시하고 입력란을 지금 값으로 되돌린다
+function setAfk(e: Event): void {
+  const el = e.target as HTMLInputElement;
+  const v = Number(el.value);
+  if (Number.isFinite(v) && v > 0) {
+    settings.mainWindow.afkMinutes = v;
+    void saveSettings();
+  } else el.value = String(settings.mainWindow.afkMinutes);
 }
 
 /** 줄 목록 ↔ textarea 본문 */
@@ -57,7 +67,7 @@ function pluginValue(entry: PluginSettingsEntry, it: SettingItem): string | numb
 function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): void {
   const el = e.target as HTMLInputElement | HTMLSelectElement;
   const v: unknown = it.type === 'boolean' ? (el as HTMLInputElement).checked : it.type === 'number' ? (el.value === '' ? undefined : Number(el.value)) : el.value;
-  void setPluginSetting(entry.pluginId, it.key, v);
+  void setEntrySetting(entry, it.key, v);
 }
 </script>
 
@@ -101,6 +111,16 @@ function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): 
         <option value="one">one — the last focused window</option>
         <option value="all">all — every window</option>
       </select>
+    </section>
+
+    <section>
+      <h2>Window: Away After</h2>
+      <p class="desc">
+        Minutes without keyboard or mouse input before this window counts as away. When several windows have the
+        same terminal open, shell commands (superlite open, card new …) and git credential prompts go to the main
+        window, and an away window is picked last. A pinned window or the window that last focused the card stays main.
+      </p>
+      <input class="num" type="number" min="1" :value="settings.mainWindow.afkMinutes" @change="setAfk($event)">
     </section>
 
     <section>
@@ -244,6 +264,20 @@ textarea:focus {
   outline: none;
 }
 .select:focus {
+  border-color: var(--vscode-focusBorder);
+}
+.num {
+  font: inherit;
+  width: 80px;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid var(--vscode-input-border);
+  border-radius: 2px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  outline: none;
+}
+.num:focus {
   border-color: var(--vscode-focusBorder);
 }
 .langs {

@@ -30,11 +30,11 @@ use crate::ssh::{self, Entry, DONE_MARK};
 
 /// 원격 스크립트의 약속 종료 코드 — 대상 없음, 받기 도구(curl·unzip) 없음, 받기 접속 실패 (ssh 자신의 실패는 255)
 const MISSING: i32 = 3;
-const NO_TOOLS: i32 = 90;
-const NO_NET: i32 = 91;
+pub(crate) const NO_TOOLS: i32 = 90;
+pub(crate) const NO_NET: i32 = 91;
 
 /// sh 작은따옴표 인용
-fn sq(s: &str) -> String {
+pub(crate) fn sq(s: &str) -> String {
     format!("'{}'", s.replace('\'', r"'\''"))
 }
 
@@ -58,7 +58,7 @@ pub fn spot(host: &str, rel: &str) -> PathBuf {
 }
 
 /// 원격 명령 — script 가 None 이면 `sh -s`(스크립트는 호출자가 stdin 으로), Some 이면 `sh -c '<스크립트>'`(stdin 은 tar)
-fn remote(host: &str, script: Option<&str>) -> Result<Command, String> {
+pub(crate) fn remote(host: &str, script: Option<&str>) -> Result<Command, String> {
     #[cfg(not(test))]
     {
         let mut c = ssh::command(host)?;
@@ -72,19 +72,19 @@ fn remote(host: &str, script: Option<&str>) -> Result<Command, String> {
     tests::local(host, script)
 }
 
-fn last_line(b: &[u8]) -> String {
+pub(crate) fn last_line(b: &[u8]) -> String {
     String::from_utf8_lossy(b).lines().rfind(|l| !l.trim().is_empty()).unwrap_or("").trim().to_string()
 }
 
 /// ssh 접속 실패(255)는 사람이 읽는 사유로, 그 밖의 종료는 호출자가 본다
-fn conn(host: &str, out: Output) -> Result<Output, String> {
+pub(crate) fn conn(host: &str, out: Output) -> Result<Output, String> {
     if out.status.code() == Some(255) {
         return Err(format!("{host} 에 접속하지 못했다: {}", last_line(&out.stderr)));
     }
     Ok(out)
 }
 
-fn failed(out: &Output) -> String {
+pub(crate) fn failed(out: &Output) -> String {
     let l = last_line(&out.stderr);
     if l.is_empty() {
         format!("원격 명령 실패 (exit {:?})", out.status.code())
@@ -449,7 +449,7 @@ pub async fn copy(host: &str, dir: &Path, tx: &Sender<String>) -> Result<Value, 
 // ---------------------------------------------------------------- 받기 (api.folder.fetch 의 원격 설치본)
 
 /// 직접 받기가 접속에 실패한 원격 — relay 가 도는 동안 다음 받기는 바로 이 PC 를 거친다 (원격 접속 제한 10초를 매번 기다리지 않게)
-static NO_DIRECT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
+pub(crate) static NO_DIRECT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
 /// 받기 한 건 — 원격 플러그인 폴더(절대 경로)·하위 폴더·작업 자리
 pub struct Job {
@@ -480,17 +480,21 @@ enum Direct {
 
 /// 직접 받기 스크립트 (sh -s) — curl·unzip 이 없으면 NO_TOOLS, 접속 실패면 NO_NET. 진행은 `T <전체>`·`P <받은 바이트>`(1초마다)·
 /// `X <푼 수> <전체>`, 끝은 `M` 줄 뒤 manifest.json. 받기·풀기는 `.fetch/` 에서 하고 다 푼 뒤 기존 sub 와 맞바꾼다 (fetch.rs 와 같다).
-/// unzip 은 zip 의 유닉스 모드(실행 비트)를 살리고 `../` 항목을 건너뛴다
+/// unzip 은 zip 의 유닉스 모드(실행 비트)를 살리고 `../` 항목을 건너뛴다. 임시 이름에 프로세스 번호(`$$`)를 붙인다 — 같은 원격의 같은
+/// 자리를 두 PC 가 함께 받을 때 서로의 파일을 지우지 않게 (relay 의 claim 은 한 relay 안에서만 막는다, sub_script·node 와 같은 꼴).
+/// 그래서 중단된 실행의 잔여물은 다음 실행이 한 시간 넘은 것만 치운다. 두 실행의 맞바꾸기가 겹쳐 새 폴더가 이미 놓인 sub 안으로
+/// 들어가면 지운다(먼저 놓은 쪽이 남는다). 1KB/s 미만이 60초 이어지면 받기를 끊는다
 fn direct_script(dir: &str, sub: &str, stem: &str, url: &str) -> String {
     format!(
         r#"D={dir}; S={sub}; B={stem}; U={url}
 [ -f "$D/plugin.json" ] || {{ echo "플러그인 폴더가 아니다: $D" >&2; exit 1; }}
 command -v curl >/dev/null 2>&1 && command -v unzip >/dev/null 2>&1 || exit {NO_TOOLS}
-F="$D/.fetch"; Z="$F/$B.zip"; X="$F/$B.d"; O="$F/$B.old"
+F="$D/.fetch"; Z="$F/$B.$$.zip"; X="$F/$B.d.$$"; O="$F/$B.old.$$"
 mkdir -p "$F" && rm -rf "$Z" "$X" "$O" || exit 1
+find "$F" -maxdepth 1 -name "$B.*" -mmin +60 -exec rm -rf {{}} + 2>/dev/null
 h=$(curl -sIL --connect-timeout 10 --max-time 30 "$U" 2>/dev/null) || {{ echo "원격에서 $U 에 닿지 못했다" >&2; exit {NO_NET}; }}
 echo "T $(printf '%s\n' "$h" | tr -d '\r' | awk 'tolower($1)=="content-length:" {{n=$2}} END {{print n}}')"
-curl -fsSL --connect-timeout 10 -o "$Z" "$U" &
+curl -fsSL --connect-timeout 10 --speed-time 60 --speed-limit 1024 -o "$Z" "$U" &
 c=$!
 while kill -0 $c 2>/dev/null; do echo "P $(wc -c < "$Z" 2>/dev/null | tr -d ' ')"; sleep 1; done
 wait $c; r=$?
@@ -504,6 +508,7 @@ echo "X $n $n"
 mkdir -p "$(dirname "$D/$S")" || exit 1
 if [ -e "$D/$S" ]; then mv "$D/$S" "$O" || {{ rm -rf "$X"; echo "기존 $S 를 비키지 못했다" >&2; exit 1; }}; fi
 if mv "$X" "$D/$S"; then rm -rf "$O"; else [ -e "$O" ] && mv "$O" "$D/$S"; echo "$S 에 놓지 못했다" >&2; exit 1; fi
+[ -e "$D/$S/${{X##*/}}" ] && rm -rf "$D/$S/${{X##*/}}"
 echo M
 cat "$D/$S/manifest.json" 2>/dev/null
 exit 0
@@ -649,7 +654,7 @@ pub async fn run_fetch(job: Job, url: String, this_pc: bool, tx: Sender<String>)
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     /// host 마다의 가짜 원격 — XDG_CONFIG_HOME 이 temp 아래 그 이름의 폴더. `nonet-` 으로 시작하면 PATH 에 curl·unzip 이 없다
@@ -657,7 +662,7 @@ mod tests {
         std::env::temp_dir().join(format!("superlite-rplug-{}-{host}", std::process::id()))
     }
 
-    pub(super) fn local(host: &str, script: Option<&str>) -> Result<Command, String> {
+    pub(crate) fn local(host: &str, script: Option<&str>) -> Result<Command, String> {
         let mut c = Command::new("/bin/sh"); // PATH 를 바꾸는 nonet- 원격에서도 찾게
         match script {
             None => c.arg("-s"),

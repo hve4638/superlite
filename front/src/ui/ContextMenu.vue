@@ -62,6 +62,17 @@ onBeforeUnmount(() => {
     >
       <template v-for="(item, i) in workbench.contextMenu.items" :key="i">
         <div v-if="item.separator" class="ctx-sep" />
+        <div v-else-if="item.swatches" class="ctx-swatches">
+          <button
+            v-for="s in item.swatches"
+            :key="s.color"
+            class="ctx-swatch"
+            :class="{ checked: s.checked }"
+            :title="s.title"
+            :style="{ background: s.color }"
+            @click="s.run(); closeContextMenu()"
+          />
+        </div>
         <div
           v-else
           class="ctx-item"
@@ -128,6 +139,27 @@ onBeforeUnmount(() => {
 }
 .ctx-item:not(.disabled):hover .ctx-kb {
   opacity: 1;
+}
+.ctx-swatches {
+  display: flex;
+  gap: 6px;
+  padding: 4px 10px;
+}
+.ctx-swatch {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 3px;
+  cursor: pointer;
+}
+.ctx-swatch.checked,
+.ctx-swatch:hover {
+  outline: 2px solid var(--vscode-menu-foreground);
+  outline-offset: 2px;
+}
+.ctx-swatch:hover:not(.checked) {
+  outline-color: var(--vscode-menu-separatorBackground);
 }
 .ctx-sep {
   height: 1px;

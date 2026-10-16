@@ -1,0 +1,58 @@
+import { IfaceDecl, MainHostState, ThinBackend } from '../backend/types'
+import { PluginApi, Severity } from '../../../plugin-api'
+import { machineOf, onPluginDeactivate, plugins, PluginRecord } from './plugin'
+import { activeSessionCtx, allSessionCtxs, sessions } from './sessions'
+import { SessionCtx } from './session'
+import { notifyFromPlugin, settingsSections, PluginSettingsEntry } from './pluginViews'
+import { fetchFolder, readNdjson } from './pluginApps'
+import { backendApiUrl } from './host'
+import { dismissNotification, errText, notify, notifyWithId } from './notifications'
+import { openFile } from './editors'
+import { settings } from './settings'
+
+role: 새 방식 플러그인의 main (ticket plugin-main-renderer 2단계, 와이어 v43) — plugin.json apiVersion 2 인 workspace 플러그인의 main 은 창이 아니라 세션 머신의 데몬이 node 하나에서 켠다 (backend/daemon/src/pluginhost.rs). 창이 맡는 것: 세션 연결마다 데몬의 mainPlugins 를 받아 머신별로 두고(mainStates) 그 머신의 main 레코드(plugin.ts rec.main)의 status·error·note 를 맞춘다. 매니페스트 settings 로 설정 탭의 절을 만든다(PluginSettingsEntry.store — 값은 그 머신, 다른 PC 가 바꾼 값도 mainSetting 으로 온다). 데몬이 창에 보내는 내부 요청 — `$node`(node 설치를 relay /runtime/node 에 맡긴다, "이 PC 를 거쳐 받기" 설정을 따른다)·`$notify`(main 의 알림)·`$iface`(main 이 부르는 공개 인터페이스)·`$fetch`(main 의 folder.fetch — pluginApps.fetchFolder, 와이어 v45). 창의 플러그인이 공개한 인터페이스(api.expose)를 세션 연결마다 winIfaces 로 알린다 — ui 플러그인은 모든 데몬, workspace 인스턴스는 그 머신의 데몬에만. 모듈 최상위 부작용 없음 — initPluginMain 은 host.ts 끝에서 (plugin 모듈 순환)
+
+// 머신('' 는 이 PC) → 그 머신 데몬의 main 런타임 상태
+export val mainStates
+fn sessionOn(machine) -> SessionCtx? {
+  role: 그 머신에 붙은 세션 하나 — 활성 세션이 그 머신이면 그것
+}
+fn apply() {
+  role: 데몬 상태를 그 머신의 main 레코드에 비춘다 (상태·오류·둘째 줄 설명), 설정 절을 맞춘다
+}
+fn syncSettings() {
+  role: main 레코드의 매니페스트 settings 마다 설정 절 하나 (store 는 mainData set), 레코드가 사라지면 절도 뺀다. 실행 중 오류여도 두고 매니페스트 오류(mainBad)만 뺀다 — 설정이 모자라 실패한 main 을 여기서 고친다
+}
+fn hook(session) {
+  role: 세션 연결 하나에 한 번 — onMainPlugins·onMainSetting 구독, winIfaces, mainList, 설정값 읽기. root 가 있는 세션만 잇고 머신은 그때 정한다
+}
+export fn onMainSettingChange(recKey, fn) -> unsubscribe {
+  role: 그 인스턴스의 설정값 변경 구독 (renderer 의 settings.onChange, 3단계) — 같은 머신의 세션이 여럿이면 같은 사건이 연결마다 와서 직전 값과 같으면 거른다
+}
+export fn setMainEnabled(rec, on) {
+  role: 새 방식 플러그인 켜고 끄기 — 그 머신 단위 (그 머신에 붙은 모든 PC 에서, 사용자 결정 2026-10-16)
+}
+export fn restartMain(machine) {
+  role: 그 머신의 main 을 다시 훑고 새로 띄운다 (mainReload)
+}
+export fn openMainLog(machine) {
+  role: 그 머신의 main 로그 파일을 편집기 탭으로 — 활성 세션이 그 머신일 때만 (파일은 그 머신에 있다)
+}
+export fn mainChanged(machine) {
+  role: 그 머신의 main 레코드가 바뀐 뒤(설치·제거·업데이트·개발 폴더 변경) 데몬도 다시 훑게 한다 — plugin.ts noteMains 가 부른다
+}
+export fn handleMainRequest(ctx, method, params) -> result {
+  role: 데몬의 내부 요청 — `$notify`·`$iface`·`$node`·`$fetch` (host.ts handleRequest 가 `$` 로 시작하는 method 를 넘긴다)
+}
+fn installNode(machine, params) {
+  role: relay POST /runtime/node — 진행 중 알림(고정)·완료·실패 알림. 실패는 데몬에 에러로 돌아간다
+}
+fn callExposed(machine, caller, iface, method, args) -> result {
+  role: 공개 인터페이스의 함수 호출 — 그 머신에서 보이는 것(ui 이거나 같은 머신), scope own 은 같은 플러그인만. undefined 는 null 로
+}
+export fn createExpose(rec) -> expose {
+  role: api.expose(name, impl, {scope}) — 공개하고 winIfaces 로 알린다. 반환은 거두기. 플러그인이 내려가면 함께 거둔다 (onPluginDeactivate)
+}
+export fn initPluginMain() {
+  role: host.ts 끝에서 한 번 — 세션 목록이 바뀌면 hook, 플러그인 목록을 새로 만들 때마다 apply (다시 로드하면 같은 키라도 레코드가 새로 생긴다)
+}

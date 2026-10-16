@@ -3,6 +3,8 @@
 
 use std::path::{Path, PathBuf};
 
+pub mod memo;
+
 /// 데몬 IPC 주소 — unix 는 unix socket 경로, Windows 는 named pipe 이름. `build` 는 데몬 빌드 식별
 /// (build_id) — 주소에 들어가므로 백엔드는 항상 제 빌드의 데몬에만 붙고, 빌드가 다른 상주 데몬은
 /// 제 주소에서 기존 클라이언트를 계속 섬기다 수명 규칙대로 자진 종료한다 (ticket update-compat).

@@ -90,7 +90,7 @@ export function appInfoOf(s: ServiceInfo): AppInfo {
 
 /** 같은 페이지 안에서 받는 중인 `<dir>\n<sub>` — 두 번째 호출은 진행 중인 것에 합친다. 개발 폴더 플러그인은 받는 도중
  *  재로드될 수 있는데(mtime 폴링), 새 인스턴스가 다시 불러도 relay 의 409(같은 자리 동시 받기 거부)를 보지 않게 */
-const fetching = new Map<string, { listeners: Set<(p: FetchProgress) => void>; done: Promise<{ manifest: unknown }> }>();
+const fetching = new Map<string, { url: string; listeners: Set<(p: FetchProgress) => void>; done: Promise<{ manifest: unknown }> }>();
 
 /** relay 의 NDJSON 작업 응답(POST /plugins/fetch·/plugins/github/*)을 읽는다 — {phase…} 진행 줄은 progress 로, 마지막 줄
  *  {ok: true, …} 가 결과, {error} 는 throw */
@@ -125,6 +125,27 @@ async function runFetch(host: string, dir: string, url: string, sub: string, pro
   return { manifest: r.manifest ?? null };
 }
 
+/** machine 의 플러그인 폴더 dir 아래 sub 에 url 의 zip 을 받아 푼다 — 같은 페이지에서 같은 자리를 같은 url 로 받는 중이면 거기
+ *  합치고, 다른 url 이면 거부한다 (앞 받기의 결과를 조용히 돌려주지 않게). 창의 api.folder.fetch 와 데몬의 `$fetch`(새 방식 main 의
+ *  folder.fetch, 와이어 v45)가 함께 쓴다 */
+export async function fetchFolder(machine: string, dir: string, url: string, sub: string, onProgress?: (p: FetchProgress) => void): Promise<{ manifest: unknown }> {
+  const key = `${machine}\n${dir}\n${sub}`;
+  let job = fetching.get(key);
+  if (job && job.url !== url) throw new Error(`${sub} is already being downloaded from ${job.url}`);
+  if (!job) {
+    const listeners = new Set<(p: FetchProgress) => void>();
+    const done = runFetch(machine, dir, url, sub, (p) => listeners.forEach((l) => l(p))).finally(() => fetching.delete(key));
+    job = { url, listeners, done };
+    fetching.set(key, job);
+  }
+  if (onProgress) job.listeners.add(onProgress);
+  try {
+    return await job.done;
+  } finally {
+    if (onProgress) job.listeners.delete(onProgress);
+  }
+}
+
 /** api.folder (ticket plugin-fetch-deploy) — 플러그인 레코드의 폴더. 폴더는 그 플러그인이 설치된 머신에 있다 (ticket
  *  plugin-placement-local-remote — 원격 설치본이면 relay 가 ssh 로 다룬다). deploy 는 올리지 않고 그 머신의 경로를 준다 */
 export function createFolderApi(rec: PluginRecord): PluginFolder {
@@ -139,23 +160,7 @@ export function createFolderApi(rec: PluginRecord): PluginFolder {
       if (!res.ok) throw new Error(`${rel}: ${await res.text()}`);
       return await res.text();
     },
-    async fetch(url, sub, opts) {
-      const key = `${rec.machine}\n${rec.dir}\n${sub}`;
-      let job = fetching.get(key);
-      if (!job) {
-        const listeners = new Set<(p: FetchProgress) => void>();
-        const done = runFetch(rec.machine, rec.dir, url, sub, (p) => listeners.forEach((l) => l(p))).finally(() => fetching.delete(key));
-        job = { listeners, done };
-        fetching.set(key, job);
-      }
-      const l = opts?.onProgress;
-      if (l) job.listeners.add(l);
-      try {
-        return await job.done;
-      } finally {
-        if (l) job.listeners.delete(l);
-      }
-    },
+    fetch: (url, sub, opts) => fetchFolder(rec.machine, rec.dir, url, sub, opts?.onProgress),
     async deploy(sub) {
       if (rec.type === 'ui') throw new Error(`plugin "${rec.id}" is a ui plugin — declare "type": "workspace" in plugin.json to put files on the session machine`);
       return `${rec.dir}/${sub}`;

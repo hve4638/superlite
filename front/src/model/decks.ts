@@ -447,8 +447,9 @@ export function createDecks(
   }
 
   /** card x (카드 목록) — 보존 card 는 확인창 뒤 보관소에서 제거 (데몬이 tmux 세션·owned 서비스를 끝내고 모든 자리에서 빠진다), 비보존은
-   *  확인 없이 이 자리에서 뺀다. 보관소가 없는 백엔드의 터미널은 종전 종료 경로. single card 의 card 바(토글로 연 것)의 x 는 그 탭 닫기 */
-  async function removeCard(groupId: number, hostTabId: string, cardId: string): Promise<void> {
+   *  확인 없이 이 자리에서 뺀다. 보관소가 없는 백엔드의 터미널은 종전 종료 경로. single card 의 card 바(토글로 연 것)의 x 는 그 탭 닫기.
+   *  confirmed 면 확인창을 건너뛴다 — 플러그인 card 닫기 요청의 삭제 버튼이 이미 확인이다 (pluginViews.requestPluginCardClose) */
+  async function removeCard(groupId: number, hostTabId: string, cardId: string, confirmed = false): Promise<void> {
     const host = editorsM.hostOf(hostTabId, groupId)?.tab;
     const c = host ? cardsOf(host).find((x) => x.id === cardId) : undefined;
     if (!host || !c) return;
@@ -460,7 +461,7 @@ export function createDecks(
     }
     const sid = sidOf(c);
     if (store.live && sid !== undefined && preserved(c) && store.cards.has(sid)) {
-      if (!(await confirmKill(c.kind === 'terminal' ? undefined : `'${c.name}' 카드를 정말 제거하시겠습니까?`))) return;
+      if (!confirmed && !(await confirmKill(c.kind === 'terminal' ? undefined : `'${c.name}' 카드를 정말 제거하시겠습니까?`))) return;
       try {
         await backend.storeCardRemove!(sid, 'close');
       } catch (e) {

@@ -78,6 +78,11 @@ pub(crate) fn ids(terms: &Terms) -> Vec<u64> {
     v
 }
 
+/// 이 세션에 붙어 있는 tmux 세션 id 와 붙은 시각 — 메인 창(mainwin)이 "그 카드를 연 창" 을 센다
+pub(crate) fn tmux_terms(terms: &Terms) -> Vec<(String, std::time::Instant)> {
+    terms.lock().unwrap().values().filter_map(|t| t.tmux_id.clone().map(|id| (id, t.attached_at))).collect()
+}
+
 /// 터미널 id 로 붙어 있는 tmux 세션 id (와이어 v21 termCwd) — plain 이거나 없는 터미널이면 None
 pub(crate) fn tmux_id_of(terms: &Terms, id: u64) -> Option<String> {
     terms.lock().unwrap().get(&id).and_then(|t| t.tmux_id.clone())
@@ -119,6 +124,7 @@ pub(crate) fn adopt(from: &Terms, from_id: u64, to: &Terms, to_id: u64, to_sink:
     }
     t.flow.reset();
     to.lock().unwrap().insert(to_id, t);
+    crate::mainwin::poke();
     Ok(())
 }
 
@@ -401,6 +407,7 @@ pub(crate) fn handle_term(
         }
         "disposeTerminal" => {
             if let Some(t) = terms.lock().unwrap().remove(&id) {
+                crate::mainwin::poke();
                 kill_term(t);
             }
         }
@@ -605,6 +612,7 @@ fn spawn_term(
         .lock()
         .unwrap()
         .insert(id, Term { input, master: pty.master, child, flow: flow.clone(), budget, route: route.clone(), detach, tty, tmux_id, attached_at: std::time::Instant::now() });
+    crate::mainwin::poke();
     let root_owned = root.to_path_buf();
     // WHY: portable-pty 의 reader 는 블로킹 — 전용 스레드에서 읽어 writer 채널로 넘긴다
     std::thread::spawn(move || {
@@ -635,6 +643,7 @@ fn spawn_term(
             (r.id, r.sink.clone(), r.terms.clone())
         };
         let removed = terms.lock().unwrap().remove(&id);
+        crate::mainwin::poke();
         // 자연 종료면 wait 가 exit code 를 준다 (이미 죽은 프로세스라 kill 은 무해).
         // dispose·회수 경로(맵에 없음)는 code 없이 — 프론트가 어차피 무시하는 termExit 다
         let code = removed.and_then(|mut t| {

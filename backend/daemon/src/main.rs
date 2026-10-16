@@ -48,6 +48,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 mod agent;
 mod clean;
 mod front;
+mod mainwin;
+mod pluginhost;
 mod proc;
 mod req;
 mod service;
@@ -77,6 +79,12 @@ struct Session {
     pending: front::Pending,
     /// 빠른 열기 파일 목록 캐시 (와이어 v12) — 세션 수명이라 재접속 뒤 첫 Ctrl+P 가 다시 걷지 않는다
     quick: req::QuickCache,
+    /// 지금 붙은 연결의 창 id (winBind, ticket plugin-main-renderer) — 메인 창(mainwin)이 세션을 창으로 묶는다.
+    /// 다른 창이 같은 세션을 이어받으면 그 창의 winBind 가 덮는다. None 은 창 id 를 보내지 않는 옛 프런트
+    window: Mutex<Option<String>>,
+    /// 이 연결의 창이 공개한 인터페이스 [{plugin, name, scope}] (winIfaces, ticket plugin-main-renderer 2단계) — main 이 창을 부를 때
+    /// pluginhost 가 본다. 창이 접속마다 통째로 다시 보낸다
+    ifaces: Mutex<Vec<Value>>,
 }
 
 type Sessions = Arc<Mutex<HashMap<String, Arc<Session>>>>;
@@ -350,6 +358,8 @@ async fn main() {
     // 살아 있는 서비스의 헬퍼에 붙는다 (와이어 v33) — 앞 데몬(다른 빌드 포함)이 띄운 것도 원장에서 제어 소켓을 읽어 인계받는다
     service::adopt_all(sessions.clone());
     store::init(sessions.clone());
+    mainwin::init(sessions.clone());
+    pluginhost::init(sessions.clone());
     let conns = Arc::new(AtomicUsize::new(0));
     let grace: u64 = std::env::var("SUPERLITE_GRACE_SECS")
         .ok()
@@ -627,34 +637,40 @@ fn ctty_from_proc_stat(stat: &str) -> Option<String> {
     (tty_nr != 0 && major == 136).then(|| format!("/dev/pts/{minor}"))
 }
 
-/// 요청자 좌표 해석 (와이어 v18) — tty 가 있으면 그 터미널을 지금 보고 있는(프론트 접속) 세션을 찾는다:
-/// tmux 방식이면 pane tty → tmux 세션 id → 그 세션에 붙은 터미널을 가진 세션, plain 이면 셸 tty 가 곧
-/// 터미널의 pty. 여럿이면(다중 attach) 가장 늦게 붙은 터미널의 세션. 없으면 SUPERLITE_SESSION 폴백.
-/// WHY: 세션 id 환경변수는 셸이 태어날 때 고정되는데 tmux 셸은 프론트·데몬 세션보다 오래 산다 —
-///      새로고침·다른 클라이언트의 이어받기 뒤엔 죽었거나 남의 세션을 가리킨다. sessions 락 아래에서
-///      terms 락을 잡지 않는다 — Arc 목록을 복사한 뒤 푼다.
+/// 요청자 좌표 해석 (와이어 v18) — tty 가 있으면 그 터미널의 메인 창을 고른다 (ticket plugin-main-renderer 1단계):
+/// tmux 방식이면 pane tty → tmux 세션 id → 그 카드를 연 창들 가운데 메인 창(mainwin — 고정 > 그 카드의 마지막 포커스 >
+/// 남은 창, AFK 는 맨 뒤)의 세션, plain 이면 셸 tty 가 곧 터미널의 pty 라 그 터미널을 가진 세션 하나. 그 터미널을 연 창이
+/// 없으면 SUPERLITE_SESSION 폴백.
+/// WHY: 종전에는 가장 늦게 붙은 창이었다 — 붙은 시각은 사용자가 그 창을 쓰는지와 관계가 없어, 여러 PC 가 같은 원격에
+///      붙으면 셸 동사와 git 인증이 보고 있지 않은 창으로 갔다. 세션 id 환경변수는 셸이 태어날 때 고정되는데 tmux 셸은
+///      프론트·데몬 세션보다 오래 산다 — 새로고침·다른 클라이언트의 이어받기 뒤엔 죽었거나 남의 세션을 가리켜 폴백일 뿐이다.
+///      sessions 락 아래에서 terms 락을 잡지 않는다 — Arc 목록을 복사한 뒤 푼다.
 /// 함께 돌려주는 tmux 세션 id 는 request 이벤트에 동봉된다 (와이어 v23) — 프론트의 에이전트 등록 단위
 fn resolve_requester(
     sessions: &Sessions,
     tty: Option<&str>,
     session: Option<&str>,
 ) -> Option<(Arc<Session>, Option<String>)> {
-    let all: Vec<Arc<Session>> = sessions.lock().unwrap().values().cloned().collect();
     let mut tmux_id = None;
     if let Some(tty) = tty {
         tmux_id = match crate::tmux::mode() {
             crate::tmux::Mode::Tmux { bin } => crate::tmux::session_of_pane(bin, tty),
             _ => None,
         };
-        let hit = all
-            .iter()
-            .filter(|s| matches!(&*s.sink.lock().unwrap(), SinkState::Attached(_)))
-            .filter_map(|s| term::owner_of(&s.terms, tty, tmux_id.as_deref()).map(|at| (at, s.clone())))
-            .max_by_key(|(at, _)| *at);
-        if let Some((_, s)) = hit {
+        let hit = match tmux_id.as_deref() {
+            Some(tid) => mainwin::main_for_tmux(sessions, tid),
+            None => {
+                let all: Vec<Arc<Session>> = sessions.lock().unwrap().values().cloned().collect();
+                all.into_iter()
+                    .filter(|s| matches!(&*s.sink.lock().unwrap(), SinkState::Attached(_)))
+                    .find(|s| term::owner_of(&s.terms, tty, None).is_some())
+            }
+        };
+        if let Some(s) = hit {
             return Some((s, tmux_id));
         }
     }
+    let all: Vec<Arc<Session>> = sessions.lock().unwrap().values().cloned().collect();
     session
         .and_then(|sid| all.into_iter().find(|s| s.id.as_deref() == Some(sid)))
         .map(|s| (s, tmux_id))
@@ -766,6 +782,8 @@ fn new_session(id: Option<String>, root: PathBuf, grace: Duration, tx: &Unbounde
         grace: Mutex::new(grace),
         pending: front::Pending::default(),
         quick: req::QuickCache::default(),
+        window: Mutex::new(None),
+        ifaces: Mutex::new(Vec::new()),
     }
 }
 
@@ -794,6 +812,8 @@ impl Drop for ConnCleanup {
     fn drop(&mut self) {
         // 이 연결이 주인인 서비스 연결(와이어 v33 serviceConnect)은 detach — 서비스는 산다
         service::drop_conns_of(&self.tx, &self.sessions);
+        // 창 구성이 바뀐다 — 메인 창 표시를 다시 계산 (30ms 뒤라 아래 detach 전환이 먼저 끝난다)
+        mainwin::poke();
         // 익명 세션은 터미널을 즉시 정리, 등록 세션은 detach 로 전환해
         // 재접속을 기다린다 (회수는 reaper 몫)
         let Some(s) = self.session.take() else { return };
@@ -910,6 +930,30 @@ async fn handle_conn(
                 tokio::spawn(async move {
                     let (tty, sid) = (p["tty"].as_str().map(str::to_string), p["session"].as_str().map(str::to_string));
                     let from_terminal = tty.is_some();
+                    let verb = p["method"].as_str().unwrap_or("");
+                    // `$` 로 시작하는 이름은 데몬이 창에 보내는 내부 요청이다 (pluginhost — $node·$notify·$iface·$fetch) — 셸이 흉내 내지 못하게
+                    if verb.starts_with('$') {
+                        let _ = tx.send(json!({"id": id, "error": format!("unknown verb: {verb}")}).to_string());
+                        return;
+                    }
+                    // 새 방식 플러그인의 main 동사 (ticket plugin-main-renderer 2단계) — 창을 거치지 않고 이 머신의 main 으로
+                    let argv: Vec<String> =
+                        p["params"]["args"].as_array().map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
+                    if let Some(r) = pluginhost::route(verb, &argv) {
+                        let tmux = tokio::task::spawn_blocking(move || match (crate::tmux::mode(), tty) {
+                            (crate::tmux::Mode::Tmux { bin }, Some(tty)) => crate::tmux::session_of_pane(bin, &tty),
+                            _ => None,
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        let msg = match pluginhost::run_verb(r, p["params"]["cwd"].as_str().unwrap_or(""), tmux).await {
+                            Ok(v) => json!({"id": id, "result": v}),
+                            Err(e) => json!({"id": id, "error": e}),
+                        };
+                        let _ = tx.send(msg.to_string());
+                        return;
+                    }
                     let s2 = sessions.clone();
                     let target = tokio::task::spawn_blocking(move || resolve_requester(&s2, tty.as_deref(), sid.as_deref()))
                         .await
@@ -1032,6 +1076,58 @@ async fn handle_conn(
                     };
                     let _ = tx.send(msg.to_string());
                 });
+            }
+            // 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42) — 프런트가 접속마다 winBind{window} 로 창 id 를 알리고,
+            // winFocus{tmux?}(창이 포커스를 되찾거나 포커스 상태에서 카드를 앞으로 꺼냄)·winAfk{afk}·winPin{tmux, on} 을 보낸다.
+            // attach 뒤에만 뜻이 있다 (relay 가 attach 줄 뒤에 보낸다). 응답은 id 가 있을 때만 {ok}
+            "winBind" | "winFocus" | "winAfk" | "winPin" => {
+                if let Some(s) = &cleanup.session {
+                    let p = &req["params"];
+                    match method.as_str() {
+                        "winBind" => {
+                            if let Some(w) = p["window"].as_str().filter(|w| !w.is_empty()) {
+                                mainwin::bind(s, w);
+                            }
+                        }
+                        "winFocus" => mainwin::focus(s, p["tmux"].as_str()),
+                        "winAfk" => mainwin::afk(s, p["afk"].as_bool().unwrap_or(false)),
+                        _ => {
+                            if let Some(t) = p["tmux"].as_str() {
+                                mainwin::pin(s, t, p["on"].as_bool().unwrap_or(false));
+                            }
+                        }
+                    }
+                }
+                if !req["id"].is_null() {
+                    let _ = tx.send(json!({"id": req["id"], "result": {"ok": true}}).to_string());
+                }
+            }
+            // 플러그인 main 런타임 (와이어 v43, ticket plugin-main-renderer 2단계) — mainList·mainReload·mainEnable{id,on}·
+            // mainData{id,area,op,key?,value?}, mainCall{id,iface,method,args}(와이어 v44, 3단계 — 창의 renderer·화면이 짝 main 이 공개한
+            // 함수를 부른다). 이 머신의 것이라 root 는 쓰지 않지만 attach 된 창만. 호스트 재기동·파일 IO·main 의 처리라 태스크
+            "mainList" | "mainReload" | "mainEnable" | "mainData" | "mainCall" => {
+                if session_root(&cleanup, &tx, &req["id"]).is_none() {
+                    continue;
+                }
+                let (id, params) = (req["id"].clone(), req["params"].clone());
+                let tx = tx.clone();
+                tokio::spawn(async move {
+                    let msg = match pluginhost::request(&method, &params).await {
+                        Ok(v) => json!({"id": id, "result": v}),
+                        Err(e) => json!({"id": id, "error": e}),
+                    };
+                    let _ = tx.send(msg.to_string());
+                });
+            }
+            // 창이 공개한 인터페이스 목록 통째 교체 (와이어 v43) — main 이 창을 부를 때 pluginhost 가 본다. 응답은 id 가 있을 때만
+            "winIfaces" => {
+                if let Some(s) = &cleanup.session {
+                    let list = req["params"]["list"].as_array().cloned().unwrap_or_default();
+                    *s.ifaces.lock().unwrap_or_else(|e| e.into_inner()) = list;
+                }
+                if !req["id"].is_null() {
+                    let _ = tx.send(json!({"id": req["id"], "result": {"ok": true}}).to_string());
+                }
             }
             // 프론트의 요청 응답 — 이 연결의 세션에서 대기 중인 요청자에게 회신
             "requestReply" => {

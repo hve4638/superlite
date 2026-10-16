@@ -27,6 +27,47 @@ export interface PluginManifest {
    *  services[].unit 의 "workspace" 와 뜻이 다르다 (이쪽은 설치 머신, unit 은 서비스 개수 단위).
    *  같은 id 의 이 PC 판과 원격 판이 한 페이지에 함께 로드될 수 있다 — 창 전체에서 하나뿐인 이름(customElements 등)을 등록하지 않는다 */
   type?: 'ui' | 'workspace';
+  /** 새 방식 (ticket plugin-main-renderer, 2단계). 2 면 workspace 플러그인의 `main` 을 창이 아니라 세션 머신의 node 에서 켠다 — 그 머신에
+   *  붙은 창이 몇 개든 한 번 (데몬이 node 프로세스 하나에 그 머신의 main 을 모두 띄운다, VS Code Extension Host 방식). main 은 MainModule
+   *  계약이고 MainApi 를 받는다. 동사(`verbs`)와 설정(`settings`)은 매니페스트에 선언한다. 없으면 기존 방식 — main 이 창에서 돈다.
+   *  `version` 은 플러그인 버전이라 이 구분에 쓰지 않는다. type 을 생략하면 workspace 다. `activate` 가 있으면 main 은 시작 때 켜지지 않고
+   *  선언한 동사가 처음 불릴 때 켜진다 */
+  apiVersion?: 2;
+  /** main 의 셸 동사 (apiVersion 2) — `superlite <이름>` 은 창을 거치지 않고 데몬이 그 머신의 main 으로 보낸다. 처리 함수는 main 이
+   *  `api.verbs.handle(name, run)` 으로 붙인다. 내장 동사의 이름(open·card·agent 등)과 겹치면 로드 오류다 */
+  verbs?: VerbDecl[];
+  /** 설정 절 (apiVersion 2) — 창이 이것으로 설정 탭의 폼을 그린다. 값은 세션 머신에 저장되어 그 머신에 붙은 PC 들이 같은 값을 본다.
+   *  main 은 settings.get·onChange 로 읽는다 */
+  settings?: SettingsSection;
+  /** 창 쪽 코드 (apiVersion 2, ticket plugin-main-renderer 3단계) — 창마다 보이지 않는 sandbox iframe 하나에서 RendererModule 의
+   *  activate(RendererApi) 를 부른다. 명령·사건·사이드바·인터페이스 공개(main 이 부른다)를 맡는다. 번들된 ESM 한 파일 (상대 import 없음) */
+  renderer?: string;
+  /** 화면 (apiVersion 2) — 뷰마다 진입 파일. 탭·카드·사이드바 자리마다 sandbox iframe 이 하나 생겨 그 파일의 ViewModule.mount 를
+   *  부른다. renderer 와는 메모리를 공유하지 않는다 (ViewCtx.post·onMessage ↔ RendererApi.views.post·onMessage) */
+  views?: ViewDecl[];
+}
+
+/** 매니페스트의 뷰 선언 (apiVersion 2) — id 는 views.open·sidebar.register 의 뷰 id, entry 는 플러그인 폴더 기준 ESM 한 파일.
+ *  title·icon·files 는 PluginViewDef 와 같다 */
+export interface ViewDecl {
+  id: string;
+  entry: string;
+  title?: string;
+  icon?: string;
+  files?: string[];
+}
+
+/** 매니페스트의 동사 선언 (apiVersion 2) — 사용법·인자 해석은 내장 동사와 같은 규칙 (VerbArg) */
+export interface VerbDecl {
+  name: string;
+  /** `superlite --help` 와 `<동사> --help` 의 한 줄 설명 */
+  help?: string;
+  /** 광고·보통·숨김 (기본 normal). advertise 는 --help 와 에이전트용 목록(agents.md)에, normal 은 --help 에만, hidden 은 어느 목록에도
+   *  없다 — `superlite <동사> --help` 로 직접 물으면 사용법은 보인다 */
+  visibility?: 'advertise' | 'normal' | 'hidden';
+  /** 에이전트용 설명 (advertise) — MCP 도구·SKILL.md 의 description 과 같은 역할 */
+  description?: string;
+  args?: VerbArg[];
 }
 
 export interface PluginAppDef {
@@ -280,7 +321,8 @@ export interface PluginViewCtx {
   /** 이 뷰의 세션 데몬 머신 OS·아키텍처 */
   platform(): Promise<PluginPlatform>;
   slot: ViewSlot;
-  /** 이 뷰가 든 탭·카드의 id — notify 의 card 대상, views.open 의 deck 자리 등에 쓴다. 사이드바는 null */
+  /** 이 뷰가 든 탭·카드의 id — notify 의 card 대상, views.open 의 opener, 내장 동사 card.close 의 대상
+   *  (`api.verbs.run('card.close', [ctx.tabId])` — [D] 표시와 삭제/거부 확인) 등에 쓴다. 사이드바는 null */
   tabId: string | null;
   /** 열 때 준 state (복원이면 저장돼 있던 것). 없으면 undefined */
   state: unknown;
@@ -328,12 +370,20 @@ export interface PluginViewDef {
 export interface OpenViewOpts {
   /** 기본 tab. card 는 덱 탭의 카드로 (ticket card-hierarchy 의 덱 모델 — 부모·자식이 아니라 덱 탭 + 카드) */
   as?: 'tab' | 'card';
-  /** 같은 뷰의 인스턴스 구분 — 같은 key 의 탭·카드가 이미 있으면 활성화만(state 가 주어지면 갱신). 없으면 뷰당 하나 */
+  /** 같은 뷰의 인스턴스 구분 — 같은 key 의 탭·카드가 이미 있으면 활성화만(state 가 주어지면 갱신). 숨긴 deck 의 보존 카드면 그 deck 을
+   *  다시 연다 (ticket plugin-card-reopen-hidden-deck). 없으면 뷰당 하나 */
   key?: string;
   /** as:'card' — 붙일 덱: 덱 탭 id('deck:N') 또는 덱 이름. 없으면 이 카드로 새 덱 탭을 만든다 */
   deck?: string;
-  /** as:'card' — 요청자 카드 id(동사 run 이 받은 VerbContext.tmux)가 앉은 탭·덱에 뒤에서(활성 카드·탭을 바꾸지 않고) 붙인다.
-   *  혼자 있는 터미널 탭이면 덱으로 감싼다. 그 카드가 이 창의 탭에 없으면 deck 규칙대로 (ticket slcode-bare-new) */
+  /** as:'card' — 이 카드를 여는 요청자: 터미널은 tmux id(동사 run 이 받은 VerbContext.tmux), 플러그인 카드는 자기 PluginViewCtx.tabId.
+   *  요청자 바로 다음 자리에(end 면 그 덱 맨 끝에) 조용히 — 보던 카드·탭을 바꾸지 않고 — 붙인다. 혼자 있는 탭이면 덱으로 감싼다. 요청자가
+   *  이 창에 없으면 deck 규칙대로. 요청자가 배경 세션에 있으면 그 세션에 연다 (ticket plugin-card-open-after-close) */
+  opener?: string;
+  /** opener 와 함께 — 요청자 바로 다음이 아니라 그 덱 맨 끝에 */
+  end?: boolean;
+  /** opener 와 함께 — 사용자가 그 순간 요청자 카드를 보고 있으면 새 카드를 보인다. 다른 카드를 보고 있으면 조용히 연다 */
+  focus?: boolean;
+  /** @deprecated opener 를 쓴다. `{opener: near, end: true}` 와 같다 (ticket slcode-bare-new — 옛 slcode 가 써서 남긴다) */
   near?: string;
   /** 새로 열리는 탭·카드의 제목 — 없으면 뷰의 title, 그것도 없으면 뷰 id */
   title?: string;
@@ -472,8 +522,9 @@ export interface PluginFolder {
   read(rel: string): Promise<string | null>;
   /** url(http·https, 리다이렉트를 따라간다)의 zip 을 받아 path/sub 에 푼다. 원격 설치본이면 원격이 직접 받고, 원격에 curl·unzip 이
    *  없거나 인터넷에 닿지 않으면 이 PC 가 받아 넘긴다. 기존 sub 는 다 푼 뒤에 통째로 교체된다 (실패하면 그대로).
-   *  유닉스 모드(실행 비트)는 유지되고, sub 밖을 가리키는 항목·심링크 항목이 있으면 거부한다. 같은 창에서 같은 sub 를 받는 중이면
-   *  그것에 합친다. 다른 창이 받는 중이면 거부. 완료 값은 풀린 폴더 최상위 manifest.json (없거나 JSON 이 아니면 null) */
+   *  유닉스 모드(실행 비트)는 유지되고, sub 밖을 가리키는 항목·심링크 항목이 있으면 거부한다. 같은 창에서 같은 sub 를 같은 url 로
+   *  받는 중이면 그것에 합치고, 다른 url 이면 거부한다. 다른 창이 받는 중이면 거부. 완료 값은 풀린 폴더 최상위 manifest.json (없거나
+   *  JSON 이 아니면 null) */
   fetch(url: string, sub: string, opts?: { onProgress?(p: FetchProgress): void }): Promise<{ manifest: unknown }>;
   /** 세션의 데몬 머신에서 쓸 path/sub 의 절대 경로 — 폴더가 이미 그 머신에 있어 path/sub 그대로다 (ticket plugin-placement-local-remote
    *  부터 올리지 않는다). ui 플러그인은 부를 수 없다 (throw — 세션 머신에 파일이 필요하면 type "workspace") */
@@ -576,6 +627,11 @@ export interface PluginApi {
   folder: PluginFolder;
   /** 세션의 데몬 머신(원격이면 원격) OS·아키텍처 (ticket plugin-fetch-deploy) */
   platform(): Promise<PluginPlatform>;
+  /** 함수 묶음을 공개한다 — 새 방식 플러그인의 main 이 `api.window.main()`·`api.window.all(iface)` 로 찾아 부른다 (ticket
+   *  plugin-main-renderer). main 쪽 이름은 `<이 플러그인 id>/<name>`. scope own 은 같은 플러그인의 main 만 부를 수 있다 (workspace
+   *  플러그인의 창 쪽 코드와 짝 main). 프로세스를 넘는 호출이라 인자와 반환값은 JSON 값이어야 한다. 반환은 거두기 함수이고, 플러그인이
+   *  내려가면 함께 거둔다 */
+  expose(name: string, impl: Record<string, (...args: never[]) => unknown>, opts?: { scope?: 'all' | 'own' }): () => void;
 }
 
 /** main.js 의 계약 — activate 는 필수, 반환값은 plugins.get 으로 다른 플러그인에 노출된다.
@@ -583,4 +639,181 @@ export interface PluginApi {
 export interface PluginModule {
   activate(api: PluginApi): unknown | Promise<unknown>;
   deactivate?(): void | Promise<void>;
+}
+
+// ---- 새 방식 main (ticket plugin-main-renderer 2단계, plugin.json apiVersion 2) — 세션 머신의 node 에서 도는 main 이 받는 api.
+//      창(화면)에 닿는 것은 알림과 창이 공개한 인터페이스 호출뿐이다. 카드 열기 등 화면 일은 창 쪽 코드가 공개한 인터페이스를 불러서 한다
+
+/** 창 하나 — call 은 그 창이 공개한 인터페이스(`<플러그인 id>/<이름>`)의 함수를 부른다. 창이 닫혔거나 거뒀으면 거부(reject) */
+export interface WindowRef {
+  readonly id: string;
+  call<T = unknown>(iface: string, method: string, ...args: unknown[]): Promise<T>;
+}
+
+/** api.window — 창 고르기. main 은 메인 창(그 단위에서 사용자가 쓰고 있는 창: 고정 > 마지막 포커스 > 남은 창, 입력 없는 창은 맨 뒤) */
+export interface MainWindows {
+  /** 메인 창 — unit.tmux 가 있으면 그 터미널(tmux 세션 id — 동사의 ctx.tmux)을 연 창 가운데, 없으면 이 머신에 붙은 창 전부 가운데.
+   *  창이 없으면 null */
+  main(unit?: { tmux?: string }): Promise<WindowRef | null>;
+  /** 그 인터페이스를 공개한 창 전부 (방송) */
+  all(iface: string): Promise<WindowRef[]>;
+}
+
+/** api.verbs (main) — 매니페스트에 선언한 동사에 처리 함수를 붙인다. run 은 어느 동사든 — 같은 머신의 main 동사는 바로, 그 밖(내장·창의
+ *  플러그인 동사)은 as.tmux 가 있으면 그 터미널을 연 창의 메인 창으로 보내고 그런 창이 없으면 실패한다(다른 워크스페이스 창으로
+ *  넘기지 않는다 — card.new 가 엉뚱한 곳에 열지 않게). as.tmux 가 없으면 이 머신의 메인 창 */
+export interface MainVerbs {
+  handle(name: string, run: (args: VerbArgs, ctx: VerbContext) => unknown | Promise<unknown>): void;
+  run(name: string, argv?: string[], as?: VerbContext): Promise<unknown>;
+}
+
+/** api.settings (main) — 값은 이 머신에 저장된다 (매니페스트 settings 의 default 가 기본값). 창의 설정 탭에서 바뀌면 onChange */
+export interface MainSettings {
+  get<T = unknown>(key: string): Promise<T | undefined>;
+  onChange(fn: (key: string, value: unknown) => void): () => void;
+}
+
+/** api.services (main) — 이 머신의 데몬에 직접. workspace·card 단위는 opts.root(워크스페이스 폴더 절대 경로)가 그 소속이다 (없으면 홈).
+ *  연결(connect·open)은 없다 — stdio 서비스는 send·onMessage 로 */
+export interface MainServiceOptions extends ServiceStartOptions {
+  root?: string;
+}
+export interface MainServices {
+  start(id: string, opts?: MainServiceOptions): Promise<ServiceInfo & { started: boolean }>;
+  stop(id: string, opts?: MainServiceOptions): Promise<void>;
+  list(): Promise<ServiceInfo[]>;
+  send(id: string, message: unknown, opts?: MainServiceOptions): Promise<void>;
+  onMessage(id: string, cb: (message: unknown) => void, opts?: MainServiceOptions): () => void;
+}
+
+/** api.expose (main) — 창의 renderer·화면이 `api.main.call(name, method, ...args)` 로 부를 함수 묶음. 같은 플러그인의 창 쪽 코드만
+ *  부른다. 인자·반환값은 JSON 값. 반환은 거두기 함수 (ticket plugin-main-renderer 3단계) */
+export type MainExpose = (name: string, impl: Record<string, (...args: never[]) => unknown>) => () => void;
+
+/** main 이 받는 api. proc·fs·folder·platform·services 는 이 머신에서 바로 처리한다 (세션을 고르지 않는다 — fs 의 상대 경로는 홈 기준,
+ *  fs.search 는 없다). storage 와 설정값은 이 머신에 저장되어 그 머신에 붙은 PC 들이 같은 값을 본다 */
+export interface MainApi {
+  /** 같은 머신의 다른 main 의 activate 반환값 */
+  plugins: { get<T = unknown>(id: string): T | undefined };
+  storage: PluginStorage;
+  settings: MainSettings;
+  verbs: MainVerbs;
+  /** 토스트 알림 — opts.tmux 가 있으면 그 터미널의 메인 창, 없으면 이 머신의 메인 창에 */
+  notify(severity: Severity, message: string, opts?: { tmux?: string }): void;
+  window: MainWindows;
+  proc: PluginProc;
+  fs: PluginFs;
+  /** fetch 는 이 머신의 메인 창이 relay 로 받는다 (창의 api.folder.fetch 와 같은 길 — 세션 머신이 직접 받고, 못 받거나 그 PC 가
+   *  "이 PC 를 거쳐 받기"면 그 PC 가 받아 넘긴다). 붙은 창이 없으면 60초까지 기다린 뒤 실패하고(그사이 플러그인이 꺼지면 받지 않는다),
+   *  한 건은 30분을 넘기면 실패한다. onProgress 는 불리지 않는다. 같은 sub·url 을 받는 중이면 그 결과를 함께 받고, 같은 sub 를 다른
+   *  url 로 받는 중이면 실패한다 */
+  folder: PluginFolder;
+  platform(): Promise<PluginPlatform>;
+  services: MainServices;
+  expose: MainExpose;
+}
+
+/** main 의 계약 (apiVersion 2) — activate 반환값은 같은 머신의 다른 main 이 plugins.get 으로 받는다. deactivate 는 런타임이 내려갈 때 */
+export interface MainModule {
+  activate(api: MainApi): unknown | Promise<unknown>;
+  deactivate?(): void | Promise<void>;
+}
+
+// ---- 새 방식 renderer·화면 (ticket plugin-main-renderer 3단계, 사용자 확정 2026-10-16 — 화면 코드는 파일을 나눈다). 둘 다 창의 sandbox
+//      iframe (`sandbox="allow-scripts"`, 출처 null) 에서 돈다 — 창의 변수·세션 연결·relay·Tauri 에 닿지 못하고 창과는 메시지로만
+//      주고받는다. 그래서 api 의 함수는 모두 Promise 를 돌려준다 (해제 함수를 돌려주는 등록 — events.on·expose·onMessage·onChange 류 —
+//      만 바로 해제 함수를 준다). 함수 인자(콜백)는 넘길 수 있고, 나머지 인자·반환값은 복제할 수 있는 값이어야 한다.
+//      키: renderer·화면이 preventDefault 하지 않은 키 가운데 창의 단축키는 창이 실행한다 (iframe 안 기본 동작은 막힌다). 창
+//      단축키를 화면이 쓰려면 document 나 요소의 keydown 에서 막는다 — window 리스너는 창의 것보다 늦게 불려 막지 못한다. 안에 든
+//      iframe 은 같은 꼴의 {t: 'key', key, code, ctrlKey, shiftKey, altKey, metaKey} 를 parent 로 보내면 된다.
+//      테마: 창의 CSS 변수(--vscode-* 등)와 본문 글꼴이 iframe 에 있다. 파일: 진입 파일은 창이 플러그인 폴더에서 대신 읽어 넘긴다 —
+//      다른 파일은 folder.read. 안 되는 것: form 제출(submit 이 일어나지 않는다 — click·keydown 으로), alert·confirm·prompt, 새 창과
+//      target=_blank 링크(views.open 이나 open 동사로), navigator.clipboard(거부된다 — document.execCommand('copy') 는 된다),
+//      localStorage·쿠키(출처 null — storage 를 쓴다). 중첩 iframe(서비스 웹 등)도 sandbox 를 물려받는다. 화면 iframe 은 DOM 에서
+//      옮겨지면(탭 순서 바꾸기·분할) 다시 로드되어 mount 가 그때의 state 로 다시 불린다.
+//      화면 안에 서비스 웹(ServiceConnection.webUrl)을 iframe 으로 넣으면 그 문서도 출처가 null 이다 (4단계). relay 의 /svc 응답은
+//      모든 출처가 읽을 수 있어(Access-Control-Allow-Origin: *) 상대 경로의 module 스크립트·CSS·웹 글꼴과 단순 fetch(GET·HEAD, form·text
+//      본문 POST)는 된다 — JSON 본문·사용자 헤더처럼 preflight 가 생기는 fetch 는 서비스가 OPTIONS 에 Allow-Methods·Allow-Headers 로
+//      답해야 한다(relay 는 OPTIONS 도 서비스로 넘긴다). 서비스 웹이
+//      못 쓰는 것: localStorage·sessionStorage·IndexedDB·쿠키(SecurityError — 서버 쪽에 두거나 메모리로), navigator.clipboard(execCommand
+//      로), X-Frame-Options·frame-ancestors·Cross-Origin-Resource-Policy 응답 헤더(걸면 뜨지 않는다). 서비스 웹의 WebSocket 은
+//      Origin: null 로 온다 — Origin 을 검사하는 서버는 막는다
+
+/** 바로 해제 함수를 주는 등록의 이름 — Async 가 감싸지 않는다 */
+type SubscribeName = 'on' | 'onMessage' | 'onData' | 'onClose' | 'onChange' | 'expose';
+/** Promise 로 감싼 꼴 — sandbox 의 api 는 창에 메시지를 보내고 답을 기다린다 (등록은 해제 함수를 바로 준다) */
+type Async<T> = {
+  [K in keyof T]: K extends SubscribeName ? T[K]
+    : T[K] extends (...a: infer A) => infer R ? (...a: A) => R extends Promise<unknown> ? R : Promise<R> : T[K] extends object ? Async<T[K]> : T[K];
+};
+
+/** renderer 가 받는 api — ui 플러그인 api 와 같은 이름이되 모두 비동기. 없는 것: plugins.get(다른 플러그인 코드의 메모리 — 공개
+ *  인터페이스로 주고받는다), views.register(매니페스트 views), verbs.register(매니페스트 verbs — main 이 처리), settings.register(매니페스트
+ *  settings). storage·settings 값은 세션 머신에 있다 (main 과 같은 값). folder 의 경로 인자는 플러그인 폴더 안만 */
+export interface RendererApi {
+  storage: Async<PluginStorage>;
+  notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): Promise<void>;
+  fs: Async<PluginFs>;
+  editor: Async<PluginEditor>;
+  events: PluginEvents;
+  views: {
+    open(id: string, state?: unknown, opts?: OpenViewOpts): Promise<void>;
+    openFor(path: string): Promise<boolean>;
+    /** 떠 있는 화면에 메시지 — tabId 가 있으면 그 탭·카드의 화면에만 (ViewCtx.onMessage) */
+    post(message: unknown, tabId?: string): Promise<void>;
+    /** 화면이 보낸 메시지 (ViewCtx.post) — from 은 보낸 화면 */
+    onMessage(cb: (message: unknown, from: { tabId: string | null; viewId: string; slot: ViewSlot }) => void): () => void;
+  };
+  /** item.view 는 매니페스트 views 의 id */
+  sidebar: Async<PluginSidebar>;
+  settings: { get<T = unknown>(key: string): Promise<T | undefined>; onChange(fn: (key: string, value: unknown) => void): () => void };
+  verbs: { run(name: string, argv?: string[], as?: VerbContext): Promise<unknown> };
+  apps: Async<PluginApps>;
+  services: Async<PluginServices>;
+  proc: PluginProc;
+  commands: Async<PluginCommands>;
+  folder: Async<PluginFolder>;
+  platform(): Promise<PluginPlatform>;
+  /** main 이 window.main()·all(iface) 로 부를 함수 묶음 — PluginApi.expose 와 같다 (scope own 이면 짝 main 만) */
+  expose(name: string, impl: Record<string, (...args: never[]) => unknown>, opts?: { scope?: 'all' | 'own' }): () => void;
+  /** 짝 main 이 api.expose(name, …) 한 함수를 부른다. main 이 activate 필터로 기다리고 있으면 이때 켜진다 */
+  main: { call<T = unknown>(name: string, method: string, ...args: unknown[]): Promise<T> };
+}
+
+/** renderer 진입 파일의 계약 — deactivate 는 renderer 가 내려갈 때 (다시 로드·끄기) */
+export interface RendererModule {
+  activate(api: RendererApi): unknown | Promise<unknown>;
+  deactivate?(): void | Promise<void>;
+}
+
+/** 화면이 받는 ctx — PluginViewCtx 와 같은 멤버(그 자리의 세션에 묶인 fs·proc·services·folder·platform, set*, shared)를 비동기로, 그리고
+ *  알림·짝 main 호출·renderer 와의 메시지 */
+export interface ViewCtx {
+  fs: Async<PluginFs>;
+  proc: PluginProc;
+  services: Async<PluginServices>;
+  folder: Async<PluginFolder>;
+  platform(): Promise<PluginPlatform>;
+  slot: ViewSlot;
+  tabId: string | null;
+  card: string | null;
+  state: unknown;
+  setState(state: unknown): Promise<void>;
+  setTitle(title: string): Promise<void>;
+  setIcon(codicon: string): Promise<void>;
+  setBadge(badge: string | number | null): Promise<void>;
+  shared: Async<SharedState> | null;
+  notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): Promise<void>;
+  main: { call<T = unknown>(name: string, method: string, ...args: unknown[]): Promise<T> };
+  /** renderer 에 메시지 (RendererApi.views.onMessage) — renderer 가 없으면 버려진다 */
+  post(message: unknown): Promise<void>;
+  /** renderer 가 views.post 로 보낸 메시지 */
+  onMessage(cb: (message: unknown) => void): () => void;
+}
+
+/** 화면 진입 파일의 계약 — el 은 iframe 문서의 빈 요소 (높이 100%). unmount 는 다시 로드로 바뀔 때 불린다 — 자리가 사라질 때는 iframe 이
+ *  함께 사라져 불리지 않을 수 있다 (창이 그 화면의 구독·연결을 정리한다) */
+export interface ViewModule {
+  mount(el: HTMLElement, ctx: ViewCtx): void | Promise<void>;
+  unmount?(el: HTMLElement): void | Promise<void>;
 }

@@ -2,7 +2,7 @@
  * WsBackend — 백엔드(backend/)의 /ws 에 붙는 ThinBackend 구현. 백엔드가 데몬으로 중계한다.
  *
  * 프로토콜: {id,method,params} 요청/응답 (JSON, 대형 readFile 응답은 바이너리 payload 프레임) +
- * 이벤트 프레임 {event,…} — connectStage·fsChanges·request·termData·termTmux·termAgent(v24)·termInputAck·termExit.
+ * 이벤트 프레임 {event,…} — connectStage·fsChanges·request·termData·termTmux·termAgent(v24)·mainWindow(v42)·mainPlugins·mainSetting(v43)·termInputAck·termExit.
  * 프론트·relay·데몬은 한 빌드로 배포되고 데몬 IPC 주소가 데몬 빌드 해시로 갈려 빌드 불일치 자체가
  * 막힌다 (backend/common socket_path) — 메서드 목록의 TS 사영은 ./types.ts 의 ThinBackend, rust
  * 쪽은 backend/daemon/src.
@@ -14,8 +14,8 @@
  * 끊기는 순간 진행 중이던 요청만 실패한다 (실행 여부 불명 — 네트워크 실패의 본질).
  */
 import type {
-  AgentInfo, AgentStatus,
-  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, ProcResult, QuickOpenResult, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  AgentInfo, AgentStatus, IfaceDecl, MainHostState, MainWindowInfo,
+  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, MemoCheck, MemoFile, MemoScope, MemoStamp, ProcResult, QuickOpenResult, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
 } from './types';
 
 interface Pending {
@@ -76,6 +76,13 @@ export class WsBackend implements ThinBackend {
   private termTmuxHandlers = new Map<number, (info: { id: string; name: string } | null, error?: string) => void>();
   private terminalModeHandler: ((mode: TerminalMode, error: string | null) => void) | null = null;
   private termAgentHandler: ((tmuxId: string, status: AgentStatus) => void) | null = null;
+  private mainWindowHandler: ((info: MainWindowInfo) => void) | null = null;
+  /** 메인 창 (와이어 v42) — 데몬이 연결마다 잊는 이 창의 id·AFK. attach 응답마다 다시 보낸다 */
+  private win: { window: string | null; afk: boolean } = { window: null, afk: false };
+  /** 플러그인 main 런타임 (와이어 v43) — 공개 인터페이스는 데몬이 연결마다 잊어 attach 응답마다 다시 보낸다 */
+  private ifaces: IfaceDecl[] | null = null;
+  private mainPluginsHandler: ((s: MainHostState) => void) | null = null;
+  private mainSettingHandler: ((id: string, key: string, value: unknown) => void) | null = null;
   private serviceEventHandler: ((ev: ServiceEvent) => void) | null = null;
   private storeEventHandler: ((ev: StoreEvent) => void) | null = null;
   /** 이 백엔드가 연 서비스 연결 (와이어 v33) — 백엔드 연결이 끊기면 전부 closed 로 알린다 */
@@ -237,6 +244,23 @@ export class WsBackend implements ThinBackend {
         }
         return;
       }
+      if (msg.event === 'mainWindow') {
+        // 와이어 v42: 이 세션이 연 터미널 카드의 메인 창 표시 — 바뀔 때만 온다 (winBind 마다 전부 다시)
+        if (typeof msg.tmux === 'string') {
+          this.mainWindowHandler?.({ tmux: msg.tmux, windows: Number(msg.windows) || 0, main: msg.main === true, pinned: msg.pinned === true });
+        }
+        return;
+      }
+      if (msg.event === 'mainPlugins') {
+        // 와이어 v43: 이 데몬 머신의 플러그인 main 런타임 상태 — 바뀔 때만 온다
+        const { event: _e, ...st } = msg;
+        this.mainPluginsHandler?.(st as MainHostState);
+        return;
+      }
+      if (msg.event === 'mainSetting') {
+        if (typeof msg.id === 'string' && typeof msg.key === 'string') this.mainSettingHandler?.(msg.id, msg.key, msg.value);
+        return;
+      }
       if (msg.event === 'serviceState' || msg.event === 'serviceMessage') {
         // 와이어 v33: 서비스 상태·메시지 — 이 세션에 보이는 서비스만 온다 (machine 은 전부, 그 밖은 이 root)
         if (typeof msg.plugin === 'string' && typeof msg.service === 'string') {
@@ -286,6 +310,17 @@ export class WsBackend implements ThinBackend {
         if (t && typeof t.mode === 'string') this.terminalModeHandler?.(t.mode, typeof t.error === 'string' ? t.error : null);
         // attach 마다 (재접속 포함) — 데몬은 끊긴 프런트의 open 을 비웠고 그사이 알림을 놓쳤다. 보관소 구독자가 snapshot·open 을 다시 보낸다
         this.storeEventHandler?.({ type: 'resync' });
+        // 메인 창 (와이어 v42) — 데몬은 연결이 끊기면 이 창을 잊는다. 창 id·AFK 를 다시 알린다
+        if (this.win.window !== null) {
+          this.send({ method: 'winBind', params: { window: this.win.window } });
+          if (this.win.afk) this.send({ method: 'winAfk', params: { afk: true } });
+        }
+        // 플러그인 main (와이어 v43) — 공개 인터페이스를 다시 알리고, 데몬이 바뀌었을 수 있으니 상태를 다시 묻는다
+        if (this.ifaces !== null) this.send({ method: 'winIfaces', params: { list: this.ifaces } });
+        if (this.mainPluginsHandler !== null) {
+          const h = this.mainPluginsHandler;
+          this.call<MainHostState>('mainList').then(h, () => {}); // 옛 데몬은 모르는 메서드 — 조용히
+        }
         // terms (와이어 v22): 데몬 세션에 이미 살아 있는 터미널 id. 같은 session id 로 새 페이지가 붙으면(창
         // 새로고침·세션 탭 창 분리) 이 인스턴스의 카운터는 1 부터라 옛 PTY 번호와 겹친다 — 데몬은 같은 번호의
         // createTerminal 을 받지 않으므로 새 탭이 옛 PTY(다른 tmux 세션)에 묶여 입력이 엉뚱한 셸로 들어갔다
@@ -644,6 +679,18 @@ export class WsBackend implements ThinBackend {
     const r = await this.call<{ path: string }>('pasteImage', { name, content });
     return r.path;
   }
+  memoList(scope: MemoScope): Promise<MemoFile[]> {
+    return this.call('memoList', { scope });
+  }
+  memoWrite(scope: MemoScope, id: string, text: string): Promise<MemoStamp> {
+    return this.call('memoWrite', { scope, id, text });
+  }
+  memoDelete(scope: MemoScope, id: string): Promise<void> {
+    return this.call('memoDelete', { scope, id });
+  }
+  memoCheck(scope: MemoScope, id: string, stamp: MemoStamp): Promise<MemoCheck> {
+    return this.call('memoCheck', { scope, id, mtime: stamp.mtime, size: stamp.size });
+  }
   killTerminal(id: string): Promise<void> {
     return this.call('killTerminal', { id });
   }
@@ -674,6 +721,51 @@ export class WsBackend implements ThinBackend {
   }
   onTermAgent(cb: (tmuxId: string, status: AgentStatus) => void): void {
     this.termAgentHandler = cb;
+  }
+  // 메인 창 (와이어 v42) — 연결 전·끊김 중에는 큐에 쌓지 않는다. 창 id·AFK 는 attach 응답 때 다시 보내고, 포커스·고정은 지난 일이다
+  winBind(window: string): void {
+    this.win.window = window;
+    if (this.opened) this.send({ method: 'winBind', params: { window } });
+  }
+  winAfk(afk: boolean): void {
+    this.win.afk = afk;
+    if (this.opened && this.win.window !== null) this.send({ method: 'winAfk', params: { afk } });
+  }
+  winFocus(tmux: string | null): void {
+    if (this.opened) this.send({ method: 'winFocus', params: { tmux } });
+  }
+  winPin(tmux: string, on: boolean): void {
+    if (this.opened) this.send({ method: 'winPin', params: { tmux, on } });
+  }
+  onMainWindow(cb: (info: MainWindowInfo) => void): void {
+    this.mainWindowHandler = cb;
+  }
+  // 플러그인 main 런타임 (와이어 v43)
+  mainList(): Promise<MainHostState> {
+    return this.call('mainList');
+  }
+  mainReload(): Promise<MainHostState> {
+    return this.call('mainReload');
+  }
+  mainEnable(id: string, on: boolean): Promise<MainHostState> {
+    return this.call('mainEnable', { id, on });
+  }
+  mainData(id: string, area: 'storage' | 'settings', op: 'get' | 'set' | 'all', key?: string, value?: unknown): Promise<unknown> {
+    return this.call('mainData', { id, area, op, key, value: value === undefined ? null : value });
+  }
+  // 와이어 v44
+  mainCall(id: string, iface: string, method: string, args: unknown[]): Promise<unknown> {
+    return this.call('mainCall', { id, iface, method, args });
+  }
+  onMainPlugins(cb: (s: MainHostState) => void): void {
+    this.mainPluginsHandler = cb;
+  }
+  onMainSetting(cb: (id: string, key: string, value: unknown) => void): void {
+    this.mainSettingHandler = cb;
+  }
+  winIfaces(list: IfaceDecl[]): void {
+    this.ifaces = list;
+    if (this.opened) this.send({ method: 'winIfaces', params: { list } });
   }
   agentHooks(agent: 'claude', action: 'install' | 'uninstall'): Promise<{ path: string; installed: boolean }> {
     return this.call('agentHooks', { agent, action });

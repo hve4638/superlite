@@ -1,24 +1,25 @@
 <script setup lang="ts">
-import { computed, markRaw, ref, watch } from 'vue';
-import { cardLabel, cardsOf, type Tab } from '../../model/editors';
+import { computed, markRaw, ref, shallowRef, toRaw, watch } from 'vue';
+import { cardLabel, cardsOf, type Card, type Tab } from '../../model/editors';
 import type { GitAuthMode } from '../../backend/types';
 import { openContextMenu } from '../../model/workbench';
+import { pinMenuItems } from '../../model/mainWindow';
 import { useSessionScope } from './sessionScope';
 import { confirm } from '../../model/dialog';
 import { errText, notify } from '../../model/notifications';
 import FileIcon from '../widgets/FileIcon.vue';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import TerminalBadge from './TerminalBadge.vue';
-import { DND_CARD, cardDrag } from './tabDnd';
+import { DND_CARD, cardDrag, editorDrag, endEditorDrag, hasCard, tabDragCard } from './tabDnd';
 
 // 덱의 오른쪽 세로 목록 = card 바 (ticket terminal-tab-panes·deck-unify-all-tabs) — 한 탭 = 덱 하나, 행은 덱의 card 이고 전부 동등하다
 // (끌기·그룹·종료). single card(그룹에 바로 선 card)도 사용자가 card 바를 켜면 자기 한 행이 선다. 카드 추가는 빈 곳 우클릭·탭 우클릭·
-// 팔레트(Tab: New Terminal Card) — single 에 더하면 덱 탭으로 감싸져 multi 가 된다. 행 더블클릭·Rename 은 card 표시 이름 (사용자 결정
+// 팔레트(Tab: New Terminal Card)·끌어 넣기(탭 바의 탭·탐색기 파일·폴더) — single 에 더하면 덱 탭으로 감싸져 multi 가 된다. 행 더블클릭·Rename 은 card 표시 이름 (사용자 결정
 // 2026-10-02 — tmux 세션 이름은 그대로, 바꾸는 곳은 Sessions 뷰의 Rename tmux Session)
 const props = defineProps<{ tab: Tab; groupId: number }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
 const scope = useSessionScope();
-const { editors, moveCards, setActiveCard } = scope.ctx.editors;
+const { editors, addCard, moveCards, pathCard, setActiveCard } = scope.ctx.editors;
 const decks = scope.ctx.decks;
 const {
   terminals, state: terminalState, groupListed: groupListedTerminal, groupListedMany: groupListedTerminals, killDeck: killDeckListed,
@@ -41,6 +42,11 @@ function gidOf(c: Tab): string | null {
   const sid = c.kind === 'terminal' || c.kind === 'plugin' ? decks.sidOf(c) : undefined;
   return sid !== undefined && decks.store.cards.has(sid) ? sid : tmuxOf(c);
 }
+/** 그룹에 들 수 있는 card 인가 — 그룹은 보관소(없으면 tmux 세션)의 card 속성이라 그룹 단위 id 가 있는 것만 (터미널·보존 플러그인).
+ *  다른 card 는 놓는 자리 미리보기부터 그룹 밖이다 (ticket deck-card-drag-add, 사용자 결정 2026-10-15) */
+function groupable(c: Tab): boolean {
+  return gidOf(c) !== null;
+}
 function groupOf(c: Tab): string | null {
   const id = gidOf(c);
   if (id === null) return null;
@@ -50,7 +56,7 @@ function groupOf(c: Tab): string | null {
 
 const rows = computed<Row[]>(() => {
   const card = (item: Tab, group: string | null): Row => ({ kind: 'card', item, self: item === props.tab, group, term: item.kind === 'terminal' ? item.term : undefined });
-  const all = foreign.value ? [...allRows(), foreign.value] : allRows();
+  const all = incoming.value ? [...allRows(), ...incoming.value.cards] : allRows();
   // 드래그 중엔 시뮬레이션(놓으면 될 순서·그룹)을 그린다 — 자리표시자가 목록 안을 실제로 옮겨 다닌다 (사용자 결정 2026-09-22 C안)
   const src = sim.value;
   const ordered = src ? src.order.flatMap((id) => all.filter((c) => c.id === id)) : all;
@@ -68,9 +74,12 @@ const rows = computed<Row[]>(() => {
     out[out.length - 1] = { ...(out[out.length - 1] as Extract<Row, { kind: 'card' }>), last: true };
   }
   const d = drag.value;
-  const placed = d?.kind === 'card' ? d.id : foreign.value?.id;
-  if (placed !== undefined) for (const r of out) if (r.kind === 'card' && r.item.id === placed) r.placeholder = true;
+  const inc = incoming.value;
+  const placed = d?.kind === 'card' ? [d.id] : inc !== null && inc.group === null ? inc.ids : [];
+  for (const r of out) if (r.kind === 'card' && placed.includes(r.item.id)) r.placeholder = true;
   if (d?.kind === 'group') for (const r of out) if ((r.kind === 'group' && r.name === d.name) || (r.kind === 'card' && r.group === d.name)) r.lifted = true;
+  // 다른 card 바에서 오는 그룹은 옮겨 오는 card 와 그 헤더만 (같은 이름의 그룹이 이미 있으면 그리로 합쳐진다)
+  if (inc !== null && inc.group !== null) for (const r of out) if ((r.kind === 'group' && r.name === inc.group) || (r.kind === 'card' && inc.ids.includes(r.item.id))) r.lifted = true;
   return out;
 });
 
@@ -84,12 +93,16 @@ function iconName(t: Tab): string {
 // 드래그 상태는 이 목록 안에서만 쓰여 모듈 공용 editorDrag 를 건드리지 않는다 (탭 드롭 존과 무관). 덱의 card 하나는 같은 세션의 다른
 // card 바로 끌어 그 덱으로 옮길 수 있다 (ticket deck-card-membership-events, 사용자 결정 2026-10-10 — 혼자인 card 도, 2026-10-11) — 출처는 tabDnd.cardDrag 로 나누고,
 // 받는 목록이 같은 자리표시자 시뮬레이션을 그린다. 덱 간 이동은 그룹 확인을 묻지 않고 놓인 자리의 그룹을 따른다. 보관소 소속·순서는 덱
-// 모델이 card.moved 를 듣고 맞춘다
+// 모델이 card.moved 를 듣고 맞춘다. 탭 바의 탭(card 가 한 장인 것)·탐색기 파일·폴더·다른 card 바의 그룹 묶음도 같은 시뮬레이션으로
+// 받는다 (ticket deck-card-drag-add, 사용자 결정 2026-10-15)
 type Sim = { order: string[]; group: Map<string, string | null> };
 const drag = ref<{ kind: 'card'; id: string } | { kind: 'group'; name: string } | null>(null);
 const sim = ref<Sim | null>(null);
-/** 다른 card 바에서 끌려 와 이 목록 위에 있는 card */
-const foreign = ref<Tab | null>(null);
+/** 목록 밖에서 끌려 와 이 목록 위에 있는 것 — 다른 card 바의 card·그룹 묶음, 탭 바의 탭, 탐색기 파일·폴더. ids 는 놓일 card, cards 는
+ *  새로 그릴 행(이 덱에 이미 있는 파일·폴더면 비고 그 card 를 옮긴다), from 은 옮겨 올 출처 덱(null 이면 새 card), group 은 그룹 묶음의
+ *  이름, path 는 탐색기 경로. shallowRef — 새 card 객체를 반응형으로 감싸지 않는다 */
+type Incoming = { ids: string[]; cards: Tab[]; from: { groupId: number; hostTabId: string } | null; group: string | null; path?: string };
+const incoming = shallowRef<Incoming | null>(null);
 const pendingGroup = ref<{ id: string; group: string | null } | null>(null);
 
 /** 행이 되는 것들 — 덱의 card (single card 는 자기 하나) */
@@ -111,6 +124,7 @@ function onDragStart(e: DragEvent, d: NonNullable<typeof drag.value>): void {
   const card = d.kind === 'card' ? cardsOf(props.tab).find((c) => c.id === d.id) : undefined;
   // markRaw — reactive 안에 넣으면 ctx 가 프록시로 돌아와 받는 쪽의 같은 세션 비교가 어긋난다
   if (card) cardDrag.src = markRaw({ ctx: scope.ctx, groupId: props.groupId, hostTabId: props.tab.id, card });
+  if (d.kind === 'group') cardDrag.group = markRaw({ ctx: scope.ctx, groupId: props.groupId, hostTabId: props.tab.id, name: d.name, cards: cardsOf(props.tab).filter((c) => groupOf(c) === d.name) });
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData(DND_CARD, d.kind === 'card' ? d.id : `group:${d.name}`); // 데이터가 없으면 일부 브라우저가 드래그를 시작하지 않는다
@@ -119,18 +133,26 @@ function onDragStart(e: DragEvent, d: NonNullable<typeof drag.value>): void {
 function onDragEnd(): void {
   drag.value = null;
   sim.value = null;
-  foreign.value = null;
+  incoming.value = null;
   cardDrag.src = null;
+  cardDrag.group = null;
 }
 // 다른 card 바가 받아 끌기가 끝났다 — dragend 가 오지 않아도 출처 목록의 상태를 걷는다
-watch(() => cardDrag.src, (v) => {
-  if (v === null && drag.value?.kind === 'card') onDragEnd();
+watch(() => [cardDrag.src, cardDrag.group] as const, ([src, group]) => {
+  if ((drag.value?.kind === 'card' && src === null) || (drag.value?.kind === 'group' && group === null)) onDragEnd();
 });
-/** 목록을 벗어남 — 다른 card 바에서 온 card 는 자리표시자를 걷고, 이 목록의 card 는 제자리로 (다른 card 바로 가는 중) */
+// 끄는 중 이 목록이 그리는 탭이 바뀌었다 (탭 위에 머물러 다른 덱을 열었다 — TabBar, 그룹의 card 바는 같은 인스턴스가 이어 그린다).
+// 이 목록의 끌기는 이제 다른 덱에서 온 끌기다 — 지역 상태만 걷고 cardDrag 는 남겨 받는 쪽 규칙(incomingOf)으로 받는다
+watch(() => props.tab, () => {
+  drag.value = null;
+  sim.value = null;
+  incoming.value = null;
+});
+/** 목록을 벗어남 — 목록 밖에서 온 것은 자리표시자를 걷고, 이 목록의 card 는 제자리로 (다른 card 바로 가는 중) */
 function onDragLeave(e: DragEvent): void {
   if ((e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) return;
-  if (foreign.value) {
-    foreign.value = null;
+  if (incoming.value) {
+    incoming.value = null;
     sim.value = null;
   } else if (drag.value) {
     sim.value = simFromProps();
@@ -151,38 +173,70 @@ function hit(e: DragEvent): { card?: string; head?: string; top?: true; after: b
 function onDragOver(e: DragEvent): void {
   const d = drag.value;
   const cur = sim.value;
-  if (!d) return onForeignOver(e);
+  if (!d) return onIncomingOver(e);
   if (!cur) return;
   e.preventDefault();
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
   const h = hit(e);
-  const next = d.kind === 'card' ? simCard(cur, d.id, h) : simGroup(cur, d.name, h);
+  const card = d.kind === 'card' ? allRows().find((c) => c.id === d.id) : undefined;
+  const next = d.kind === 'card' ? simCard(cur, d.id, h, card !== undefined && groupable(card)) : simGroup(cur, d.name, h);
   if (next && !sameSim(cur, next)) sim.value = next;
 }
-/** 보관소 id — 보존 card(터미널·플러그인)만. 같은 card 가 같은 열쇠의 여러 자리에 다른 탭 id 로 선다 */
-function sidOfTab(c: Tab): string | undefined {
-  return c.kind === 'terminal' || c.kind === 'plugin' ? decks.sidOf(c) : undefined;
+/** 다른 덱의 card 를 받는가 — 이 목록에 같은 card(탭 id 또는 보관소 id)가 없고, 보존 card 는 보관소 거울을 받은 뒤에만 (그 전의 이동은
+ *  보관소에 닿지 못해 다음 맞추기가 되돌린다) */
+function accepts(c: Card): boolean {
+  return !hasCard(scope.ctx, props.tab, c) && (decks.store.live || !decks.preserved(c));
 }
-/** 다른 card 바의 card 가 지나간다 — 같은 세션이고 이 목록에 같은 card(탭 id 또는 보관소 id)가 없으면 받는다. 보존 card 는 보관소
- *  거울을 받은 뒤에만 (그 전의 이동은 보관소에 닿지 못해 다음 맞추기가 되돌린다) */
-function onForeignOver(e: DragEvent): void {
+/** 지나가는 목록 밖 끌기를 받으면 그 내용 — 같은 세션의 다른 card 바의 card·그룹 묶음, 탭 바의 탭(card 가 한 장인 것 — tabDragCard),
+ *  탐색기 파일·폴더(같은 것이 이 덱에 있으면 그 card 를 옮긴다, single 의 자기 자신은 받지 않는다) */
+function incomingOf(e: DragEvent): Incoming | null {
+  const dndCard = e.dataTransfer?.types.includes(DND_CARD) === true;
   const src = cardDrag.src;
-  if (!src || src.ctx !== scope.ctx || src.hostTabId === props.tab.id || !e.dataTransfer?.types.includes(DND_CARD)) return;
-  const sid = sidOfTab(src.card);
-  if (allRows().some((c) => c.id === src.card.id || (sid !== undefined && sidOfTab(c) === sid))) return;
-  if (!decks.store.live && decks.preserved(src.card)) return;
+  if (src && dndCard) {
+    if (src.ctx !== scope.ctx || src.hostTabId === props.tab.id || !accepts(src.card)) return null;
+    return { ids: [src.card.id], cards: [src.card], from: { groupId: src.groupId, hostTabId: src.hostTabId }, group: null };
+  }
+  const g = cardDrag.group;
+  if (g && dndCard) {
+    if (g.ctx !== scope.ctx || g.hostTabId === props.tab.id || g.cards.length === 0 || !g.cards.every(accepts)) return null;
+    return { ids: g.cards.map((c) => c.id), cards: g.cards, from: { groupId: g.groupId, hostTabId: g.hostTabId }, group: g.name };
+  }
+  const t = tabDragCard(scope.ctx, props.groupId, props.tab);
+  if (t) return { ids: [t.card.id], cards: [t.card], from: { groupId: t.groupId, hostTabId: t.hostTabId }, group: null };
+  if (editorDrag.kind !== 'file' && editorDrag.kind !== 'folder') return null;
+  if (incoming.value?.path === editorDrag.path) return incoming.value;
+  const card = pathCard(editorDrag.kind, editorDrag.path);
+  const has = allRows().some((c) => c.id === card.id);
+  if (has && props.tab.kind !== 'deck') return null;
+  return { ids: [card.id], cards: has ? [] : [card], from: null, group: null, path: editorDrag.path };
+}
+/** 목록 밖의 끌기가 지나간다 — 받으면 놓일 자리를 그린다. 그룹 묶음은 그룹 통째 규칙(simGroup — 처음엔 맨 끝), 그 밖은 card 하나 규칙 */
+function onIncomingOver(e: DragEvent): void {
+  const inc = incomingOf(e);
+  if (!inc) return;
   e.preventDefault();
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
-  foreign.value = src.card;
-  const base = sim.value ?? simFromProps();
-  const next = simCard(base, src.card.id, hit(e)) ?? (sim.value === null ? simCard(base, src.card.id, null) : null);
+  if (incoming.value?.ids.join('\0') !== inc.ids.join('\0')) incoming.value = inc;
+  const h = hit(e);
+  let next: Sim | null;
+  if (inc.group !== null) {
+    const cur = sim.value ?? simFromProps();
+    const base = cur.order.includes(inc.ids[0]!) ? cur : { order: [...cur.order, ...inc.ids], group: new Map([...cur.group, ...inc.ids.map((id) => [id, inc.group] as const)]) };
+    next = simGroup(base, inc.group, h) ?? (sim.value === null ? base : null);
+  } else {
+    const id = inc.ids[0]!;
+    const base = sim.value ?? simFromProps();
+    const g = inc.cards.length > 0 && groupable(inc.cards[0]!);
+    // 이 덱에 이미 있는 파일·폴더는 처음엔 제자리
+    next = simCard(base, id, h, g) ?? (sim.value === null ? (inc.cards.length === 0 ? base : simCard(base, id, null, g)) : null);
+  }
   if (next && !(sim.value && sameSim(sim.value, next))) sim.value = next;
 }
 function sameSim(a: Sim, b: Sim): boolean {
   return a.order.join('\0') === b.order.join('\0') && a.order.every((id) => a.group.get(id) === b.group.get(id));
 }
-/** 카드 하나를 놓일 자리로 */
-function simCard(cur: Sim, id: string, h: ReturnType<typeof hit>): Sim | null {
+/** 카드 하나를 놓일 자리로 — 그룹에 들 수 없는 card(groupable 아님)는 그 자리의 그룹과 무관하게 그룹 밖 */
+function simCard(cur: Sim, id: string, h: ReturnType<typeof hit>, groupable: boolean): Sim | null {
   if (h?.card === id) return null;
   const order = cur.order.filter((x) => x !== id);
   const group = new Map(cur.group);
@@ -208,7 +262,7 @@ function simCard(cur: Sim, id: string, h: ReturnType<typeof hit>): Sim | null {
     at = order.length;
   }
   order.splice(at, 0, id);
-  group.set(id, g);
+  group.set(id, groupable ? g : null);
   return { order, group };
 }
 /** 그룹 통째를 다른 그룹 앞뒤로 — 헤더에 놓으면 그 그룹 앞, 그 그룹의 카드에 놓으면 뒤. 그룹 밖 행에는 놓을 수 없다 */
@@ -237,16 +291,36 @@ function targetFor(next: Sim, ids: string[]): { id: string; after: boolean } | n
   }
   return null;
 }
+/** 그룹 묶음의 자리 — 묶음 바로 앞 card 뒤, 없으면 바로 뒤 card 앞, 그것도 없으면 맨 앞. 그룹 순서는 첫 구성원의 자리로 정해져 그룹 밖
+ *  card 도 기준이 된다 (같은 그룹 이웃만 보는 targetFor 로는 늘 맨 앞 — 그룹 순서가 바뀌지 않았다) */
+function groupTarget(next: Sim, ids: string[]): { id: string; after: boolean } | null {
+  const i = next.order.indexOf(ids[0]!);
+  const before = next.order.slice(0, i).filter((x) => !ids.includes(x)).at(-1);
+  if (before !== undefined) return { id: before, after: true };
+  const after = next.order.slice(i).find((x) => !ids.includes(x));
+  return after !== undefined ? { id: after, after: false } : null;
+}
+/** card 목록의 target 을 그 덱 card 목록의 index 로 (addCard 용) */
+function indexFor(target: { id: string; after: boolean } | null): number {
+  const all = allRows();
+  if (target === null) return 0;
+  const i = all.findIndex((c) => c.id === target.id);
+  return i < 0 ? all.length : i + (target.after ? 1 : 0);
+}
 async function onDrop(): Promise<void> {
   const d = drag.value;
   const next = sim.value;
-  const f = foreign.value;
-  const src = cardDrag.src;
+  const inc = incoming.value;
   onDragEnd();
-  if (f && src && next) return dropForeign(f, src, next);
+  if (inc && next) {
+    // 탭·탐색기 끌기는 출처가 dragend 를 내지 못할 수 있다 (탭이 옮겨져 사라진다) — 본문 드롭 존과 같이 여기서 걷는다
+    endEditorDrag();
+    return dropIncoming(inc, next);
+  }
   if (!d || !next) return;
   if (d.kind === 'group') {
-    moveCards(props.groupId, props.tab.id, next.order.filter((x) => next.group.get(x) === d.name), targetFor(next, next.order.filter((x) => next.group.get(x) === d.name)));
+    const ids = next.order.filter((x) => next.group.get(x) === d.name);
+    moveCards(props.groupId, props.tab.id, ids, groupTarget(next, ids));
     return;
   }
   const card = allRows().find((c) => c.id === d.id);
@@ -269,13 +343,25 @@ async function onDrop(): Promise<void> {
     pendingGroup.value = null;
   }
 }
-/** 다른 덱의 card 를 이 덱으로 — 놓인 자리의 그룹을 따른다 (확인 없음: 터미널은 그대로 돌고 덱만 바뀐다) */
-async function dropForeign(card: Tab, src: NonNullable<typeof cardDrag.src>, next: Sim): Promise<void> {
+/** 목록 밖의 것을 이 덱으로 — 탐색기 경로는 새 card(이 덱에 이미 있으면 그 card 를 놓인 자리로 옮겨 보인다), 그룹 묶음은 자기 그룹
+ *  그대로, card 하나(다른 card 바·탭 바)는 놓인 자리의 그룹을 따른다 (확인 없음: 터미널은 그대로 돌고 덱만 바뀐다) */
+async function dropIncoming(inc: Incoming, next: Sim): Promise<void> {
+  const target = inc.group !== null ? groupTarget(next, inc.ids) : targetFor(next, inc.ids);
+  if (inc.from === null) {
+    if (inc.cards.length > 0) {
+      addCard(props.tab.id, toRaw(inc.cards[0]!) as Card, { groupId: props.groupId, index: indexFor(target) });
+    } else {
+      moveCards(props.groupId, props.tab.id, inc.ids, target);
+      setActiveCard(props.groupId, props.tab.id, inc.ids[0]!);
+    }
+    return;
+  }
+  const card = inc.cards[0]!;
   const from = groupOf(card);
   const to = next.group.get(card.id) ?? null;
   const id = gidOf(card);
-  moveCards(src.groupId, src.hostTabId, [card.id], targetFor(next, [card.id]), { groupId: props.groupId, hostTabId: props.tab.id });
-  if (to !== from && id !== null) {
+  moveCards(inc.from.groupId, inc.from.hostTabId, inc.ids, target, { groupId: props.groupId, hostTabId: props.tab.id });
+  if (inc.group === null && to !== from && id !== null) {
     pendingGroup.value = { id: card.id, group: to };
     await groupListedTerminal(id, to).catch(onGroupError);
     pendingGroup.value = null;
@@ -303,6 +389,9 @@ function onCardMenu(e: MouseEvent, card: Tab): void {
     { label: 'Rename', run: () => { renaming.value = card.id; } },
     { separator: true },
     gitAuthItem('allow', 'Allow'), gitAuthItem('deny', 'Deny'), gitAuthItem('ask', 'Ask'),
+    { separator: true },
+    // 메인 창 고정 (ticket plugin-main-renderer) — 표시는 상태 표시줄
+    ...pinMenuItems(scope.ctx.mainWindow, tmux),
     { separator: true },
     { label: 'Kill Terminal', enabled: term !== null, run: () => term !== null && requestKillTerminal(term) },
     { label: 'Kill Deck', enabled: deck !== null && deckSize() > 1, run: () => deck !== null && void killDeckListed(deck).catch(onGroupError) },
@@ -379,7 +468,7 @@ function onClose(card: Tab) {
 </script>
 
 <template>
-  <div class="card-list" :class="{ dragging: drag !== null || foreign !== null }" @dragover="onDragOver" @dragleave="onDragLeave" @drop.prevent="void onDrop()" @contextmenu="onListMenu">
+  <div class="card-list" :class="{ dragging: drag !== null || incoming !== null }" @dragover="onDragOver" @dragleave="onDragLeave" @drop.prevent="void onDrop()" @contextmenu="onListMenu">
     <template v-for="row in rows" :key="row.kind === 'group' ? `g:${row.name}` : row.self ? '' : row.item.id">
       <div
         v-if="row.kind === 'group'"

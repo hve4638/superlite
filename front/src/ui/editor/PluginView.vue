@@ -3,6 +3,8 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { PluginViewCtx, PluginViewDef, ViewSlot } from '../../../../plugin-api';
 import type { PluginTab } from '../../model/editors';
 import { missingOnRemote, missingViewNote, viewDef } from '../../model/pluginViews';
+import { frameEntry, openFrameView } from '../../model/pluginRenderer';
+import type { PluginFrame } from '../../model/pluginFrame';
 import { activeMachine, copyToRemote, machineOf, viewSessionApi } from '../../model/plugin';
 import { errText, notify } from '../../model/notifications';
 import CardNotices from './CardNotices.vue';
@@ -15,8 +17,11 @@ import { maybeSessionScope } from './sessionScope';
 // 고치고 알림 센터(CardNotices, card 키)를 우측 상단에 얹는다 — 사이드바는 tab 없음(tabId null, set* 무동작).
 // ctx 의 fs·proc·services·folder·platform 은 이 자리의 세션에 묶는다 — 탭·카드는 자기 세션(배경이어도), 사이드바는 활성 세션
 // (ticket plugin-api-card-session). 그리는 플러그인도 그 세션의 머신에서 켜지는 인스턴스다 (ticket plugin-placement-local-remote) —
-// 이 PC 에만 있는 workspace 플러그인의 탭·카드가 원격 세션에 있으면 안내와 Install on <원격> 버튼을 그린다
+// 이 PC 에만 있는 workspace 플러그인의 탭·카드가 원격 세션에 있으면 안내와 Install on <원격> 버튼을 그린다.
+// 새 방식 플러그인의 매니페스트 뷰(frameEntry)는 Shadow DOM 대신 sandbox iframe 에 그린다 (ticket plugin-main-renderer 3단계,
+// model/pluginRenderer) — ctx 는 같은 것을 메시지로 넘긴다. iframe 이 포커스를 얻으면 focus 를 내보내 그 카드의 그룹을 활성으로 한다
 const props = defineProps<{ pluginId?: string; viewId?: string; where: ViewSlot; tab?: PluginTab }>();
+const emit = defineEmits<{ focus: [] }>();
 
 // 탭·카드 자리의 세션 — card id·shared 의 덱 모델 (사이드바는 없다)
 const scope = maybeSessionScope();
@@ -39,8 +44,10 @@ async function installHere(): Promise<void> {
   }
 }
 const host = ref<HTMLElement | null>(null);
+const frameHost = ref<HTMLElement | null>(null);
+const framed = computed(() => def.value !== undefined && frameEntry(def.value) !== undefined);
 let shadow: ShadowRoot | null = null;
-let mounted: { def: PluginViewDef; el: HTMLElement } | null = null;
+let mounted: { def: PluginViewDef; el: HTMLElement; frame?: PluginFrame } | null = null;
 
 const BASE_STYLE = ':host{display:block;height:100%;overflow:auto;box-sizing:border-box;color:var(--vscode-editor-foreground)}';
 
@@ -78,8 +85,26 @@ function ctxFor(): PluginViewCtx {
   };
 }
 
+async function mountFrame(d: PluginViewDef): Promise<void> {
+  if (!frameHost.value) return;
+  const m: NonNullable<typeof mounted> = { def: d, el: frameHost.value };
+  mounted = m;
+  try {
+    const f = await openFrameView(frameHost.value, d, pluginId.value, viewId.value, machine.value, ctxFor(), () => props.tab?.state, () => emit('focus'));
+    if (mounted !== m) {
+      void f.stop();
+      return;
+    }
+    m.frame = f;
+    await f.ready;
+  } catch (e) {
+    if (mounted === m) notify('error', `Plugin "${pluginId.value}" view "${viewId.value}" failed to mount: ${errText(e)}`);
+  }
+}
+
 async function mountView(): Promise<void> {
   const d = def.value;
+  if (d && !mounted && frameEntry(d) !== undefined) return mountFrame(d);
   if (!host.value || !d || mounted) return;
   shadow ??= host.value.attachShadow({ mode: 'open' });
   shadow.replaceChildren();
@@ -98,8 +123,12 @@ async function mountView(): Promise<void> {
 
 function unmountView(): void {
   if (!mounted) return;
-  const { def: d, el } = mounted;
+  const { def: d, el, frame } = mounted;
   mounted = null;
+  if (frameEntry(d) !== undefined) {
+    void frame?.stop();
+    return;
+  }
   try {
     d.unmount?.(el);
   } catch (e) {
@@ -123,7 +152,8 @@ onBeforeUnmount(unmountView);
       <span>{{ installing || note }}</span>
       <button v-if="installable && !installing" class="install" @click="installHere">Install on {{ machine }}</button>
     </div>
-    <div v-show="def" ref="host" class="plugin-host" />
+    <div v-show="def && !framed" ref="host" class="plugin-host" />
+    <div v-show="framed" ref="frameHost" class="plugin-host" />
     <CardNotices v-if="tab" :card="tab.id" />
   </div>
 </template>

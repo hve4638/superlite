@@ -1,0 +1,6 @@
+{
+  "id": "main-hello-ui",
+  "version": "0.1.0",
+  "type": "ui",
+  "main": "main.js"
+}

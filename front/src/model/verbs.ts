@@ -9,7 +9,7 @@
 // 머신별 인스턴스 (ticket plugin-placement-local-remote): 같은 플러그인의 이 PC 판과 원격 판이 같은 이름을 함께 등록한다. 요청은 보낸
 // 터미널의 세션에서 켜지는 인스턴스의 것으로 간다 (plugin.instanceKey). 다른 플러그인끼리는 켜지는 세션이 겹칠 때만 충돌이다.
 import type { PluginVerbs, VerbArg, VerbArgs, VerbContext, VerbDef } from '../../../plugin-api';
-import { inScope, instanceKey, machineOf, onPluginDeactivate, type PluginRecord } from './plugin';
+import { inScope, instanceKey, machineOf, onPluginDeactivate, plugins, type PluginRecord } from './plugin';
 import { wakePlugins } from './pluginBus';
 import type { SessionCtx } from './session';
 import { activeSessionCtx, sessions, type SessionTab } from './sessions';
@@ -122,6 +122,9 @@ export async function dispatch(tab: SessionTab, ctx: SessionCtx, method: string,
   if (found === null) {
     const group = helpGroup(method, machine);
     if (group !== null) throw new Error(group);
+    // 데몬은 켜진 main 의 동사만 main 으로 보낸다 — 꺼진 main 의 동사는 여기로 온다
+    const off = plugins.list.find((r) => r.main && r.machine === machine && r.status === 'disabled' && (r.manifest.verbs ?? []).some((v) => v.name === method || v.name === `${method}.${argv[0]}`));
+    if (off !== undefined) throw new Error(`plugin "${off.id}" is disabled on this machine`);
     throw new Error(`unknown verb: ${method} — see superlite --help`);
   }
   const [entry, rest] = found;
@@ -207,7 +210,7 @@ function argSyntax(a: VerbArg): string {
 }
 
 /** 한 줄 사용법 — `superlite card send <target> [--no-enter] -- <text...>` (점 이름은 공백으로) */
-function usageLine(e: BuiltinVerbDef): string {
+function usageLine(e: Omit<BuiltinVerbDef, 'run'>): string {
   return ['superlite', e.name.replaceAll('.', ' '), ...(e.args ?? []).map(argSyntax)].join(' ');
 }
 
@@ -226,14 +229,23 @@ function helpOf(e: BuiltinVerbDef): string {
 
 /** `superlite card` — 그룹의 하위 동사 사용법 (한 줄씩, 좁은 터미널에서 접히지 않게). 하위가 없으면 null */
 function helpGroup(prefix: string, machine: string): string | null {
-  const subs = entriesAt(machine).filter((e) => e.name.startsWith(`${prefix}.`));
+  const subs = [...entriesAt(machine), ...mainVerbsAt(machine)].filter((e) => e.name.startsWith(`${prefix}.`));
   if (subs.length === 0) return null;
   return ['Usage:', ...subs.map((e) => `  ${usageLine(e)}`)].join('\n');
 }
 
+/** 그 머신의 새 방식 플러그인이 매니페스트에 선언한 동사 (ticket plugin-main-renderer 2단계) — 데몬이 창을 거치지 않고 main 으로
+ *  보내므로 여기서는 사용법 목록에만 쓴다. 숨김(hidden)·꺼진 플러그인은 목록에 없다 */
+function mainVerbsAt(machine: string): Omit<BuiltinVerbDef, 'run'>[] {
+  return plugins.list
+    .filter((r) => r.main && r.machine === machine && r.status !== 'disabled' && !r.mainBad)
+    .flatMap((r) => r.manifest.verbs ?? [])
+    .filter((v) => v.visibility !== 'hidden');
+}
+
 /** `superlite --help` — 등록된 동사 전부, 이름순, 사용법 한 줄 + 설명 */
 function helpAll(machine: string): string {
-  const all = entriesAt(machine).sort((a, b) => a.name.localeCompare(b.name));
+  const all = [...entriesAt(machine), ...mainVerbsAt(machine)].sort((a, b) => a.name.localeCompare(b.name));
   const lines = ['Usage: superlite <verb> [args...]', '       superlite <verb> --help', ''];
   for (const e of all) {
     lines.push(`  ${usageLine(e)}`);

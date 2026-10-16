@@ -1376,6 +1376,20 @@ export function createEditors(backend: ThinBackend) {
     requestFocus();
   }
 
+  /** 탐색기 경로로 새 card 를 만든다 — 넣지 않는다 (card 바에 놓기, ticket deck-card-drag-add — 넣기는 addCard). 파일은 openFile 과 같은
+   *  종류 규칙(HTML 은 htmlOpen 이 preview 면 미리보기)과 dirty(살아 있는 버퍼), 폴더는 openFolderTab 과 같은 폴더 card */
+  function pathCard(kind: 'file' | 'folder', path: string): Card {
+    if (kind === 'folder') {
+      return {
+        kind: 'folder', id: tabIdOf('folder', path), path, name: tabNameOf('folder', path), dirty: false, preview: false,
+        style: folderPrefs.style, history: [path], histIndex: 0, sort: { key: 'name', asc: true },
+      };
+    }
+    const k = isHtml(path) && settings.htmlOpen === 'preview' ? 'preview' : 'file';
+    const doc = editors.docs.get(path);
+    return { kind: k, id: tabIdOf(k, path), path, name: tabNameOf(k, path), dirty: k === 'file' && doc !== undefined && doc.content !== doc.savedContent, preview: false };
+  }
+
   /** 빈 새 그룹을 refGroupId 상하좌우에 만든다 — 가장자리 드롭(폴더·새 터미널)의 공통 몸체.
    *  호출측이 곧바로 탭을 넣는다 (넣지 못하면 빈 그룹이 남으므로 동기 열기 전용) */
   function addGroupBeside(refGroupId: number, side: SplitSide): number | null {
@@ -2297,7 +2311,7 @@ export function createEditors(backend: ThinBackend) {
     reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, indentOf,
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
     openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
-    addCard, attachCards, setActiveCard, moveCards, closeCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
+    addCard, attachCards, setActiveCard, moveCards, closeCard, pathCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
     renameDeck, renameCard, applyDeckMeta, locate, openCardsDeck, onCardEvent,
   };
 }

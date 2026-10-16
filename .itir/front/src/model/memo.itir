@@ -1,0 +1,58 @@
+import { MemoCheck, MemoFile, MemoStamp } from '../backend/types'
+import { activeSessionCtx, isRemoteEmpty, remoteHost } from './sessions'
+import { tauri } from './tauri'
+import { notify } from './notifications'
+import { confirm } from './dialog'
+
+role: 스티커 메모 (ticket sticky-memo, 사용자 결정 2026-10-12) — Ctrl+M(commands 'memo.toggle', 상위 단축키)이 메모 층(shown)을 띄우고 숨긴다. 열 때 포커스를 기억했다가 숨길 때 되돌리고, 장소들을 다시 읽어(loadMemos) 보이는 메모가 없으면 새 메모를 하나 만든다. 메모 한 장 = 장소 폴더의 `<id>.md` 파일 하나(본문만, id 는 생성 시각 + 난수). 장소(memoPlaces — 지금 세션에서 쓸 수 없는 것은 뺀다): 작업 공간 = 세션 root 의 .superlite/memos(데몬 memoList{scope:'workspace'}, 와이어 v41 — 원격이면 원격), 환경 = 세션 데몬 머신 홈의 ~/.superlite/memos(scope machine), 로컬 = 이 PC 홈의 ~/.superlite/memos(앱 네이티브 memo_list·memo_write·memo_delete — 원격 세션에서도 이 PC). 로컬은 곧 이 PC 의 환경 메모라 앱의 로컬 세션에서는 환경을 빼고 This PC 하나로 보인다, 브라우저 접속은 로컬이 없다, 빈 세션은 작업 공간·환경이 없다. 장소 열쇠(w:<root> · m:<host> · l:)로 창끼리 같은 장소를 알아본다. 자리·크기·탭 묶음(MemoFrame)·숨김(숨길 때의 자리 포함)·색(기본 회색)·아크릴 정도(acrylic 0~100, 0 = 불투명)는 이 PC 에만 기억한다. 새 묶음 기본 자리는 마지막에 만진(맨 위) 묶음에서 오른쪽 아래로 조금(Windows 의 창 겹쳐 띄우기처럼), 묶음이 없거나 그 자리가 창을 벗어나면 화면 가운데(localStorage superlite.memo.layout — 다른 PC 에서는 기본값). 같은 PC 의 창·탭은 BroadcastChannel 'superlite.memo' 로 본문·삭제를, storage 이벤트로 배치를 맞춘다. 쓰기는 400ms 디바운스, 숨길 때·beforeunload 에 flush. 빈 새 메모는 글자가 생길 때 또는 숨길 때 처음 쓴다(숨긴 메모는 비어 있어도 숨긴 목록에 남는다). 메모마다 마지막으로 고친 시각(mtime — 파일의 mtime, 이 창·같은 PC 다른 창에서 고치면 지금)을 들고, 숨긴 목록(hiddenMemos)은 최근에 고친 것부터. 지우기는 글자가 있으면 확인 창 뒤 파일째. 다른 장소로 옮기기 = 새 장소에 쓰고 옛 파일 삭제. 바깥 변경(파일을 직접 고침·다른 PC)은 열 때·열린 채 세션을 바꿀 때 전부 다시 읽고, 열려 있는 동안은 메모마다 디스크 stamp(수정 시각·크기)만 확인해 바뀌었을 때만 내용을 받는다(checkMemo — memoCheck·네이티브 memo_check, 사용자 결정 2026-10-15): 포커스 없는 메모는 2초에 한 장씩 돌아가며, 포커스 중인 메모(글자 칸의 data-memo-key)는 따로 1초마다, 포커스가 가는 순간에도 한 번. 쓰기 대기·쓰는 중이거나 확인하는 사이 고친 메모는 이 창이 이긴다, 없다는 답은 두 번 연속일 때 뺀다(지우고 새로 쓰는 편집기의 저장 틈). ponytail: 바깥에서 새로 생긴 파일은 열 때만 보인다, 쓰기는 마지막 쓴 쪽이 이긴다
+
+export type MemoScope
+export type MemoPlace
+export type Memo
+export type MemoFrame
+export val MEMO_COLORS
+export val MEMO_COLOR_NAMES
+export val memo
+
+export fn memoPlaces() -> MemoPlace[]
+export fn placeOf(m) -> MemoPlace?
+export fn memoByKey(key) -> Memo?
+export fn visibleMemos() -> Memo[]
+export fn hiddenMemos() -> Memo[]
+export fn frameTabs(f) -> Memo[]
+export fn memoTitle(m) -> title
+export fn memoColor(m) -> color
+export fn setupMemos() {
+  role: 부팅 때 한 번(main.ts) — 배치를 읽고 storage·BroadcastChannel·beforeunload 를 건다
+}
+export fn loadMemos() {
+  role: 지금 장소들을 다시 읽는다 — 디스크가 원본, 쓰기 대기·아직 안 쓴 메모는 이 창의 내용을 지킨다. 그 장소에서 사라진 메모는 배치에서도 걷고, 묶음도 숨김도 아닌 메모(다른 PC 에서 생긴 것)에 새 묶음을 준다
+}
+export fn toggleMemos()
+export fn raiseFrame(id) {
+  role: 묶음에 포커스를 주고 맨 위로 올린다 — 겹침 순서(MemoFrame.z)는 마지막에 만진 묶음이 위, 0..n-1 로 다시 매겨 배치에 기억한다
+}
+export fn hideMemos()
+export fn checkMemo(key) {
+  role: 메모 한 장의 바깥 변경 확인 — stamp 가 같으면 내용을 받지 않는다, 실패는 조용히 다음 차례로
+}
+export fn newMemo(placeKey?, frameId?)
+export fn setMemoText(key, text)
+export fn deleteMemo(key, ask?)
+export fn hideMemo(key) {
+  role: 묶음에서 빼고 숨긴 목록으로 — 그 묶음의 자리(x·y·w·h)를 메타 rect 에 기억한다 (이 PC 에만)
+}
+export fn unhideMemo(key) {
+  role: 새 묶음으로 다시 보인다 — 숨길 때의 자리에, 창을 벗어나면 안으로 당겨서(창보다 크면 줄여서). 기억한 자리가 없으면 새 묶음 기본 자리 (사용자 결정 2026-10-15)
+}
+export fn showMemo(key) {
+  role: 메모 목록에서 고른 메모를 앞으로 — 숨긴 것은 unhideMemo, 보이는 것은 그 탭을 펴고 묶음을 맨 위로
+}
+export fn moveMemoToPlace(key, placeKey)
+export fn setMemoAcrylic(value)
+export fn setMemoColor(key, color)
+export fn activateTab(frameId, key)
+export fn moveMemoToFrame(key, frameId)
+export fn mergeFrame(fromId, toId)
+export fn detachMemo(key, at?)
+export fn setFrameRect(frameId, rect)

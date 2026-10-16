@@ -1,0 +1,39 @@
+import { PluginApi, PluginFolder, PluginViewCtx, PluginViewDef, SidebarItem } from '../../../plugin-api'
+import { ThinBackend } from '../backend/types'
+import { PluginFrame } from './pluginFrame'
+import { createApi, dropRegistrations, fileText, instanceKey, plugins, recordOf, sessionFor, PluginRecord } from './plugin'
+import { mainStates, onMainSettingChange } from './pluginMain'
+import { notifyFromPlugin, viewRegistry } from './pluginViews'
+import { CODE_KEYS, keybindingChords, registerCommand, runKeybinding } from './commands'
+import { errText, notify } from './notifications'
+import { tauri } from './tauri'
+
+role: 새 방식 플러그인의 renderer 와 화면 (ticket plugin-main-renderer 3단계, 사용자 확정 2026-10-16 — 화면 코드는 파일을 나눈다, VS Code webview 방식). 매니페스트 renderer 는 창마다 보이지 않는 sandbox iframe 하나(activate — 명령·사건·사이드바·인터페이스 공개), views[] 는 뷰마다 진입 파일(탭·카드·사이드바 자리마다 iframe — mount). 둘은 메모리를 공유하지 않고 views.post·onMessage ↔ ctx.post·onMessage 로 주고받으며, 둘 다 짝 main 이 api.expose 한 함수를 main.call 로 부른다 (와이어 v44 mainCall). 인스턴스는 그 머신의 데몬이 그 플러그인을 알고(mainStates) 그 머신에서 꺼져 있지 않고 매니페스트 오류가 없을 때 켠다 — main 이 기다리거나 실행 오류여도 돈다. 레코드가 바뀌면 내렸다가 다시 켠다 (한 번에 하나). sandbox 안 api 는 ui 플러그인 api 와 같은 이름이되 함수는 모두 Promise. 없는 것: plugins.get·views.register·verbs.register·settings.register. storage·settings 값은 그 머신(mainData — main 과 같은 값). folder 의 경로 인자는 플러그인 폴더 안만. Developer: Check Plugin Sandbox 명령 — 같은 iframe 에서 창·Tauri 전역·chrome.webview·IPC 주소에 닿는지 재서 알린다 (Tauri 실측용). 모듈 최상위 부작용 없음 — initPluginRenderer 는 host.ts 끝에서
+
+export fn frameEntry(def) -> String? {
+  role: 매니페스트 뷰 정의의 진입 파일 — PluginView 가 Shadow DOM 대신 iframe 을 만들지 가른다
+}
+fn rendererCalls(rec, inst, api) -> calls {
+  role: renderer 가 부를 수 있는 경로 → createApi(rec) 의 같은 이름 (sidebar.register 는 매니페스트 뷰만, storage·settings 는 그 머신, views.post·onMessage, main.call)
+}
+fn entryText(rec, entry) -> String {
+  role: 진입 파일 원문 — 레코드(폴더 mtime 포함)마다 한 번 받고 30초 넘게 걸리면 실패 (원격은 relay 가 ssh 로 읽는다)
+}
+fn start(rec) {
+  role: createApi 로 레코드를 남기고(화면 ctx 가 세션을 고른다) 매니페스트 뷰를 viewRegistry 에, renderer 가 있으면 진입 파일을 읽어 숨은 iframe 에서 activate. activate 는 기다리지 않는다 — 한 플러그인이 멈춰도 다른 renderer 의 켜기·끄기가 막히지 않게. 실패는 rec.rendererError(Plugins 뷰)와 알림, 스스로 사라지면 등록을 거두고 매니페스트 뷰만 다시 둔다
+}
+fn stop(key, inst) {
+  role: renderer iframe 을 내리고(deactivate) 그 인스턴스의 등록을 지운다 (dropRegistrations)
+}
+fn sync() {
+  role: 목록·상태에 맞춰 켜고 내린다 — 한 번에 하나, 내리기가 끝난 뒤 같은 키를 켠다
+}
+export fn openFrameView(host, def, pluginId, viewId, machine, ctx, onFocus) -> PluginFrame {
+  role: 화면 하나를 iframe 으로 — ctx(PluginView 가 만든 그 자리의 것)의 세션 멤버·set*·shared 와 notify·main.call·post·onMessage. 키는 runKeybinding, focus 는 그룹 활성화
+}
+fn checkSandbox() {
+  role: Developer: Check Plugin Sandbox — 탐침 코드를 renderer 와 같은 iframe 에서 돌려 결과를 알림으로. 앱(Tauri)이면 주입된 IPC 함수로 해 없는 명령(event emit·boot_info)을 사용자 지정 프로토콜과 postMessage 두 길로 보내, 답(iframe·최상위 프레임 콜백)과 사건 수신으로 실행 여부를 잰다 (닿거나 실행되면 warning — 전역이 있는 것만으로는 경고하지 않는다)
+}
+export fn initPluginRenderer() {
+  role: host.ts 끝에서 한 번 — 목록·상태가 바뀌면 sync, 개발자 명령 등록
+}

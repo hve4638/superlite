@@ -217,10 +217,14 @@ fn status(code: StatusCode, msg: &str) -> Response<Body> {
     r
 }
 
-/// /svc/<토큰>/<나머지> 프록시 — 토큰을 떼고 서비스 웹으로. Upgrade(WebSocket)는 101 뒤 양쪽 업그레이드를 잇는다
+/// /svc/<토큰>/<나머지> 프록시 — 토큰을 떼고 서비스 웹으로. Upgrade(WebSocket)는 101 뒤 양쪽 업그레이드를 잇는다.
+/// 응답은 모든 출처가 읽을 수 있다(ACAO `*`, 자격 없음) — 새 방식 플러그인의 sandbox iframe 안에 든 서비스 웹은 출처가 null 이라
+/// module 스크립트·웹 글꼴이 CORS 요청이 된다 (ticket plugin-main-renderer 4단계, 사용자 결정 2026-10-16). 읽을 수 있는 쪽은 경로의
+/// 토큰을 아는 쪽뿐이고, 그쪽은 WebSocket(CORS 밖)으로 이미 서비스에 닿는다. 서비스가 붙인 ACAO 는 덮는다
 pub(crate) async fn proxy(svc: Arc<Svc>, token: String, rest: String, mut req: Request<Body>) -> Response<Body> {
     let mut res = proxy_inner(&svc, &token, &rest, &mut req).await.unwrap_or_else(|(c, m)| status(c, &m));
     res.headers_mut().insert("referrer-policy", HeaderValue::from_static("no-referrer"));
+    res.headers_mut().insert("access-control-allow-origin", HeaderValue::from_static("*"));
     res
 }
 
@@ -270,5 +274,6 @@ mod tests {
         let res = proxy(Arc::new(Svc::default()), "nope".into(), String::new(), Request::new(Body::empty())).await;
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_eq!(res.headers()["content-type"], "text/plain; charset=utf-8");
+        assert_eq!(res.headers()["access-control-allow-origin"], "*");
     }
 }

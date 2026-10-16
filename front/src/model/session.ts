@@ -10,6 +10,7 @@ import { activeCtx } from './ctx';
 import { createEditors, type EditorsSnapshot } from './editors';
 import { createFileops } from './fileops';
 import { createFiles, type FilesSnapshot } from './files';
+import { createMainWindow, type MainWindow } from './mainWindow';
 import { createLinked } from './linked';
 import { createScm, type ScmSnapshot } from './scm';
 import { createSearch } from './search';
@@ -48,6 +49,8 @@ export interface SessionCtx {
   watch: ReturnType<typeof createWatch>;
   /** Open Externally 연결 (ticket external-shared-link) — 감시·업로드 엔진은 'full'(메인 창) 세션만 */
   linked: ReturnType<typeof createLinked>;
+  /** 메인 창 (ticket plugin-main-renderer 1단계) — 이 창의 id·포커스·AFK 를 이 세션의 데몬에 알리고 터미널 카드의 메인 창 표시를 받는다 */
+  mainWindow: MainWindow;
   /** 초기 로드 (워크스페이스 정보·트리·SCM) + 감시 구독 — 멱등 (한 번만 실행) */
   init(): Promise<void>;
   /** 트리·SCM 첫 로드 — 멱등. 'full' 은 init 이 부르고, 'lazy'(서브 창) 는 사이드바를 펼치거나
@@ -84,6 +87,7 @@ export function createSessionCtx(
   let workspaceLoaded = false;
   const watch = createWatch(backend, editors, files, scm, search, () => mode !== 'lazy' || workspaceLoaded, isActive);
   const linked = createLinked(backend, ident.root, watch, mode === 'full');
+  const mainWindow = createMainWindow(backend, editors, terminals.terminals, isActive);
   let workP: Promise<void> | null = null;
   const loadWorkspace = (): Promise<void> => {
     if (workP === null) {
@@ -114,7 +118,7 @@ export function createSessionCtx(
   let initP: Promise<void> | null = null;
   let connectionInit = false;
   const sessionCtx: SessionCtx = {
-    backend, root: ident.root, session: ident.session, files, editors, scm, search, workbench, terminals, decks, fileops, watch, linked, loadWorkspace,
+    backend, root: ident.root, session: ident.session, files, editors, scm, search, workbench, terminals, decks, fileops, watch, linked, mainWindow, loadWorkspace,
     init: () => {
       if (initP === null) {
         // 연결 상태 구독은 한 번 — 재시도 init 이 핸들러를 다시 걸 필요는 없다

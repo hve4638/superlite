@@ -27,6 +27,8 @@ export interface ContextMenuItem {
   /** 체크 표시 — true 면 체크 아이콘, false 면 같은 폭의 빈 자리(같은 메뉴 안 정렬), undefined 면 자리 없음 */
   checked?: boolean;
   run?: () => void;
+  /** 색 견본 한 줄 — label 대신 네모 칸들을 그린다. 누르면 그 run 뒤 메뉴가 닫힌다 (ticket sticky-memo 메모 색) */
+  swatches?: { color: string; title: string; checked?: boolean; run: () => void }[];
 }
 
 /**

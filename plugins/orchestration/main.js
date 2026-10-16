@@ -9,7 +9,11 @@
 // 기동 명령은 agent 별 한 줄(LAUNCH) — 자체 하네스로 갈 때 이 줄만 갈린다. 워크트리를 만든 뒤 카드가 실패하면 자동
 // destroy 하지 않고 알린다 (정리는 사용자가 wtree destroy 로).
 //
-// 로드: 설정 탭 개발 폴더에 이 폴더 경로를 적는다 (저장소 안 플러그인 — 번들 로더는 후속).
+// 새 방식 플러그인(plugin.json apiVersion 2, ticket plugin-main-renderer 4단계) — 이 main 은 창이 아니라 세션 머신의 node 에서 돈다.
+// 동사·설정은 plugin.json 에 선언하고 여기서는 처리 함수만 붙인다. 셸 요청이 데몬에서 바로 오므로 wtree·git 은 워크트리가 있는
+// 세션 머신에서 돌고, 카드 열기(card.new)는 데몬이 그 터미널을 연 창으로 보낸다. 설정값(assign)과 workers 는 세션 머신에 저장된다.
+//
+// 로드: 앱에 동봉 — Plugins 뷰에서 설치(이 PC), 원격 세션은 원격 머신마다 설치("Install on <원격>" 알림). 개발은 설정 탭 개발 폴더.
 
 /** task → {agent, model} 기본 배정 — 설정 `assign` 이 덮는다 */
 const DEFAULT_ASSIGN = {
@@ -28,58 +32,39 @@ const LAUNCH = {
 
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/;
 
-/** @param {import('@superlite/plugin').PluginApi} api */
+/** @param {import('@superlite/plugin').MainApi} api */
 export function activate(api) {
-  api.settings.register({
-    title: 'Orchestration',
-    description: 'superlite orchestrate <branch> \'{"prompt":"...","task":"high"}\'',
-    items: [
-      {
-        key: 'assign',
-        type: 'string',
-        label: 'Task assignment (JSON)',
-        description: 'task → {agent, model}. Unknown tasks are rejected. agent: claude | codex',
-        default: JSON.stringify(DEFAULT_ASSIGN),
-      },
-    ],
-  });
+  api.verbs.handle('orchestrate', async (a, ctx) => {
+    const branch = String(a.branch);
+    if (!BRANCH_RE.test(branch)) throw new Error(`branch name: ${branch}`);
+    const spec = parseSpec(String(a.spec));
+    const assign = await loadAssign(api);
+    const task = spec.task ?? 'high';
+    const target = assign[task];
+    if (target === undefined) throw new Error(`unknown task: ${task} (known: ${Object.keys(assign).join(', ')})`);
+    const launch = LAUNCH[target.agent];
+    if (launch === undefined) throw new Error(`unknown agent for task ${task}: ${target.agent} (known: ${Object.keys(LAUNCH).join(', ')})`);
+    // 카드는 요청자 터미널 옆에 연다 — 그 터미널을 연 창이 없으면 워크트리를 만들기 전에 거부한다 (만든 뒤 card.new 가 실패하면 빈 워크트리가 남는다)
+    if (ctx.tmux === null) throw new Error('orchestrate needs a superlite terminal running in tmux (the worker card opens next to it)');
+    if ((await api.window.main({ tmux: ctx.tmux })) === null) throw new Error('no superlite window has this terminal open — open it in a window and retry');
 
-  api.verbs.register({
-    name: 'orchestrate',
-    help: 'Create a worktree with wtree and open a worker card there running an agent',
-    args: [
-      { name: 'branch', kind: 'positional', required: true, help: 'branch name for wtree new (from this shell\'s worktree)' },
-      { name: 'spec', kind: 'positional', required: true, help: 'JSON: {"prompt": "...", "task": "high|low|coordinate|refactor|review", ...}' },
-    ],
-    async run(a, ctx) {
-      const branch = String(a.branch);
-      if (!BRANCH_RE.test(branch)) throw new Error(`branch name: ${branch}`);
-      const spec = parseSpec(String(a.spec));
-      const assign = await loadAssign(api);
-      const task = spec.task ?? 'high';
-      const target = assign[task];
-      if (target === undefined) throw new Error(`unknown task: ${task} (known: ${Object.keys(assign).join(', ')})`);
-      const launch = LAUNCH[target.agent];
-      if (launch === undefined) throw new Error(`unknown agent for task ${task}: ${target.agent} (known: ${Object.keys(LAUNCH).join(', ')})`);
+    // 정책 확인은 wtree new 자신이 한다 — 만들 수 없는 자리·이미 있는 브랜치는 아무것도 만들지 않고 거부 사유를 낸다 (실측 2026-09-25)
+    const sh = (cmd) => api.proc.run(cmd, { cwd: ctx.cwd });
+    const made = await sh(`wtree new ${q(branch)} --no-hooks`);
+    if (made.code !== 0) throw new Error(`wtree new: ${(made.stderr || made.stdout).trim()}`);
+    const path = await worktreePath(sh, branch);
+    if (path === null) throw new Error(`워크트리는 만들었지만 경로를 찾지 못했다: ${branch}`);
 
-      // 정책 확인은 wtree new 자신이 한다 — 만들 수 없는 자리·이미 있는 브랜치는 아무것도 만들지 않고 거부 사유를 낸다 (실측 2026-09-25)
-      const sh = (cmd) => api.proc.run(cmd, { cwd: ctx.cwd });
-      const made = await sh(`wtree new ${q(branch)} --no-hooks`);
-      if (made.code !== 0) throw new Error(`wtree new: ${(made.stderr || made.stdout).trim()}`);
-      const path = await worktreePath(sh, branch);
-      if (path === null) throw new Error(`워크트리는 만들었지만 경로를 찾지 못했다: ${branch}`);
-
-      let card;
-      try {
-        card = await api.verbs.run('card.new', ['--cwd', path, '--name', branch, '--', ...launch(target.model, spec.prompt)], ctx);
-      } catch (e) {
-        throw new Error(`워크트리는 생성됨 (${path}) — 카드 실패: ${e instanceof Error ? e.message : String(e)}. 정리는 wtree destroy`);
-      }
-      const workers = (await api.storage.get('workers')) ?? {};
-      workers[branch] = { card, path, task, agent: target.agent, model: target.model, spec, at: Date.now() };
-      await api.storage.set('workers', workers);
-      return `${card} ${branch} ${path} (${target.agent} ${target.model})`;
-    },
+    let card;
+    try {
+      card = await api.verbs.run('card.new', ['--cwd', path, '--name', branch, '--', ...launch(target.model, spec.prompt)], ctx);
+    } catch (e) {
+      throw new Error(`워크트리는 생성됨 (${path}) — 카드 실패: ${e instanceof Error ? e.message : String(e)}. 정리는 wtree destroy`);
+    }
+    const workers = (await api.storage.get('workers')) ?? {};
+    workers[branch] = { card, path, task, agent: target.agent, model: target.model, spec, at: Date.now() };
+    await api.storage.set('workers', workers);
+    return `${card} ${branch} ${path} (${target.agent} ${target.model})`;
   });
 }
 

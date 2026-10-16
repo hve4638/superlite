@@ -1,5 +1,29 @@
 {
   "id": "orchestration",
-  "version": "0.1.0",
-  "main": "main.js"
+  "version": "0.2.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "verbs": [
+    {
+      "name": "orchestrate",
+      "help": "Create a worktree with wtree and open a worker card there running an agent",
+      "args": [
+        { "name": "branch", "kind": "positional", "required": true, "help": "branch name for wtree new (from this shell's worktree)" },
+        { "name": "spec", "kind": "positional", "required": true, "help": "JSON: {\"prompt\": \"...\", \"task\": \"high|low|coordinate|refactor|review\", ...}" }
+      ]
+    }
+  ],
+  "settings": {
+    "title": "Orchestration",
+    "description": "superlite orchestrate <branch> '{\"prompt\":\"...\",\"task\":\"high\"}' — values are stored on the session machine",
+    "items": [
+      {
+        "key": "assign",
+        "type": "string",
+        "label": "Task assignment (JSON)",
+        "description": "task → {agent, model}. Unknown tasks are rejected. agent: claude | codex. Empty uses the built-in table",
+        "default": ""
+      }
+    ]
+  }
 }

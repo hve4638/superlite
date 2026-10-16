@@ -23,6 +23,7 @@ import GitAuthDialog from './views/GitAuthDialog.vue';
 import AboutDialog from './widgets/AboutDialog.vue';
 import ConflictToast from './widgets/ConflictToast.vue';
 import NotificationToasts from './widgets/NotificationToasts.vue';
+import MemoLayer from './memo/MemoLayer.vue';
 
 const SIDEBAR_MIN = 170;
 /** 플로팅 사이드바의 왼쪽 여백(px) — 카드처럼 떠 보이게. CSS 의 .sidebar-slot.floating padding-left 와 같은 값 */
@@ -115,6 +116,8 @@ const editorAreas = computed(() =>
       </div>
     </div>
     <StatusBar />
+    <!-- 스티커 메모 층 (Ctrl+M, ticket sticky-memo) -->
+    <MemoLayer />
     <QuickInput v-if="workbench.quickInput.open" />
     <ContextMenu v-if="workbench.contextMenu.open" />
     <!-- 웹 전용 확인 창 — model/dialog.confirm 의 웹 경로 (앱은 OS 다이얼로그, ticket native-confirm-dialog) -->

@@ -1,4 +1,4 @@
-role: ThinBackend 계약 — 와이어 프로토콜(백엔드 /ws JSON-RPC, v6 부터 대형 readFile 응답은 바이너리 payload 프레임 — 계약 표면(content=string)은 불변, 복원은 ws.ts 몫. v10 adoptTerminal — 세션 간 터미널 이동. v11 readFile 범위 읽기 offset + stat size — hex 뷰어 청크. v12 listFiles → quickOpen: 빠른 열기 목록을 나르지 않고 데몬 캐시에서 검색. v14 writeFile append — 청크 업로드. v16 readDir 절대 경로 + 항목 mtime·size — 폴더 탭의 워크스페이스 밖 탐색·자세히 보기 (v15 는 폐기된 termd 분리 빌드가 소켓 충돌 방지로 건너뛴 번호). v17 내장 tmux — createTerminal attach·listTerminals·killTerminal·renameTerminal·applyTmuxConf·onTerminalMode·TerminalSession.onTmux. v19 copy — 탐색기 드래그 복사. v20 gitCommitFiles + gitOriginalContent rev — SCM 커밋 상세(ticket scm-commit-detail). v21 termCwd + stat dir — 터미널 경로 링크(ticket terminal-path-links): 상대 경로의 기준 cwd 와 디렉토리 실존 확인. v22 attach 응답 terms — 세션에 살아 있는 터미널 id 목록, 같은 session id 로 새 프론트가 붙을 때 term id 충돌 방지(ticket multi-client-terminal-crosstalk, WsBackend 내부 소비라 계약 표면 불변). v23 listAgents·registerAgent + request 이벤트 params.tmux — 에이전트 등록부(ticket superlite-agent-registry). v25 createTerminal cwd·host·captureTerminal·sendTerminal + TerminalInfo.cwd — 카드 제어(ticket superlite-card-control, v24 는 agent-hooks-status). v24 termAgent 이벤트 + listTerminals agent + agentHooks — 에이전트 상태(ticket agent-hooks-status). v26 attach params.grace — 세션 detach 유예(초), relay 가 단독 bin 에서만 싣는다 (relay 내부라 계약 표면 불변, ticket web-remote-access). v27 pasteImage — 터미널에 붙여넣은 클립보드 이미지를 데몬 머신의 임시 폴더에 저장(ticket terminal-image-paste). v28 groupTerminal + TerminalInfo.group + terminalInfo — 카드 그룹·세션 한 장 조회(ticket card-hierarchy, 세션 환경 SUPERLITE_TMUX_GROUP). v29 덱은 일급 객체(사용자 결정 2026-09-22, ticket card-hierarchy): TerminalInfo.host 삭제 → deck(덱 id, 세션 환경 SUPERLITE_TMUX_DECK_ID, 늘 있다)·deckName(SUPERLITE_TMUX_DECK, 구성원 전부에), createTerminal 의 host → deck, killTerminal 은 세션 하나로 복귀 + killDeck{deck}, deckTerminal → renameDeck{deck,name?}). v32 gitAuthTerminal{id,mode} + TerminalInfo.gitAuth·TerminalSelf.gitAuth + credential 요청 params.terminal·gitAuth — 터미널 git 의 자격 증명 모드 allow|deny|ask(ticket git-auth-link-toggle, 세션 환경 SUPERLITE_GIT_AUTH; 판정은 model/gitauth, 전역 스위치는 settings)의 TS 사영. v35 createTerminal plain — 하단 패널 임시 터미널은 tmux 를 거치지 않는다(ticket scratch-terminal-keys). v36 storeDeckUpdate + StoreDeck.multi·unlinked + StoreCard.name·storeCardUpdate name — 덱·card 표시 이름과 single/multi 상태(ticket deck-unify-all-tabs). v38 stat hash(FileStat.mtime·hash) + replaceFile(rename overwrite·etag, ReplaceResult) + watchPaths — Open Externally 연결의 바깥 변경 판정·원자적 교체·깊은 폴더 감시(ticket external-shared-link). 와이어 쪽 대응은 daemon/src 참조
+role: ThinBackend 계약 — 와이어 프로토콜(백엔드 /ws JSON-RPC, v6 부터 대형 readFile 응답은 바이너리 payload 프레임 — 계약 표면(content=string)은 불변, 복원은 ws.ts 몫. v10 adoptTerminal — 세션 간 터미널 이동. v11 readFile 범위 읽기 offset + stat size — hex 뷰어 청크. v12 listFiles → quickOpen: 빠른 열기 목록을 나르지 않고 데몬 캐시에서 검색. v14 writeFile append — 청크 업로드. v16 readDir 절대 경로 + 항목 mtime·size — 폴더 탭의 워크스페이스 밖 탐색·자세히 보기 (v15 는 폐기된 termd 분리 빌드가 소켓 충돌 방지로 건너뛴 번호). v17 내장 tmux — createTerminal attach·listTerminals·killTerminal·renameTerminal·applyTmuxConf·onTerminalMode·TerminalSession.onTmux. v19 copy — 탐색기 드래그 복사. v20 gitCommitFiles + gitOriginalContent rev — SCM 커밋 상세(ticket scm-commit-detail). v21 termCwd + stat dir — 터미널 경로 링크(ticket terminal-path-links): 상대 경로의 기준 cwd 와 디렉토리 실존 확인. v22 attach 응답 terms — 세션에 살아 있는 터미널 id 목록, 같은 session id 로 새 프론트가 붙을 때 term id 충돌 방지(ticket multi-client-terminal-crosstalk, WsBackend 내부 소비라 계약 표면 불변). v23 listAgents·registerAgent + request 이벤트 params.tmux — 에이전트 등록부(ticket superlite-agent-registry). v25 createTerminal cwd·host·captureTerminal·sendTerminal + TerminalInfo.cwd — 카드 제어(ticket superlite-card-control, v24 는 agent-hooks-status). v24 termAgent 이벤트 + listTerminals agent + agentHooks — 에이전트 상태(ticket agent-hooks-status). v26 attach params.grace — 세션 detach 유예(초), relay 가 단독 bin 에서만 싣는다 (relay 내부라 계약 표면 불변, ticket web-remote-access). v27 pasteImage — 터미널에 붙여넣은 클립보드 이미지를 데몬 머신의 임시 폴더에 저장(ticket terminal-image-paste). v28 groupTerminal + TerminalInfo.group + terminalInfo — 카드 그룹·세션 한 장 조회(ticket card-hierarchy, 세션 환경 SUPERLITE_TMUX_GROUP). v29 덱은 일급 객체(사용자 결정 2026-09-22, ticket card-hierarchy): TerminalInfo.host 삭제 → deck(덱 id, 세션 환경 SUPERLITE_TMUX_DECK_ID, 늘 있다)·deckName(SUPERLITE_TMUX_DECK, 구성원 전부에), createTerminal 의 host → deck, killTerminal 은 세션 하나로 복귀 + killDeck{deck}, deckTerminal → renameDeck{deck,name?}). v32 gitAuthTerminal{id,mode} + TerminalInfo.gitAuth·TerminalSelf.gitAuth + credential 요청 params.terminal·gitAuth — 터미널 git 의 자격 증명 모드 allow|deny|ask(ticket git-auth-link-toggle, 세션 환경 SUPERLITE_GIT_AUTH; 판정은 model/gitauth, 전역 스위치는 settings)의 TS 사영. v35 createTerminal plain — 하단 패널 임시 터미널은 tmux 를 거치지 않는다(ticket scratch-terminal-keys). v36 storeDeckUpdate + StoreDeck.multi·unlinked + StoreCard.name·storeCardUpdate name — 덱·card 표시 이름과 single/multi 상태(ticket deck-unify-all-tabs). v38 stat hash(FileStat.mtime·hash) + replaceFile(rename overwrite·etag, ReplaceResult) + watchPaths — Open Externally 연결의 바깥 변경 판정·원자적 교체·깊은 폴더 감시(ticket external-shared-link). v41 memoList·memoWrite·memoDelete·memoCheck{scope} — 스티커 메모 폴더(workspace = root/.superlite/memos, machine = 데몬 머신 홈의 ~/.superlite/memos, ticket sticky-memo), memoCheck 는 수정 시각·크기만 보고 바뀌었을 때만 내용을 싣는다. 와이어 쪽 대응은 daemon/src 참조
 
 export class TerminalMode {
   role: 데몬의 터미널 방식 (attach 응답, 와이어 v17) — 'tmux'(내장 tmux 서버) | 'plain'(unix 인데 tmux 를 못 써 PTY 직접 — 경고 배지) | 'unsupported'(Windows — 아이콘 없음)
@@ -15,6 +15,12 @@ export class TerminalInfo {
 export class AgentState {
   role: 에이전트 상태 어휘 (와이어 v24, ticket agent-hooks-status — cmux 와 같은 다섯) 'unknown' | 'running' | 'needsInput' | 'idle' | 'exited'. 단위는 탭이 아니라 tmux 세션 id. unknown 은 프론트 전용(30분 stale 강등)
 }
+// 메인 창 표시 한 건 (와이어 v42 mainWindow, ticket plugin-main-renderer) — tmux·windows(그 카드를 연 창 수, 가려진 카드 포함)·main(이 창이 메인인가)·pinned(이 창에 고정됐는가)
+export type MainWindowInfo
+// 세션 머신의 플러그인 main 런타임 상태 (와이어 v43 mainPlugins·mainList, ticket plugin-main-renderer 2단계) — node{state: unknown|ready|missing|installing|failed, version?, error?, path?}·log(그 머신의 main 로그 파일)·plugins[{id, dir, status: active|waiting|error|disabled, error}]
+export type MainHostState
+// 창이 공개한 인터페이스 하나 (와이어 v43 winIfaces) — plugin·name·scope(all | own — own 은 같은 플러그인의 main 만)
+export type IfaceDecl
 export class AgentStatus {
   role: 에이전트 훅 사건을 데몬이 정규화한 상태 — agent(종류 claude·codex…)·state(AgentState)·detail{hook, tool?, type?, message?}(원본 훅 이름·도구·알림 종류·메시지)·at(데몬 시각 unix ms)
 }
@@ -161,6 +167,18 @@ port ThinBackend {
   fn onTerminalMode(cb) {
     role: 데몬의 터미널 방식 구독 — attach 응답마다 (mode, error)
   }
+  fn memoList(scope) -> MemoFile[] {
+    role: 스티커 메모 목록 (와이어 v41, 옵셔널 — WsBackend 만, ticket sticky-memo) — 그 장소 폴더의 <id>.md 전부(id 순), 폴더가 없으면 빈 목록. 크거나(1MiB) UTF-8 이 아닌 파일은 건너뛴다
+  }
+  fn memoWrite(scope, id, text) -> MemoStamp {
+    role: 메모 쓰기 — 폴더와 그 위 .superlite/.gitignore(`*` — git 에 안 보이게)가 없으면 만든다, 임시 파일 + rename. id 는 파일 이름 한 조각(구분자·'..'·선행 '.' 는 데몬이 거부). createDir·delete 가 루트 상대 전용이라 홈 폴더를 다룰 수 없어 메모 폴더로 묶은 메서드를 따로 둔다. 쓴 뒤의 수정 시각·크기를 돌려준다
+  }
+  fn memoCheck(scope, id, stamp) -> MemoCheck {
+    role: 메모 한 장의 바깥 변경 확인 — 데몬이 stat 만 보고 stamp(수정 시각·크기)와 같으면 {same}(내용 안 읽음), 다르면 {text, mtime, size}, 파일이 없으면 {gone}
+  }
+  fn memoDelete(scope, id) {
+    role: 메모 지우기 — 없으면 무동작
+  }
   fn serviceStart(spec) -> ServiceInfoStarted {
     role: 백그라운드 서비스 attach-or-start (와이어 v33, 옵셔널 — WsBackend 만, ticket background-service; v30 appStart 를 흡수) — ServiceSpec{plugin, service, command, cwd, unit?, owner?, lifetime?, channel?, address?, kind?, url?}. 같은 좌표(unit 범위 안의 `<plugin>/<service>`)가 이미 돌면 그것(started false), 없으면 tmux 세션 안 헬퍼(`superlite-daemon --service-host`)로 띄운다 — 동시에 불러도 하나만 뜬다
   }
@@ -233,6 +251,45 @@ port ThinBackend {
   fn onStoreEvent(cb) {
     role: 상태 보관소 이벤트 구독 (와이어 v34 `store` — 줄은 {event:'store', type, …}) — 같은 root 의 모든 프런트에 온다. deck·card·cardRemoved 는 rev 가 알림마다 +1 (건너뛰면 snapshot 다시), open 은 지금 rev, state 는 rev 없음, resync 는 데몬이 보관소에 다시 붙은 때
   }
+  fn winBind(window) {
+    role: 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42, 옵셔널 — WsBackend 만) — 이 연결이 속한 창 id (페이지마다 하나, model/mainWindow.windowId). 데몬은 연결마다 잊으므로 WsBackend 가 기억해 attach 응답(재접속 포함)마다 다시 보낸다. 응답 없는 알림
+  }
+  fn winAfk(afk) {
+    role: 이 창의 입력 없음 상태 (와이어 v42, 옵셔널) — winBind 와 같이 attach 응답마다 다시 보낸다. 데몬은 남은 창 가운데 AFK 창을 맨 뒤로 미룬다
+  }
+  fn winFocus(tmux?) {
+    role: 이 창이 이 세션의 무언가를 포커스했다 (와이어 v42, 옵셔널) — 창이 포커스를 되찾거나 포커스 상태에서 카드를 앞으로 꺼냈을 때 그 카드(터미널이면 tmux 세션 id, 아니면 null). 끊긴 동안은 보내지 않는다
+  }
+  fn winPin(tmux, on) {
+    role: 그 터미널의 고정을 이 창으로(on) / 이 창의 고정을 푼다(off) (와이어 v42, 옵셔널). 어느 창이든 고정하면 고정이 그 창으로 옮겨 오고, 고정한 창의 연결이 끊기면 풀린다
+  }
+  fn onMainWindow(cb) {
+    role: 메인 창 표시 구독 (와이어 v42 mainWindow, 옵셔널) — MainWindowInfo. 이 세션이 연 터미널 카드마다 바뀔 때만 오고 winBind 마다 전부 다시 온다
+  }
+  fn mainList() -> MainHostState {
+    role: 플러그인 main 런타임 (ticket plugin-main-renderer 2단계, 와이어 v43, 옵셔널 — WsBackend 만) — 이 세션 데몬 머신의 상태. 켤 main 이 있는데 호스트가 없으면 데몬이 다시 띄운다 (node 설치를 맡을 창이 이제 붙었을 수 있다)
+  }
+  fn mainReload() -> MainHostState {
+    role: 그 머신의 플러그인을 다시 훑고 main 호스트를 새로 띄운다 (와이어 v43) — 설치·제거·업데이트·개발 폴더 변경 뒤, Restart Mains
+  }
+  fn mainEnable(id, on) -> MainHostState {
+    role: 새 방식 플러그인 켜고 끄기 (와이어 v43) — 그 머신 단위, 그 머신에 붙은 모든 PC 에서 (사용자 결정 2026-10-16)
+  }
+  fn mainData(id, area, op, key?, value?) -> value {
+    role: 그 머신에 저장되는 storage·설정값 (와이어 v43) — area storage|settings, op get|set|all. 설정의 get·all 은 저장값이 없으면 매니페스트 기본값, set 의 value null 은 삭제
+  }
+  fn mainCall(id, iface, method, args) -> value {
+    role: 그 플러그인의 main 이 api.expose 한 함수를 부른다 (와이어 v44, ticket plugin-main-renderer 3단계) — 창의 renderer·화면 대신. activate 필터로 기다리던 main 은 이때 켜진다. 반환은 함수의 결과(undefined 는 null)
+  }
+  fn onMainPlugins(cb) {
+    role: mainPlugins 사건 구독 (와이어 v43) — 상태가 바뀔 때. WsBackend 는 attach 응답마다 mainList 를 다시 물어 같은 구독자에게 넘긴다
+  }
+  fn onMainSetting(cb) {
+    role: mainSetting 사건 구독 (와이어 v43) — (id, key, value) 그 머신의 설정값이 바뀌었다 (다른 PC 가 바꿨어도)
+  }
+  fn winIfaces(list) {
+    role: 이 창이 공개한 인터페이스 목록 통째 (와이어 v43 winIfaces, 응답 없는 알림) — 데몬이 연결마다 잊으므로 WsBackend 가 기억해 attach 응답마다 다시 보낸다. main 이 window.main·all 로 찾는다
+  }
   fn onTermAgent(cb) {
     role: 에이전트 상태 변경 구독 (와이어 v24 termAgent, 옵셔널 — WsBackend 만) — (tmuxId, AgentStatus). 데몬이 attach 된 모든 세션에 방송하므로 이 세션이 열지 않은 tmux 세션의 것도 온다 — 구독자(model/agent)가 tmux 세션 id 로 탭·카드·사이드바 행에 사영한다
   }
@@ -287,6 +344,14 @@ export type FileContent
 export type Unopenable
 export type FileStat
 export type TermCwd
+// 스티커 메모 장소 workspace|machine (와이어 v41)
+export type MemoScope
+// memoList 항목 {id, text, mtime, size}
+export type MemoFile
+// 메모 파일의 수정 시각(unix ms)·크기 {mtime, size} — memoWrite 응답, memoCheck 기준
+export type MemoStamp
+// memoCheck 결과 {same} | {gone} | {text, mtime, size}
+export type MemoCheck
 export type WriteResult
 // replaceFile 결과 (와이어 v38) — {etag, mtime} 또는 {conflict}
 export type ReplaceResult

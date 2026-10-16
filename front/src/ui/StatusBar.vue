@@ -11,6 +11,7 @@ import { settings, saveSettings } from '../model/settings';
 import { openContextMenu } from '../model/workbench';
 import { errText, notify } from '../model/notifications';
 import type { GitAuthMode } from '../backend/types';
+import { afk, mainWindow, pinMenuItems } from '../model/mainWindow';
 
 // diff 탭도 path 를 가지므로 kind 무관하게 파일 정보를 표시한다 (VS Code 동일). 활성 카드가 있으면 그 카드 (activeLeaf)
 const fileTab = computed(() => activeLeaf());
@@ -41,6 +42,26 @@ function gitAuthMenu(e: MouseEvent): void {
     { separator: true },
     { label: 'Terminal Git Auth (all terminals)', checked: settings.gitAuth.terminal, run: () => { settings.gitAuth.terminal = !settings.gitAuth.terminal; void saveSettings(); } },
   ]);
+}
+// 활성 터미널 카드의 메인 창 표시 (ticket plugin-main-renderer, 사용자 결정 2026-10-16: 상태 표시줄, 그 카드를 연 창이 둘 이상일 때만).
+// 데몬이 민 값(mainWindow 이벤트) — 셸 동사·git 인증 요청이 메인 창으로 간다. 클릭 메뉴는 고정·해제
+const mainCard = computed(() => {
+  const card = gitAuthCard.value;
+  const info = card ? mainWindow.info.get(card.id) : undefined;
+  return card && info && info.windows >= 2 ? { ...info, name: card.name } : null;
+});
+const mainTitle = computed(() => {
+  const m = mainCard.value;
+  if (!m) return '';
+  const who = m.main ? `This window is the main connection${m.pinned ? ' (pinned)' : ''}` : 'Another window is the main connection';
+  const away = afk.value ? ' This window is away (no input for a while), so it is picked last among the remaining windows.' : '';
+  return `${m.windows} windows have terminal '${m.name}' open. ${who}: shell commands and git credential prompts from it go there.${away} Click to pin or unpin`;
+});
+function mainMenu(e: MouseEvent): void {
+  const m = mainCard.value;
+  if (!m) return;
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  openContextMenu(rect.left, rect.top - 4, pinMenuItems(mainWindow, m.tmux));
 }
 // 활성 편집기 파일이 속한 저장소의 브랜치 (VS Code 동일 — 다중 저장소면 파일을 따라 바뀐다)
 const repo = computed(() => activeRepo());
@@ -196,6 +217,12 @@ function fmtSize(bytes: number): string {
       >
         <span class="codicon" :class="gitAuthLabel === 'Allow' ? 'codicon-key' : 'codicon-lock'" />
         <span>Git Auth: {{ gitAuthLabel }}</span>
+      </div>
+      <!-- 활성 터미널 카드의 메인 창 (ticket plugin-main-renderer) — 그 카드를 연 창이 둘 이상일 때만. 클릭하면 고정·해제 메뉴 -->
+      <div v-if="mainCard" class="statusbar-item" :title="mainTitle" @click="mainMenu">
+        <span class="codicon codicon-multiple-windows" />
+        <span>{{ mainCard.windows }}<template v-if="mainCard.main"> · Main</template><template v-if="afk"> · Away</template></span>
+        <span v-if="mainCard.pinned" class="codicon codicon-pinned" />
       </div>
       <!-- vim 모드(임베드 nvim, ticket editor-vim-mode) — 켜져 있을 때만. 모드 + 명령줄(: / ?) + 입력 중 키 + 메시지.
            클릭 = 끄기 (켜기는 팔레트 'View: Toggle Vim Mode'). starting 은 접속·초기화 중 -->
