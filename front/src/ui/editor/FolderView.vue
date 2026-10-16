@@ -312,18 +312,8 @@ function onKeydown(e: KeyboardEvent): void {
     return;
   }
   if (editing.value || confirming()) return;
-  if (e.altKey && !e.ctrlKey && !e.metaKey) {
-    // Windows 탐색기: Alt+← 뒤로, Alt+→ 앞으로, Alt+↑ 위로
-    if (e.key === 'ArrowLeft') goBack();
-    else if (e.key === 'ArrowRight') goForward();
-    else if (e.key === 'ArrowUp') goUp();
-    else return;
-    e.preventDefault();
-    // WHY: Alt+←/→ 는 워크벤치의 에디터 탭 전환 chord 이기도 하다 (window keydown) — 폴더 뷰
-    //      포커스에서는 폴더 이동이 우선이라 전파를 끊는다 (ticket tab-arrow-keys)
-    e.stopPropagation();
-    return;
-  }
+  // Alt+←/→/↑ 는 받지 않는다 — 워크벤치의 편집기 탭·카드 넘기기(우선 키)가 받는다. 뒤로·앞으로·위로는 툴바 버튼
+  // (사용자 결정 2026-10-16, ticket plugin-focus-shortcuts-lost — 종전엔 Windows 탐색기처럼 폴더 이동이 먼저였다, tab-arrow-keys)
   if (e.ctrlKey || e.altKey || e.metaKey) {
     if (e.key === 'z' && e.ctrlKey && !e.shiftKey && !e.altKey) {
       e.preventDefault();
@@ -390,9 +380,9 @@ watch(
     @dragend="endEditorDrag()"
   >
     <div class="toolbar">
-      <span class="nav codicon codicon-arrow-left" :class="{ disabled: !canBack }" title="Back (Alt+Left)" @click="goBack()" />
-      <span class="nav codicon codicon-arrow-right" :class="{ disabled: !canForward }" title="Forward (Alt+Right)" @click="goForward()" />
-      <span class="nav codicon codicon-arrow-up" :class="{ disabled: parent === null }" title="Up (Alt+Up)" @click="goUp()" />
+      <span class="nav codicon codicon-arrow-left" :class="{ disabled: !canBack }" title="Back" @click="goBack()" />
+      <span class="nav codicon codicon-arrow-right" :class="{ disabled: !canForward }" title="Forward" @click="goForward()" />
+      <span class="nav codicon codicon-arrow-up" :class="{ disabled: parent === null }" title="Up" @click="goUp()" />
       <div class="crumbs">
         <template v-for="(c, i) in crumbs" :key="c.path">
           <span v-if="i > 0" class="codicon codicon-chevron-right sep" />

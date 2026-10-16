@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import type { TabHolder } from '../../model/editors';
+import type { Eol, TabHolder } from '../../model/editors';
 import { editorView, wordWrapOf } from '../../model/editors';
 import { openQuickInput } from '../../model/workbench';
 import { useSessionScope } from './sessionScope';
@@ -72,6 +72,10 @@ function ensureCodeEditor(): monaco.editor.IStandaloneCodeEditor {
       noteViewState(ed);
     });
     codeEditor.onDidScrollChange(() => noteViewState(ed));
+    // 줄 끝 (ticket editor-eol-crlf) — 메뉴 바꾸기·undo·외부 재로드가 모두 내용 변경으로 온다
+    codeEditor.onDidChangeModelContent((e) => {
+      if (props.active) editors.eol = e.eol as Eol;
+    });
     // WHY: monaco 는 F1 을 자체 커맨드 팔레트에 바인딩한다 — 워크벤치 팔레트로 대체
     codeEditor.addCommand(monaco.KeyCode.F1, () => openQuickInput('commands'));
     unbindVim = bindVim(() => codeEditor);
@@ -88,6 +92,9 @@ function ensureDiffEditor(): monaco.editor.IStandaloneDiffEditor {
       if (props.active) {
         editors.cursor = { line: e.position.lineNumber, col: e.position.column };
       }
+    });
+    modified.onDidChangeModelContent((e) => {
+      if (props.active) editors.eol = e.eol as Eol;
     });
     modified.addCommand(monaco.KeyCode.F1, () => openQuickInput('commands'));
     keyDiags.push(trackEditorKeys(modified, 'diff'));
@@ -128,6 +135,7 @@ async function sync() {
     ed.updateOptions({ readOnly: true });
     const cur = ed.getModel();
     if (!cur || cur.modified !== modified || cur.original !== original) ed.setModel({ original, modified });
+    if (props.active) editors.eol = modified.getEOL() as Eol;
     if (props.active && editors.pendingFocus) {
       editors.pendingFocus = false;
       focusLater(ed.getModifiedEditor());
@@ -144,6 +152,7 @@ async function sync() {
     if (active.value?.id !== tab.id) return; // WHY: await 사이에 탭이 바뀌었을 수 있다
     ed.updateOptions({ readOnly: true });
     if (ed.getModel() !== model) ed.setModel(model);
+    if (props.active) editors.eol = model.getEOL() as Eol;
     if (props.active && editors.pendingFocus) {
       editors.pendingFocus = false;
       focusLater(ed);
@@ -165,6 +174,7 @@ async function sync() {
     if (props.active) {
       const pos = ed.getPosition();
       if (pos) editors.cursor = { line: pos.lineNumber, col: pos.column };
+      editors.eol = model.getEOL() as Eol;
       // WHY: 포커스는 요청된 경우만 — 트리 단일 클릭(preview)은 포커스가 트리에 남아야
       //      Delete 가 파일 삭제로 이어진다 (VS Code 동일). scm.head 갱신 sync 도 포커스를 안 뺏는다
       if (editors.pendingFocus) {
@@ -182,6 +192,7 @@ async function sync() {
     if (!cur || cur.modified !== modified || cur.original !== original) {
       ed.setModel({ original, modified });
     }
+    if (props.active) editors.eol = modified.getEOL() as Eol;
     if (props.active && editors.pendingFocus) {
       editors.pendingFocus = false;
       focusLater(ed.getModifiedEditor());

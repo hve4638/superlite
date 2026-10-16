@@ -21,8 +21,8 @@ import { fontZoom, type FontZoom } from './terminal';
  * 보조창(서브 창, 에디터·터미널 탭 분리로 생긴 창 — window-detach-polish)도 보존한다 (2026-09-08 사용자
  * 결정): 서브 창은 자기 미러 세션의 같은 형식 스냅샷을 set_workspace_sub_state 로 보내고 native 가 창
  * 위치·크기를 붙여 그 root 아래 subs 로 모은다. 메인이 복원할 때 native 가 subs 를 넘겨주며 비우고, 메인은
- * detach_tabs 경로로 서브 창을 그 자리에 다시 만들어 'restore' 핸드오프로 채운다 — 같은 label 의 서브 창이
- * 아직 살아 있으면(다른 세션의 탭을 가진 채 남은 창) 새 창 대신 그 창에 핸드오프를 보낸다. 세션 닫기(회수)는
+ * detach_tabs(restore) 경로로 'restore' 핸드오프를 보낸다 — 이 메인 창의 k 번째 보조창이 있으면 그 창에, 없으면
+ * 저장된 자리에 새 창으로 (같은 메인 창의 세션들이 보조창을 함께 쓴다). 세션 닫기(회수)는
  * 서브 상태를 남기고, 서브 창 X·마지막 탭 이탈은 그 서브를 잊는다(null 저장).
  */
 
@@ -209,21 +209,20 @@ export async function restoreWorkspace(kind: StoreKind, id: string, root: string
   const tasks: Promise<unknown>[] = [];
   // 탭이 없던 워크스페이스도 추가 탐색기 섹션은 되살린다 (applyWorkspaceState 는 빈 그룹 목록을 세우면 안 된다)
   if (s) tasks.push(s.groups.length > 0 ? applyWorkspaceState(ctx, s) : restoreExtraRoots(ctx, s));
-  // 보조창 — 저장된 자리·크기에 서브 창을 만들고 'restore' 핸드오프로 채운다 (sessions.applyHandoff).
-  // fromSession 은 이 세션(원본) — native 가 미러 세션을 만들고 toSession 을 채운다. 저장한 label 의 서브 창이
-  // 아직 살아 있으면(다른 세션의 탭을 가진 채 남은 창, ticket sub-window-restore-broken) 새 창을 겹쳐 만들지
-  // 않고 그 창에 핸드오프를 보낸다 — 자리·배율은 그 창의 것을 따른다 (미러는 서브가 ensure_mirror 로 만든다).
-  // label 일치가 곧 같은 창인 것은 native 가 새 label 을 저장본의 최대 번호 뒤에서 발급하기 때문이다 — 지난 실행의
-  // 저장본 label 은 이번 실행의 어떤 창과도 겹치지 않는다 (ticket sub-window-restore-label-collision)
-  const live =loaded.subs.length > 0 ? ((await tauri?.core.invoke('list_subs').catch(() => [])) as string[] | undefined) ?? [] : [];
-  for (const sub of loaded.subs) {
-    const { label, x, y, w, h, zoom, fontZoom: fz, ...state } = sub;
-    const call = live.includes(label)
-      ? tauri?.core.invoke('forward', { toWindow: label, event: 'tabs-handoff', payload: { kind: 'restore', fromSession: id, toSession: id, state } })
-      : tauri?.core.invoke('detach_tabs', { root, x, y, size: [w, h], zoom, handoff: { kind: 'restore', fromSession: id, state, fontZoom: fz } });
-    // sticky — 넘겨받은 저장본은 이 창이 되살아나 다시 저장해야 남는다. 실패를 놓치면 보조창이 말없이 사라진다
-    tasks.push(call?.catch((e: unknown) => notify('warning', `Could not restore a detached window: ${String(e)}`, undefined, { sticky: true })) ?? Promise.resolve());
-  }
+  // 보조창 — 'restore' 핸드오프로 채운다 (sessions.applyHandoff). fromSession 은 이 세션(원본) — native 가 미러 세션을
+  // 만들고 toSession 을 채운다. native(detach_tabs restore)가 이 메인 창의 보조창 중 이 세션 탭이 아직 없는 첫 창(만든
+  // 순서)에 넣고, 없으면 저장된 자리·크기로 새 창을 만든다 — 같은 메인 창의 세션들은 k 번째 보조창을 함께 쓴다. 지난
+  // 실행에 따로였던 창도 합쳐진다 (사용자 결정 2026-10-15, ticket sub-window-restore-split-per-session). 차례로 부른다 —
+  // 저장본은 창을 만든 순서로 오고, 한 세션의 k 번째가 다른 세션의 k 번째와 같은 창에 가야 한다
+  tasks.push((async () => {
+    for (const sub of loaded.subs) {
+      const { label: _label, x, y, w, h, zoom, fontZoom: fz, ...state } = sub;
+      // sticky — 넘겨받은 저장본은 이 창이 되살아나 다시 저장해야 남는다. 실패를 놓치면 보조창이 말없이 사라진다
+      await tauri?.core
+        .invoke('detach_tabs', { root, x, y, size: [w, h], zoom, restore: true, handoff: { kind: 'restore', fromSession: id, state, fontZoom: fz } })
+        .catch((e: unknown) => notify('warning', `Could not restore a detached window: ${String(e)}`, undefined, { sticky: true }));
+    }
+  })());
   await Promise.allSettled(tasks);
 }
 

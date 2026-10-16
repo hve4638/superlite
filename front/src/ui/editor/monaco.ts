@@ -12,7 +12,7 @@ import jsonWorker from 'monaco-editor/languages/features/json/json.worker?worker
 import cssWorker from 'monaco-editor/languages/features/css/css.worker?worker';
 import htmlWorker from 'monaco-editor/languages/features/html/html.worker?worker';
 import { language as markdownLanguage } from 'monaco-editor/languages/definitions/markdown/markdown';
-import { setApplyExternalEdit, setDisposeModels, type EditorsState } from '../../model/editors';
+import { eolOf, sessionEol, setApplyExternalEdit, setChangeEol, setDisposeModels, type EditorsState, type Eol } from '../../model/editors';
 import { languageOf } from '../../model/languages';
 import { registerCustomLanguages } from './languages';
 import type { SessionCtx } from '../../model/session';
@@ -140,6 +140,16 @@ monaco.editor.addKeybindingRule({ keybinding: monaco.KeyMod.CtrlCmd | monaco.Key
 // 내장이 아닌 언어(tmux·ssh_config …) — 첫 모델 전에 등록 (languages/index)
 registerCustomLanguages();
 
+// 우선 키와 겹치는 monaco 기본 키를 뺀다 — 편집기 포커스에서도 window 의 워크벤치 키바인딩이 받는다 (사용자 결정 2026-10-16, ticket
+// plugin-focus-shortcuts-lost): Alt+↑/↓ 줄 이동 → 카드 넘기기, Alt+C 찾기 대소문자 구분 → 카드 바, Ctrl+Shift+O 심볼로 이동 → 폴더
+// 열기. F1 은 MonacoHost 가 팔레트에 잇는다
+monaco.editor.addKeybindingRules([
+  { keybinding: monaco.KeyMod.Alt | monaco.KeyCode.UpArrow, command: '-editor.action.moveLinesUpAction' },
+  { keybinding: monaco.KeyMod.Alt | monaco.KeyCode.DownArrow, command: '-editor.action.moveLinesDownAction' },
+  { keybinding: monaco.KeyMod.Alt | monaco.KeyCode.KeyC, command: '-toggleFindCaseSensitive' },
+  { keybinding: monaco.KeyMod.CtrlCmd | monaco.KeyMod.Shift | monaco.KeyCode.KeyO, command: '-editor.action.quickOutline' },
+]);
+
 /** 공유 옵션 — 폰트 기본값은 theme/fonts.ts 단일 소스, 라인 하이라이트 border(#282828) */
 export const EDITOR_OPTIONS: monaco.editor.IStandaloneEditorConstructionOptions = {
   theme: 'superlite-dark',
@@ -250,6 +260,9 @@ export function modelFor(ctx: SessionCtx, path: string): monaco.editor.ITextMode
     if (!model) {
       const doc = ctx.editors.editors.docs.get(path);
       model = monaco.editor.createModel(doc?.content ?? '', languageOf(path), uri);
+      // WHY: 줄바꿈이 없는 내용(새 파일·빈 파일·한 줄)은 monaco 가 앱이 도는 OS 로 줄 끝을 정한다 — Windows 앱에서
+      //      원격 Linux 의 새 파일에 붙여넣은 스크립트가 CRLF 로 저장됐다. 세션 머신 기준으로 (ticket editor-eol-crlf)
+      if (model.getLineCount() === 1) model.setEOL(eolSeq(sessionEol(ctx.workbench.workbench.rootPath)));
     }
     sm.models.set(path, model);
   }
@@ -267,6 +280,10 @@ setApplyExternalEdit((state, path, content) => {
   const sm = sessionModels.get(state);
   const model = sm?.models.get(path) ?? (sm ? monaco.editor.getModel(fileUri(sm.n, path)) : null);
   if (!model || model.isDisposed()) return;
+  // 디스크의 줄 끝을 따른다 — 아니면 넣는 글이 모델의 줄 끝으로 바뀌어, 밖에서 CRLF 를 LF 로 고친 파일이 다음 저장에
+  // CRLF 로 되돌아간다 (ticket editor-eol-crlf)
+  const eol = eolOf(content).eol;
+  if (eol !== null && eol !== model.getEOL()) model.pushEOL(eolSeq(eol));
   const old = model.getValue();
   if (old === content) return;
   let s = 0;
@@ -297,6 +314,19 @@ setApplyExternalEdit((state, path, content) => {
     () => null,
   );
 });
+
+// statusbar 의 줄 끝 메뉴 — pushEOL 은 undo 스택에 쌓인다
+setChangeEol((state, path, eol) => {
+  const sm = sessionModels.get(state);
+  const model = sm?.models.get(path) ?? (sm ? monaco.editor.getModel(fileUri(sm.n, path)) : null);
+  if (!model || model.isDisposed()) return undefined;
+  model.pushEOL(eolSeq(eol));
+  return model.getValue();
+});
+
+function eolSeq(eol: Eol): monaco.editor.EndOfLineSequence {
+  return eol === '\r\n' ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF;
+}
 
 // 에디터에 물린 채 dispose 하지 않는다 — monaco 내부의 분리 처리에 기대지 않고 명시적으로 뗀다
 function detachAndDispose(model: monaco.editor.ITextModel): void {

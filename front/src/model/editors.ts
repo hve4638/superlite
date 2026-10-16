@@ -555,6 +555,40 @@ export function setDisposeModels(fn: (state: EditorsState, path: string) => void
   disposeModels = fn;
 }
 
+/** 줄 끝 (ticket editor-eol-crlf) — monaco 모델은 한 종류만 담는다 */
+export type Eol = '\n' | '\r\n';
+
+/** 세션 머신의 기본 줄 끝 — 데몬이 Windows 면 CRLF, 그 외 LF. 데몬 머신은 워크스페이스 루트의 드라이브 문자로 가린다
+ *  (host.requestPath 와 같은 판정 — relay 왕복·원격 uname 없이 동기로). 루트를 아직 모르면 LF */
+export function sessionEol(rootPath: string): Eol {
+  return /^[a-zA-Z]:/.test(rootPath) ? '\r\n' : '\n';
+}
+
+/** 글의 줄 끝 — monaco 가 모델을 만들 때와 같은 규칙(CR 계열이 줄바꿈의 절반을 넘으면 CRLF), 줄바꿈이 없으면 null.
+ *  mixed 는 두 종류 이상이 섞였는가 — monaco 는 열 때 eol 로 통일하므로 디스크 원문으로만 알 수 있다 */
+export function eolOf(text: string): { eol: Eol | null; mixed: boolean } {
+  const count = (s: string) => {
+    let n = 0;
+    for (let i = text.indexOf(s); i !== -1; i = text.indexOf(s, i + s.length)) n++;
+    return n;
+  };
+  const crlf = count('\r\n');
+  const cr = count('\r') - crlf;
+  const lf = count('\n') - crlf;
+  const total = cr + lf + crlf;
+  return {
+    eol: total === 0 ? null : cr + crlf > total / 2 ? '\r\n' : '\n',
+    mixed: [cr, lf, crlf].filter((n) => n > 0).length > 1,
+  };
+}
+
+/** 문서의 줄 끝을 바꾸는 훅 — ui/editor/monaco.ts 가 등록한다 (setApplyExternalEdit 와 같은 seam).
+ *  바꾼 뒤의 모델 내용을 돌려준다, 모델이 없으면 undefined */
+let changeEolHook: ((state: EditorsState, path: string, eol: Eol) => string | undefined) | null = null;
+export function setChangeEol(fn: (state: EditorsState, path: string, eol: Eol) => string | undefined): void {
+  changeEolHook = fn;
+}
+
 /** 세션의 editors 상태 객체 — monaco 훅(applyExternalEdit·disposeModels)이 어느 세션의 모델인지 가리는 키.
  *  모델 캐시가 세션별이라(ticket session-tab-editor-persist) 배경 세션의 재로드도 자기 모델에 바로 반영된다 */
 export type EditorsState = ReturnType<typeof createEditors>['editors'];
@@ -591,6 +625,8 @@ export function createEditors(backend: ThinBackend) {
     docs: new Map<string, Doc>(),
     /** 커서 위치 (statusbar 표시용, 1-based) */
     cursor: { line: 1, col: 1 },
+    /** 활성 편집기 모델의 줄 끝 (statusbar 표시용) — MonacoHost 가 커서처럼 적는다 (ticket editor-eol-crlf) */
+    eol: '\n' as Eol,
     /** 이미지 뷰어 상태 (path 키) — ImageView 가 세우고 statusbar 가 활성 탭 경로로 읽는다.
      *  배율(zoom)은 'fit'(영역 맞춤, 초기값) 또는 원본 대비 배율 숫자(1 = 100%, 휠 줌).
      *  뷰 상태지만 문서(docs)처럼 경로 단위 공유 — 같은 이미지를 보는 그룹들이 함께
@@ -1879,6 +1915,16 @@ export function createEditors(backend: ThinBackend) {
     }
   }
 
+  /** 문서의 줄 끝을 바꾼다 (statusbar 메뉴, ticket editor-eol-crlf) — 모델 편집이라 undo 되고, 저장해야 디스크에 쓰인다.
+   *  같은 줄 끝을 골라도 버퍼를 모델 내용으로 맞춘다: 섞인 파일은 monaco 가 열 때 이미 통일했지만, 편집 전까지 버퍼는
+   *  디스크 원문이라 저장할 것이 없다 */
+  function changeEol(path: string, eol: Eol): void {
+    const content = changeEolHook?.(editors, path, eol);
+    if (content !== undefined) updateContent(path, content);
+    // statusbar 클릭이 뺏어 간 포커스를 편집기로 — 바로 Ctrl+Z 로 되돌릴 수 있게 (VS Code 동일)
+    requestFocus();
+  }
+
   /** 외부 삭제 표시 토글 — watch 의 실존 재검증이 세우고, 재생성·저장 성공이 내린다 */
   function setOrphaned(path: string, on: boolean): void {
     if (on) editors.orphaned.add(path);
@@ -2307,7 +2353,7 @@ export function createEditors(backend: ThinBackend) {
     openFolderTab, openFolderTabSplit, navigateFolderTab, addGroupBeside, setFolderStyle, setFolderSort,
     openFileSplit, closeTab,
     reopenClosedEditor, moveTabToGroup, moveTabSplit,
-    splitGroup, closeEmptyGroup, toggleGroupLock, setGroupOpenPriority, updateContent, setOrphaned, remapPaths, closePathTabs,
+    splitGroup, closeEmptyGroup, toggleGroupLock, setGroupOpenPriority, updateContent, changeEol, setOrphaned, remapPaths, closePathTabs,
     reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, indentOf,
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
     openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
@@ -2416,6 +2462,7 @@ export const toggleGroupLock = (groupId: number): void => ctx().editors.toggleGr
 export const setGroupOpenPriority = (groupId: number, priority: OpenPriority | undefined): void => ctx().editors.setGroupOpenPriority(groupId, priority);
 export const updateContent = (path: string, content: string): void =>
   ctx().editors.updateContent(path, content);
+export const changeEol = (path: string, eol: Eol): void => ctx().editors.changeEol(path, eol);
 export const setOrphaned = (path: string, on: boolean): void => ctx().editors.setOrphaned(path, on);
 export const remapPaths = (from: string, to: string): void => ctx().editors.remapPaths(from, to);
 export const closePathTabs = (path: string): void => ctx().editors.closePathTabs(path);

@@ -13,6 +13,7 @@ import { attachTerminal } from './terminal';
 import { onCardRemoved } from './decks';
 import { backendApiUrl } from './host';
 import { registerVerb } from './verbs';
+import { CODE_KEYS, priorityChords } from './commands';
 
 type ServiceBackend = ThinBackend &
   Required<Pick<ThinBackend, 'serviceStart' | 'serviceStop' | 'serviceRelease' | 'serviceList' | 'serviceSend' | 'serviceConnect' | 'serviceWrite' | 'serviceDisconnect'>>;
@@ -143,9 +144,11 @@ export interface ServiceConnection {
 }
 
 /** relay /svc 입구 (ticket plugin-service-web) — 이 세션·서비스 좌표의 토큰을 받아 iframe 주소로. 앱은 relay 오리진을 붙이고
- *  ?tkn= 은 떼어 낸다 (backendApiUrl 이 붙이는 비밀이 iframe 주소에 남지 않게) */
+ *  ?tkn= 은 떼어 낸다 (backendApiUrl 이 붙이는 비밀이 iframe 주소에 남지 않게). keys 는 relay 가 그 문서에 넣는 키 전달 스크립트의
+ *  우선 키 (ticket plugin-focus-shortcuts-lost) */
 async function openWeb(session: string, ref: ServiceRef): Promise<{ url: string; token: string }> {
-  const q: Record<string, string> = { session, plugin: ref.plugin, service: ref.service, unit: ref.unit ?? 'workspace' };
+  const keys = JSON.stringify({ chords: priorityChords(), codeKeys: CODE_KEYS });
+  const q: Record<string, string> = { session, plugin: ref.plugin, service: ref.service, unit: ref.unit ?? 'workspace', keys };
   if (ref.owner !== undefined) q.owner = ref.owner;
   const api = backendApiUrl('/svc/open', q);
   if (api === null) throw new Error('relay is not reachable');

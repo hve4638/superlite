@@ -595,8 +595,9 @@ function initSubWindow(): void {
   effect(() => {
     const total = totalTabs();
     if (total > 0) everHadTabs = true;
-    // 마지막 탭이 메인으로 돌아갔다 — 이 서브 창의 워크스페이스 저장을 지우고 닫는다
-    else if (everHadTabs && !subLeaving) void forgetSubWorkspaces().then(destroyWindow);
+    // 마지막 탭이 메인으로 돌아갔다 — 이 서브 창의 워크스페이스 저장을 지우고 닫는다. 지우는 사이 다른 세션의 보조창
+    // 복원이 이 창에 들어왔으면 닫지 않는다 (native 는 닫히기 전까지 이 창을 복원 대상으로 본다)
+    else if (everHadTabs && !subLeaving) void forgetSubWorkspaces().then(() => totalTabs() === 0 && destroyWindow());
   });
 }
 

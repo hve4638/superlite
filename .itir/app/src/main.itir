@@ -49,10 +49,10 @@ fn move_session_to_window() {
   role: Tauri command — 세션 탭을 다른(살아 있는) 창으로 병합. 소속을 옮기고 그 창 소속 엔트리들 사이의 to_index 자리에 넣는다 (넘치면 그 창의 마지막 뒤). 출처 창이 자기 상태를 직렬화해 부른다 — 대상 창의 드롭은 forward 로 출처에 요청만 한다 (핸드오프는 항상 출처가 만든다). 핸드오프 적재 + handoff-available, 대상 창 포커스. 출처 창이 비면 그 창을 닫는다(close_if_empty). async — 창을 닫는 커맨드는 메인 스레드를 피한다
 }
 fn detach_tabs() {
-  role: Tauri command — 에디터·터미널 탭을 새 서브 창으로 분리 (2026-09-08 개정). 호출 창의 메인 소속 서브 창(groups.subs)을 만들고, 핸드오프 fromSession(데몬 세션 id — 메인 세션 또는 미러)의 원본 세션에 대한 미러(같은 root 의 새 세션, groups.mirrors)를 그 창에 만든다 — open_workspace 의 "이미 열림 → 포커스" 규칙을 의도적으로 건너뛴다. 핸드오프(객체가 아니면 거절 — Value IndexMut 패닉 방지)에 toSession 을 원본 id 로 채운다 (서브 창 front 는 세션을 원본 id 로 키잡고 연결만 미러 id 로 연다). 창 생성 실패는 세션·핸드오프를 되돌린다(롤백 — front 는 떼어 둔 탭을 복원). 터미널은 그 새 창이 adoptTerminal(와이어 v10)로 출처 세션에서 가져간다. 새 창은 호출(출처) 창과 같은 가상 데스크톱으로(Windows, vdesk::follow) size(옵션, 논리 px)는 새 창의 inner_size — 보조창 복원이 저장된 크기로 만들 때 (workspace-state-restore) — 이때 저장 자리가 지금 모니터 작업 영역 밖이면 안으로 물린다(fit_on_screen, ticket sub-window-restore-label-collision) zoom 인자는 보조창 복원이 저장된 웹뷰 줌 레벨을 넘기는 자리(±ZOOM_MAX 클램프) — 없으면 출처 창 값을 물려받는다 (ticket zoom-per-window)
+  role: Tauri command — 에디터·터미널 탭을 새 서브 창으로 분리 (2026-09-08 개정). 호출 창의 메인 소속 서브 창(groups.subs)을 만들고, 핸드오프 fromSession(데몬 세션 id — 메인 세션 또는 미러)의 원본 세션에 대한 미러(같은 root 의 새 세션, groups.mirrors)를 그 창에 만든다 — open_workspace 의 "이미 열림 → 포커스" 규칙을 의도적으로 건너뛴다. 핸드오프(객체가 아니면 거절 — Value IndexMut 패닉 방지)에 toSession 을 원본 id 로 채운다 (서브 창 front 는 세션을 원본 id 로 키잡고 연결만 미러 id 로 연다). 창 생성 실패는 세션·핸드오프를 되돌린다(롤백 — front 는 떼어 둔 탭을 복원). 터미널은 그 새 창이 adoptTerminal(와이어 v10)로 출처 세션에서 가져간다. 새 창은 호출(출처) 창과 같은 가상 데스크톱으로(Windows, vdesk::follow) size(옵션, 논리 px)는 새 창의 inner_size — 보조창 복원이 저장된 크기로 만들 때 (workspace-state-restore) — 이때 저장 자리가 지금 모니터 작업 영역 밖이면 안으로 물린다(fit_on_screen, ticket sub-window-restore-label-collision) zoom 인자는 보조창 복원이 저장된 웹뷰 줌 레벨을 넘기는 자리(±ZOOM_MAX 클램프) — 없으면 출처 창 값을 물려받는다 (ticket zoom-per-window). restore 인자는 보조창 복원 — 새 창 대신 이 메인 창의 서브 창 중 이 세션 탭이 아직 없는 첫 창(만든 순서)에 미러를 더하고 'restore' 핸드오프를 큐로 적재(deliver_handoff — 아직 로드 중인 창에도 닿는다)하며 그 창의 자리·크기·배율(핸드오프 fontZoom 제거)은 건드리지 않는다, 그런 창이 없으면 종전대로 새 창 (place_sub, 사용자 결정 2026-10-15, ticket sub-window-restore-split-per-session). 창 생성 실패의 롤백은 그 창 소속 세션 전부 — 만드는 사이 다른 세션의 복원이 그 창을 골랐을 수 있다
 }
 fn ensure_mirror(origin) -> id {
-  role: Tauri command — 서브 창이 아직 미러가 없는 세션(원본 id)에 탭을 받게 될 때(다른 창 탭바 드롭이 자리표시 컨텍스트에 떨어짐) 미러를 만든다. 이미 있으면 그 id. 생성 시 방송 — front reconcile 이 컨텍스트를 교체한다. 빈 세션(root 없음)은 거절
+  role: Tauri command — 서브 창이 아직 미러가 없는 세션(원본 id)에 탭을 받게 될 때(다른 창 탭바 드롭이 자리표시 컨텍스트에 떨어짐) 미러를 만든다. 이미 있으면 그 id. 방송 — front reconcile 이 컨텍스트를 교체한다. 이미 있어도 방송한다 — 보조창 복원은 native 가 미러를 먼저 만들어 알리므로, 부팅 중 그 방송을 놓친 창이 자리표시로 남아 부르면 방송이 있어야 미룬 핸드오프가 풀린다. 빈 세션(root 없음)은 거절
 }
 fn set_active_session(id) {
   role: Tauri command — 활성 세션 전환 알림. 호출 창의 메인 창 단위로 기억(groups.active)하고 메인·서브 묶음 전체에 session-active 로 방송(emit_group, 호출 창 포함 — front 는 같은 id 면 무동작). 메인 소속이 아닌 id 는 무시
@@ -151,7 +151,7 @@ fn forget_recent() {
   role: Tauri command — 최근 폴더에서 root 하나 제거 후 저장 (시작 페이지 ×). 고정 그룹은 그대로
 }
 fn get_workspace_state() {
-  role: Tauri command — 세션 id 의 root 에 저장된 워크스페이스 상태를 {state, subs} 로 돌려준다 (front 스냅샷 JSON, 내용은 해석하지 않음; subs 는 보조창 몫에 label·x·y·w·h·zoom 을 얹은 목록이고 넘기면서 비운다 — 되살아난 서브 창이 다시 저장하므로 남기면 중복 창이 생긴다. 비우기는 메모리에만 하고 파일은 다음 저장(보통 되살아난 서브 창의 첫 저장)에 반영된다 — 창 생성 실패·앱 종료로 되살아나지 못해도 다음 기동에 저장본이 남는다 (ticket sub-window-restore-label-collision). 그 label 의 서브 창이 살아 있고 이 세션의 미러를 갖고 있으면(메인 창 새로고침) 그 항목만 남기고 넘기지 않는다 — 다른 세션의 탭만 가진 서브 창이 떠 있는 채 세션을 다시 열어도 넘어간다, ticket sub-window-restore-broken) (ticket workspace-state-restore). primary_root 규칙: 호출 창 소유이고 그 root 의 첫(가장 오래된) 세션일 때만 — 탭 분리로 생긴 두 번째 세션은 null
+  role: Tauri command — 세션 id 의 root 에 저장된 워크스페이스 상태를 {state, subs} 로 돌려준다 (front 스냅샷 JSON, 내용은 해석하지 않음; subs 는 보조창 몫에 label·x·y·w·h·zoom 을 얹은 목록으로 창을 만든 순서(label 번호)이고 넘기면서 비운다 — 되살아난 서브 창이 다시 저장하므로 남기면 중복 창이 생긴다. 비우기는 메모리에만 하고 파일은 다음 저장(보통 되살아난 서브 창의 첫 저장)에 반영된다 — 창 생성 실패·앱 종료로 되살아나지 못해도 다음 기동에 저장본이 남는다 (ticket sub-window-restore-label-collision). 그 label 의 서브 창이 살아 있고 이 세션의 미러를 갖고 있으면(메인 창 새로고침) 그 항목만 남기고 넘기지 않는다 — 다른 세션의 탭만 가진 서브 창이 떠 있는 채 세션을 다시 열어도 넘어간다, ticket sub-window-restore-broken) (ticket workspace-state-restore). primary_root 규칙: 호출 창 소유이고 그 root 의 첫(가장 오래된) 세션일 때만 — 탭 분리로 생긴 두 번째 세션은 null
 }
 fn set_workspace_state() {
   role: Tauri command — 워크스페이스 상태 저장 (front 가 변경 디바운스·닫기 시점에 통째로). primary_root 규칙으로 거절 가능. persisted.workspaces 는 최근 저장 순 최대 64, 즉시 save_state. 그 root 의 subs(보조창 몫)는 건드리지 않는다
@@ -232,7 +232,10 @@ fn slots_of(list, windows, label) -> indices {
 }
 
 fn new_window_label() {
-  role: 분리 창 label 발급 — w1, w2 … (첫 창은 main). 번호는 state.json 의 저장된 서브 창 label 최대 번호 뒤에서 시작한다(label_seed) — 지난 실행의 저장본 label 이 이번 실행의 창과 겹치면 보조창 복원이 남의 창을 옛 창으로 오인한다 (ticket sub-window-restore-label-collision)
+  role: 분리 창 label 발급 — w1, w2 … (첫 창은 main). 번호는 state.json 의 저장된 서브 창 label 최대 번호 뒤에서 시작한다(label_seed) — 서브 창 몫은 label 로 upsert·조회하므로 아직 복원되지 않은 지난 실행의 저장본 label 이 이번 실행의 창과 겹치면 안 된다 (ticket sub-window-restore-label-collision). 번호는 만든 순서라 보조창 복원의 창 순서가 된다
+}
+fn place_sub(list, windows, groups, main, origin, root, restore, fresh) -> placement {
+  role: 탭 분리의 서브 창 자리 — 보조창 복원(restore)이면 메인 창의 서브 창을 만든 순서(label 번호)로 보아 origin 의 미러가 아직 없는 첫 창(사용자가 직접 떼어 낸 창 포함)을 고르고, 아니면(또는 없으면) 새 label 을 서브 창으로 예약(groups.subs)한 뒤 그 창에 origin 의 미러 세션을 만든다. 세 락 안에서 고르기·예약·미러를 한 번에 — 거의 함께 온 두 세션의 복원도 뒤에 온 쪽이 앞의 창(만드는 중이어도)을 고른다. 지난 실행에 어느 창이었는지는 보지 않는다 — 같은 메인 창의 세션들은 k 번째 보조창을 함께 쓴다 (사용자 결정 2026-10-15). 반환은 (창 label, 미러 id, 기존 창인가)
 }
 fn is_empty_root() {
   role: 빈 세션 root 판정 — None(로컬 시작 페이지) 또는 경로 없는 원격 ssh://host(원격 시작 페이지). 둘 다 폴더 열기의 제자리 교체 대상

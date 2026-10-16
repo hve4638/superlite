@@ -5,8 +5,8 @@ export class Svc {
   fn enter(session) -> EnterLinkRx {
     role: relay() 시작 — 이 /ws 연결을 세션의 Link 로 등록, (가드, Link, 끼워 넣을 줄 수신기)
   }
-  fn open(session, svc) -> token {
-    role: 토큰 발급 — getrandom 24바이트 hex, 매번 새것
+  fn open(session, svc, keys) -> token {
+    role: 토큰 발급 — getrandom 24바이트 hex, 매번 새것. keys(우선 키 JSON, 없으면 None)는 그 토큰의 문서에 넣을 키 전달 스크립트 몫
   }
   fn close(token) {
     role: 토큰 폐기
@@ -28,5 +28,17 @@ fn open_stream(link, svc) -> duplex {
   role: serviceConnect{web} 뒤 tokio duplex 한 끝을 돌려준다 — 서비스 → hyper 는 conn 바이트, hyper → 서비스는 serviceWrite 를 하나씩 기다려(데몬이 요청마다 태스크라 순서 보장), 끝나면 serviceDisconnect. ponytail: 조각마다 왕복 하나
 }
 export fn proxy(svc, token, rest, req) -> Response {
-  role: /svc/<토큰>/<rest> → 서비스 웹의 /<rest>(쿼리 유지) — hyper http1 클라이언트(with_upgrades), 쿠키·authorization 은 빼고 넘긴다. 101 이면 양쪽 upgrade 를 copy_bidirectional 로 잇는다(WebSocket). 모르는 토큰 404, 세션 연결 없음 503, 서비스 실패 502. 응답마다 Referrer-Policy: no-referrer 와 Access-Control-Allow-Origin: *(자격 없음 — sandbox 안 출처 null 서비스 웹의 module·글꼴, 서비스가 붙인 ACAO 는 덮는다. plugin-main-renderer 4단계)
+  role: /svc/<토큰>/<rest> → 서비스 웹의 /<rest>(쿼리 유지) — hyper http1 클라이언트(with_upgrades), 쿠키·authorization 은 빼고 넘긴다. 101 이면 양쪽 upgrade 를 copy_bidirectional 로 잇는다(WebSocket). 모르는 토큰 404, 세션 연결 없음 503, 서비스 실패 502. 응답마다 Referrer-Policy: no-referrer 와 Access-Control-Allow-Origin: *(자격 없음 — sandbox 안 출처 null 서비스 웹의 module·글꼴, 서비스가 붙인 ACAO 는 덮는다. plugin-main-renderer 4단계). 토큰에 keys 가 있고 문서 항해(is_navigation)면 Accept-Encoding: identity 로 받아 inject_keys 를 거친다
+}
+fn is_navigation(req) -> Bool {
+  role: GET 이고 Sec-Fetch-Dest 가 document·iframe·frame (헤더가 없으면 Accept 에 text/html) — fetch 로 받는 HTML 조각에는 넣지 않는다
+}
+fn inject_keys(res, keys) -> Response {
+  role: 키 전달 (ticket plugin-focus-shortcuts-lost, 사용자 결정 2026-10-16 — iframe 안의 키가 앱 창에 오지 않는다). 200 의 비압축 text/html 만: 몸체를 통째로(상한 16MiB) 받아 inject_at 자리에 <script data-superlite-keys="{chords, codeKeys}">KEYS_SCRIPT</script> 를 넣고 Content-Length·Transfer-Encoding 을 지우며 CSP 헤더마다 allow_script. 스크립트는 우선 키를 capture 단계에서 막고 parent 로 {t:'key', key, code, ctrlKey, shiftKey, altKey, metaKey} 를 보낸다 (최상위로 열렸으면 무동작). 내용이 고정이라 해시도 고정 — 목록은 속성으로. 형식 ws docs/decision/key-forwarding.md
+}
+fn inject_at(doc) -> usize {
+  role: <head> 뒤 → <html> 뒤 → doctype 뒤 → 맨 앞(BOM 뒤) — 페이지 스크립트·<base>·meta CSP 보다 먼저
+}
+fn allow_script(csp, hash) -> String {
+  role: 정책마다 script-src-elem → script-src → default-src 중 처음 있는 지시어에 'sha256-<해시>' 를 더한다 ('none' 은 뺀다). 'unsafe-inline' 이 살아 있으면(nonce·해시·strict-dynamic 없음) 그대로 — 해시를 더하면 페이지 자신의 인라인 스크립트가 막힌다
 }

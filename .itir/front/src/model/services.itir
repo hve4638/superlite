@@ -4,6 +4,7 @@ import { SessionCtx } from './session'
 import { attachTerminal } from './terminal'
 import { onCardRemoved } from './decks'
 import { registerVerb } from './verbs'
+import { CODE_KEYS, priorityChords } from './commands'
 
 role: 백그라운드 서비스의 프론트 쪽 (와이어 v33, ticket background-service — 사용자 결정 2026-09-25). 데몬이 tmux 세션 안에서 띄우는 상주 프로세스를 켜고(attach-or-start)·끄고·나열하고·붙는다. 대상은 활성 세션(ctx())의 데몬 — 원격이면 원격이고 소켓 연결도 원격 데몬이 중계한다(포트 포워드 없음). start·stop·list·send·connect·open 은 마지막 인자로 세션을 받는다(기본 ctx()) — 플러그인 뷰 ctx 의 services 가 뷰의 세션을 넘긴다 (ticket plugin-api-card-session). 플러그인 앱(pluginApps)은 이 모듈 위에서 "workspace·stdio·persistent, kind app" 서비스로 돈다. 백엔드의 onServiceEvent 는 단일 슬롯이라 이 모듈이 백엔드마다 한 번 받아(watchServiceEvents) 나눠 준다 — 상태는 onServiceState 구독자, stdio 메시지는 onServiceMessage 구독자, 소켓 data·closed 는 그 연결(connectService)에게. Sessions 뷰 others 절의 원장 servicesState(앱 포함)도 여기. 이 모듈은 최상위 부작용이 없다 — host.ts 가 부팅 끝에 initServices 를 부른다 (pluginApps 와 같은 순환 TDZ 규칙, pluginApps 보다 먼저)
 
@@ -42,7 +43,7 @@ export fn watchServiceEvents(backend) {
 }
 export type ServiceConnection
 export fn connectService(ref, timeoutMs?, s?) -> ServiceConnection {
-  role: s(기본 활성 세션) 백엔드에서 serviceConnect (준비 대기) 뒤 연결 한 벌 — write(bytes·문자열, 소켓 통로)·send(message, stdio 통로)·onData·onMessage(그 좌표·같은 백엔드 것만)·onClose(서비스 종료·소켓 닫힘·백엔드 연결 끊김 때 한 번)·close(detach — 서비스는 산다)·webUrl(웹 서비스의 iframe 주소 — relay POST /svc/open 으로 이 세션·좌표의 토큰을 받는다, 연결당 하나, 연결이 끝나면 /svc/close. 앱은 relay 오리진을 붙이고 ?tkn= 은 뗀다 — ticket plugin-service-web)
+  role: s(기본 활성 세션) 백엔드에서 serviceConnect (준비 대기) 뒤 연결 한 벌 — write(bytes·문자열, 소켓 통로)·send(message, stdio 통로)·onData·onMessage(그 좌표·같은 백엔드 것만)·onClose(서비스 종료·소켓 닫힘·백엔드 연결 끊김 때 한 번)·close(detach — 서비스는 산다)·webUrl(웹 서비스의 iframe 주소 — relay POST /svc/open 으로 이 세션·좌표의 토큰을 받는다, 연결당 하나, 연결이 끝나면 /svc/close. 앱은 relay 오리진을 붙이고 ?tkn= 은 뗀다 — ticket plugin-service-web. keys 에 우선 키 {chords: commands.priorityChords(), codeKeys: CODE_KEYS} 를 실어 relay 가 그 문서에 키 전달 스크립트를 넣게 한다 — ticket plugin-focus-shortcuts-lost)
 }
 export fn openService(spec, timeoutMs?, s?) -> ServiceConnection {
   role: 카드 하나의 입구 — startService(attach-or-start) 뒤 connectService. 세션은 부른 때 한 번 정해 둘 다 같은 데몬으로. 기존 것에 붙으려던 사이 그것이 끝났으면(종료 직후의 틈) 한 번 더 start·connect

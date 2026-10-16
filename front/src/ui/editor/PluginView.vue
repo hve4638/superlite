@@ -7,6 +7,7 @@ import { frameEntry, openFrameView } from '../../model/pluginRenderer';
 import type { PluginFrame } from '../../model/pluginFrame';
 import { activeMachine, copyToRemote, machineOf, viewSessionApi } from '../../model/plugin';
 import { errText, notify } from '../../model/notifications';
+import { runKeybinding } from '../../model/commands';
 import CardNotices from './CardNotices.vue';
 import { maybeSessionScope } from './sessionScope';
 
@@ -137,13 +138,36 @@ function unmountView(): void {
   shadow?.replaceChildren();
 }
 
-onMounted(() => void mountView());
+// 뷰 안의 iframe (slcode 카드의 서비스 웹 등 — ticket plugin-focus-shortcuts-lost). iframe 안의 클릭은 부모에 mousedown 이 오지 않아
+// 그룹 활성화가 빠진다 — UrlView·HtmlPreview 와 같은 window blur 트릭. Shadow DOM 안이라 document.activeElement 는 host 다
+function onWindowBlur(): void {
+  if (host.value !== null && document.activeElement === host.value && shadow?.activeElement instanceof HTMLIFrameElement) emit('focus');
+}
+// relay /svc 가 서비스 웹 문서에 넣은 전달 스크립트가 parent 로 보낸 우선 키 {t:'key', …} (형식 ws docs/decision/key-forwarding.md) —
+// 이 뷰 안 iframe 이 보낸 것만 받는다. 그 카드의 그룹을 먼저 활성으로 해 탭·카드 넘기기가 이 그룹에 작용하게 한다
+function onMessage(e: MessageEvent): void {
+  const d = e.data as Record<string, unknown> | null;
+  if (d?.t !== 'key' || typeof d.key !== 'string' || typeof d.code !== 'string') return;
+  if (!shadow || ![...shadow.querySelectorAll('iframe')].some((f) => f.contentWindow === e.source)) return;
+  emit('focus');
+  runKeybinding({ key: d.key, code: d.code, ctrlKey: d.ctrlKey === true, shiftKey: d.shiftKey === true, altKey: d.altKey === true, metaKey: d.metaKey === true });
+}
+
+onMounted(() => {
+  void mountView();
+  window.addEventListener('blur', onWindowBlur);
+  window.addEventListener('message', onMessage);
+});
 // 정의가 오거나 바뀌면(플러그인 로드·재로드) 다시 mount
 watch(def, () => {
   unmountView();
   void mountView();
 });
-onBeforeUnmount(unmountView);
+onBeforeUnmount(() => {
+  window.removeEventListener('blur', onWindowBlur);
+  window.removeEventListener('message', onMessage);
+  unmountView();
+});
 </script>
 
 <template>

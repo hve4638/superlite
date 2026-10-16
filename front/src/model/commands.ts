@@ -34,7 +34,8 @@ export interface Command {
   title: string;
   /** 표시용 키바인딩 라벨 (예: "Ctrl+Shift+P") */
   keybinding?: string;
-  /** 터미널 포커스 중에도 워크벤치가 가로챈다 (VS Code commandsToSkipShell). 없으면 셸행 */
+  /** 터미널 포커스 중에도 워크벤치가 가로챈다 (VS Code commandsToSkipShell). 없으면 셸행. 이 표식이 곧 우선 키다 — 편집기·폴더 탭·
+   *  플러그인 서비스 웹 iframe 포커스에서도 앱이 먼저 받는다 (priorityChords, 사용자 결정 2026-10-16 ticket plugin-focus-shortcuts-lost) */
   skipShell?: boolean;
   /** false 면 팔레트에 보이지 않는다 — 플러그인 명령은 활성 세션에서 켜지는 인스턴스가 있을 때만 (ticket plugin-placement-local-remote) */
   when?: () => boolean;
@@ -119,12 +120,18 @@ export function isShellSkippingChord(e: KeyboardEvent): boolean {
   return byChord.get(chordOf(e))?.skipShell === true;
 }
 
+/** 우선 키 chord 전부 (skipShell 이 켜진 chord) — relay /svc 가 서비스 웹 문서에 넣는 전달 스크립트가 이 키만 앱으로 넘긴다
+ *  (ticket plugin-focus-shortcuts-lost, 형식은 ws docs/decision/key-forwarding.md) */
+export function priorityChords(): string[] {
+  return [...byChord].filter(([, b]) => b.skipShell).map(([c]) => c);
+}
+
 /** 워크벤치 키바인딩의 chord 전부 — 플러그인 sandbox iframe 이 이 키만 창으로 넘긴다 (ticket plugin-main-renderer 3단계) */
 export function keybindingChords(): string[] {
   return [...byChord.keys()];
 }
 
-/** sandbox iframe 이 넘긴 키 — 워크벤치 키바인딩이면 실행한다 */
+/** iframe(서비스 웹 문서·sandbox)이 넘긴 키 — 워크벤치 키바인딩이면 실행한다 */
 export function runKeybinding(e: KeyLike): void {
   byChord.get(chordOf(e))?.cmd.run();
 }
@@ -287,7 +294,7 @@ export function setupCommands(): void {
   });
 
   // card 바 숨기기/보이기 (ticket deck-card-model, 사용자 결정 2026-10-01) — 활성 탭의 오른쪽 카드 목록. 터미널 포커스 중에도 가로챈다
-  // (덱 대부분이 터미널이다 — 셸의 Alt+C(단어 첫 글자 대문자)는 잃는다)
+  // (덱 대부분이 터미널이다 — 셸의 Alt+C(단어 첫 글자 대문자)는 잃는다). 편집기의 찾기 대소문자 구분 Alt+C 도 뺐다 (monaco.ts)
   register({
     id: 'workbench.action.tab.toggleCardBar',
     title: 'Tab: Toggle Card Bar',
@@ -428,7 +435,7 @@ export function setupCommands(): void {
   // VS Code 원격과 같은 방식 — 확정은 host.openFolder). 앱은 퀵인풋이 열린 상태에서 Ctrl+O 를
   // 한 번 더 누르면 OS 다이얼로그로 넘어간다 (QuickInput, web-folder-open.md). mock 은 세션
   // 개념이 없어 미등록. Ctrl+Shift+O 는 같은 동작이되 터미널 포커스에서도 가로챈다 — Ctrl+O 는
-  // 종전대로 셸로 간다 (ticket open-folder-shortcut-shell)
+  // 종전대로 셸로 간다 (ticket open-folder-shortcut-shell). 편집기의 심볼로 이동 Ctrl+Shift+O 는 뺐다 (monaco.ts)
   if (sessionsEnabled()) {
     register({
       id: 'workbench.action.files.openFolder',
@@ -450,8 +457,8 @@ export function setupCommands(): void {
   // 세션 탭 순환. 브라우저에서는 둘 다 예약키라 앱 전용이고 (Ctrl+PageUp/Down 이 겸용 대안),
   // Ctrl+Alt+Tab 은 Windows OS 태스크 전환기가 가로채 기각 (실기 확인).
   // 방향키판(ticket tab-arrow-keys, 2026-09-12): Alt+←/→ 에디터 탭, Ctrl+Alt+←/→ 세션 탭 —
-  // 편집기·터미널 포커스에서도 가로챈다(skipShell — fish 의 Alt+←/→ 디렉토리 이력은 감수).
-  // 폴더 뷰만 Alt+←/→ 를 뒤로/앞으로에 쓰고 전파를 끊어 여기까지 오지 않는다 (FolderView).
+  // 편집기·터미널·폴더 탭 포커스에서도 가로챈다(skipShell — fish 의 Alt+←/→ 디렉토리 이력은 감수). 폴더 탭의 Alt+←/→
+  // 뒤로/앞으로는 뺐다 (사용자 결정 2026-10-16, ticket plugin-focus-shortcuts-lost).
   if (sessionsEnabled()) {
     register({
       id: 'workbench.action.nextSessionTab',
@@ -486,7 +493,7 @@ export function setupCommands(): void {
   }, 'ctrl+pageup', 'alt+arrowleft');
 
   // Alt+↑/↓ — 활성 탭의 카드 목록(탭 자신 + 카드들)에서 보는 카드를 위아래로 넘긴다. 카드 없는 탭은 무동작.
-  // 터미널 포커스에서도 가로챈다(skipShell). 편집기 포커스에서는 monaco 의 줄 이동이 먼저 받는다
+  // 터미널·편집기·폴더 탭 포커스에서도 가로챈다(skipShell — monaco 의 줄 이동·폴더 탭의 위로는 뺐다, plugin-focus-shortcuts-lost)
   register({
     id: 'workbench.action.nextCard',
     title: 'View: Switch to Next Card',

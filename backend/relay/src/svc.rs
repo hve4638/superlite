@@ -10,16 +10,22 @@
 //! 자격이다 (Bearer·?tkn= 과 같은 명시 자격 — 앱 모드는 iframe(127.0.0.1)과 webview 가 다른 사이트라 SameSite 쿠키가 실리지
 //! 않는다, master 승인 2026-10-04). 폐기: 프론트 연결 close(/svc/close — card 제거·detach), 서비스 stopped, 세션의 마지막 /ws
 //! 종료. 폐기된 토큰은 다시 발급되지 않는다 (매번 새 무작위). 응답에는 Referrer-Policy: no-referrer, 로그에 토큰을 찍지 않는다
+//!
+//! 키 전달 (ticket plugin-focus-shortcuts-lost, 사용자 결정 2026-10-16): iframe 안의 키는 앱 창에 오지 않는다. 토큰에 우선 키
+//! 목록(/svc/open 의 keys)이 있으면 문서 항해의 HTML 응답에 전달 스크립트를 넣는다 (inject_keys). 형식은 ws
+//! docs/decision/key-forwarding.md
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, Request, Response, StatusCode, Uri};
+use axum::http::header::{CONTENT_ENCODING, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, TRANSFER_ENCODING};
+use axum::http::{HeaderValue, Method, Request, Response, StatusCode, Uri};
 use base64::Engine;
 use hyper_util::rt::TokioIo;
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
 
@@ -33,6 +39,8 @@ struct Tok {
     session: String,
     /// serviceConnect 좌표 {plugin, service, unit?, owner?}
     svc: Value,
+    /// 전달 스크립트에 넘길 우선 키 {chords, codeKeys} (JSON) — 없으면 넣지 않는다
+    keys: Option<String>,
 }
 
 /// /ws 연결 하나 (relay() 한 번) — 데몬 쪽 쓰기 반쪽에 줄을 끼워 넣는 채널과 가로챌 응답·conn
@@ -85,11 +93,11 @@ impl Svc {
     }
 
     /// 토큰 발급 — 매번 새 무작위 (재사용 없음)
-    pub(crate) fn open(&self, session: &str, svc: Value) -> Result<String, String> {
+    pub(crate) fn open(&self, session: &str, svc: Value, keys: Option<String>) -> Result<String, String> {
         let mut b = [0u8; 24];
         getrandom::fill(&mut b).map_err(|e| e.to_string())?;
         let t: String = b.iter().map(|x| format!("{x:02x}")).collect();
-        self.tokens.lock().unwrap().insert(t.clone(), Tok { session: session.to_string(), svc });
+        self.tokens.lock().unwrap().insert(t.clone(), Tok { session: session.to_string(), svc, keys });
         Ok(t)
     }
 
@@ -112,11 +120,11 @@ impl Svc {
         });
     }
 
-    fn link_of(&self, token: &str) -> Option<(Arc<Link>, Value)> {
+    fn link_of(&self, token: &str) -> Option<(Arc<Link>, Value, Option<String>)> {
         let tokens = self.tokens.lock().unwrap();
         let t = tokens.get(token)?;
         let link = self.links.lock().unwrap().get(&t.session)?.last()?.clone();
-        Some((link, t.svc.clone()))
+        Some((link, t.svc.clone(), t.keys.clone()))
     }
 }
 
@@ -229,7 +237,7 @@ pub(crate) async fn proxy(svc: Arc<Svc>, token: String, rest: String, mut req: R
 }
 
 async fn proxy_inner(svc: &Svc, token: &str, rest: &str, req: &mut Request<Body>) -> Result<Response<Body>, (StatusCode, String)> {
-    let (link, coords) = match svc.link_of(token) {
+    let (link, coords, keys) = match svc.link_of(token) {
         Some(x) => x,
         None if svc.tokens.lock().unwrap().contains_key(token) => return Err((StatusCode::SERVICE_UNAVAILABLE, "세션 연결 없음".into())),
         None => return Err((StatusCode::NOT_FOUND, "알 수 없는 /svc 토큰".into())),
@@ -242,12 +250,17 @@ async fn proxy_inner(svc: &Svc, token: &str, rest: &str, req: &mut Request<Body>
         None => format!("/{rest}"),
     };
     let client_up = req.extensions_mut().remove::<hyper::upgrade::OnUpgrade>();
+    let keys = keys.filter(|_| is_navigation(req));
     let mut out = Request::builder().method(req.method().clone()).uri(path.parse::<Uri>().map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?);
     for (k, v) in req.headers() {
         // 쿠키·인증은 서비스에 넘기지 않는다 — superlite 의 자격이다
-        if k != "cookie" && k != "authorization" {
+        if k != "cookie" && k != "authorization" && !(keys.is_some() && k == "accept-encoding") {
             out = out.header(k, v);
         }
+    }
+    if keys.is_some() {
+        // 넣을 문서는 압축 없이 받는다 — 풀 코덱(br·zstd)을 relay 에 두지 않는다. 그래도 압축해 오면 inject_keys 가 넣지 않는다
+        out = out.header("accept-encoding", "identity");
     }
     let body = std::mem::take(req.body_mut());
     let out = out.body(body).map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
@@ -262,7 +275,116 @@ async fn proxy_inner(svc: &Svc, token: &str, rest: &str, req: &mut Request<Body>
             });
         }
     }
-    Ok(res.map(Body::new))
+    let res = res.map(Body::new);
+    Ok(match keys {
+        Some(k) => inject_keys(res, &k).await,
+        None => res,
+    })
+}
+
+/// 전달 스크립트를 넣을 요청인가 — GET 의 문서 항해(iframe·최상위 문서). fetch 로 받는 HTML 조각에는 넣지 않는다. Sec-Fetch-Dest 가
+/// 없는 브라우저는 Accept 의 text/html 로 가린다 (fetch 기본 Accept 는 */*)
+fn is_navigation(req: &Request<Body>) -> bool {
+    if req.method() != Method::GET {
+        return false;
+    }
+    let h = |k: &str| req.headers().get(k).and_then(|v| v.to_str().ok());
+    match h("sec-fetch-dest") {
+        Some(d) => matches!(d, "document" | "iframe" | "frame"),
+        None => h("accept").is_some_and(|a| a.contains("text/html")),
+    }
+}
+
+/// 서비스 웹 문서에 넣는 키 전달 스크립트. 우선 키(태그의 data-superlite-keys — {chords, codeKeys}, 앱의 commands.ts 와 같은 chord
+/// 꼴)를 capture 단계에서 막고 parent 로 {t:'key', …} 를 보낸다. 최상위로 열렸으면(parent 가 자기) 아무것도 하지 않는다. 내용이
+/// 고정이라 CSP 해시(script_hash)도 고정이다 — 목록은 내용이 아니라 속성으로 받는다
+const KEYS_SCRIPT: &str = r#"(function(){var s=document.currentScript,o=null;try{o=JSON.parse(s.getAttribute('data-superlite-keys'))}catch(e){}s.remove();if(!o||!Array.isArray(o.chords)||parent===window)return;var c={},k=o.codeKeys||{},i;for(i=0;i<o.chords.length;i++)c[o.chords[i]]=1;addEventListener('keydown',function(e){var p=[];if(e.ctrlKey)p.push('ctrl');if(e.shiftKey)p.push('shift');if(e.altKey)p.push('alt');if(e.metaKey)p.push('meta');var n=k[e.code]||String(e.key).toLowerCase();if(['control','shift','alt','meta'].indexOf(n)<0)p.push(n);if(!c[p.join('+')])return;e.preventDefault();e.stopImmediatePropagation();parent.postMessage({t:'key',key:e.key,code:e.code,ctrlKey:e.ctrlKey,shiftKey:e.shiftKey,altKey:e.altKey,metaKey:e.metaKey},'*')},true)})()"#;
+
+/// 넣을 문서의 크기 상한 — 문서를 통째로 받아 고친다 (서비스 웹의 HTML 은 작다)
+const HTML_MAX: usize = 16 << 20;
+
+fn script_hash() -> String {
+    base64::engine::general_purpose::STANDARD.encode(Sha256::digest(KEYS_SCRIPT.as_bytes()))
+}
+
+/// 문서 항해 응답에 키 전달 스크립트를 넣는다 — 몸체와 거기 딸린 헤더(Content-Length·Transfer-Encoding·CSP)를 함께 고친다. 200 의
+/// 비압축 HTML 만 고치고 나머지(압축을 따르지 않은 서버 포함)는 그대로 둔다
+async fn inject_keys(res: Response<Body>, keys: &str) -> Response<Body> {
+    let html = |v: Option<&HeaderValue>| v.and_then(|v| v.to_str().ok()).is_some_and(|t| t.trim_start().to_ascii_lowercase().starts_with("text/html"));
+    let plain = |v: Option<&HeaderValue>| v.is_none_or(|e| e.as_bytes().eq_ignore_ascii_case(b"identity"));
+    if res.status() != StatusCode::OK || !html(res.headers().get(CONTENT_TYPE)) || !plain(res.headers().get(CONTENT_ENCODING)) {
+        return res;
+    }
+    let (mut parts, body) = res.into_parts();
+    let doc = match axum::body::to_bytes(body, HTML_MAX).await {
+        Ok(b) => b,
+        Err(e) => return status(StatusCode::BAD_GATEWAY, &e.to_string()),
+    };
+    let keys = keys.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;");
+    let tag = format!("<script data-superlite-keys=\"{keys}\">{KEYS_SCRIPT}</script>");
+    let at = inject_at(&doc);
+    let mut out = Vec::with_capacity(doc.len() + tag.len());
+    out.extend_from_slice(&doc[..at]);
+    out.extend_from_slice(tag.as_bytes());
+    out.extend_from_slice(&doc[at..]);
+    parts.headers.remove(CONTENT_LENGTH);
+    parts.headers.remove(TRANSFER_ENCODING);
+    let hash = script_hash();
+    let csp: Vec<HeaderValue> = parts
+        .headers
+        .get_all(CONTENT_SECURITY_POLICY)
+        .iter()
+        .map(|v| v.to_str().ok().and_then(|p| HeaderValue::from_str(&allow_script(p, &hash)).ok()).unwrap_or_else(|| v.clone()))
+        .collect();
+    parts.headers.remove(CONTENT_SECURITY_POLICY);
+    for v in csp {
+        parts.headers.append(CONTENT_SECURITY_POLICY, v);
+    }
+    Response::from_parts(parts, Body::from(out))
+}
+
+/// 스크립트를 넣을 자리 — <head> 여는 태그 뒤, 없으면 <html> 뒤, 그것도 없으면 doctype 뒤(doctype 앞에 넣으면 quirks 모드가 된다),
+/// 아니면 맨 앞(BOM 뒤). 페이지 스크립트·<base>·meta CSP 보다 먼저 오게 한다. ponytail: 주석 안의 "<head" 는 가리지 않는다
+fn inject_at(doc: &[u8]) -> usize {
+    let lower = doc.to_ascii_lowercase();
+    for name in [&b"<head"[..], b"<html", b"<!doctype"] {
+        let mut from = 0;
+        while let Some(i) = lower[from..].windows(name.len()).position(|w| w == name).map(|i| i + from) {
+            // <header> 를 <head 로 잡지 않게 이름 뒤 글자를 본다
+            if matches!(lower.get(i + name.len()), Some(b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')) {
+                if let Some(end) = lower[i..].iter().position(|&b| b == b'>') {
+                    return i + end + 1;
+                }
+            }
+            from = i + 1;
+        }
+    }
+    if doc.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+}
+
+/// CSP 가 넣은 인라인 스크립트를 막지 않게 — 정책(쉼표로 여럿)마다 스크립트 요소에 걸리는 지시어(script-src-elem → script-src →
+/// default-src 중 처음 있는 것)에 스크립트 해시를 더한다. 'unsafe-inline' 이 살아 있으면(nonce·해시·'strict-dynamic' 이 없으면)
+/// 이미 허용이라 그대로 둔다 — 해시를 더하면 'unsafe-inline' 이 꺼져 페이지 자신의 인라인 스크립트가 막힌다
+fn allow_script(csp: &str, hash: &str) -> String {
+    let name = |d: &str| d.split_ascii_whitespace().next().unwrap_or("").to_ascii_lowercase();
+    csp.split(',')
+        .map(|p| {
+            let mut dirs: Vec<String> = p.split(';').map(str::to_string).collect();
+            let Some(i) = ["script-src-elem", "script-src", "default-src"].iter().find_map(|n| dirs.iter().position(|d| name(d) == *n)) else {
+                return p.to_string();
+            };
+            let srcs: Vec<String> = dirs[i].split_ascii_whitespace().skip(1).map(str::to_ascii_lowercase).collect();
+            let keyed = srcs.iter().any(|t| t.starts_with("'nonce-") || t.starts_with("'sha") || t == "'strict-dynamic'");
+            if srcs.iter().any(|t| t == "'unsafe-inline'") && !keyed {
+                return p.to_string();
+            }
+            // 'none' 은 다른 출처와 같이 쓸 수 없다
+            let kept: Vec<&str> = dirs[i].split_ascii_whitespace().filter(|t| !t.eq_ignore_ascii_case("'none'")).collect();
+            dirs[i] = format!(" {} 'sha256-{hash}'", kept.join(" "));
+            dirs.join(";")
+        })
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 #[cfg(test)]
@@ -275,5 +397,51 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_eq!(res.headers()["content-type"], "text/plain; charset=utf-8");
         assert_eq!(res.headers()["access-control-allow-origin"], "*");
+    }
+
+    #[test]
+    fn inject_at_head_html_doctype() {
+        assert_eq!(inject_at(b"<!DOCTYPE html><html><HEAD><title>"), "<!DOCTYPE html><html><HEAD>".len());
+        assert_eq!(inject_at(b"<html lang=ko><header>"), "<html lang=ko>".len());
+        assert_eq!(inject_at(b"<!doctype html>\n<p>hi"), "<!doctype html>".len());
+        assert_eq!(inject_at(b"\xEF\xBB\xBF<p>hi"), 3);
+        assert_eq!(inject_at(b"<p>hi"), 0);
+    }
+
+    #[test]
+    fn allow_script_adds_hash_only_when_needed() {
+        let h = "H";
+        // 지시어 없음·unsafe-inline 만 → 그대로
+        assert_eq!(allow_script("img-src 'self'", h), "img-src 'self'");
+        assert_eq!(allow_script("script-src 'self' 'unsafe-inline'", h), "script-src 'self' 'unsafe-inline'");
+        // 'self' 만 → 해시
+        assert_eq!(allow_script("default-src 'self'; img-src *", h), " default-src 'self' 'sha256-H'; img-src *");
+        // nonce 가 있으면 unsafe-inline 이 이미 꺼져 있다 → 해시
+        assert!(allow_script("script-src 'unsafe-inline' 'nonce-x'", h).ends_with("'nonce-x' 'sha256-H'"));
+        // script-src-elem 이 우선, 'none' 은 뺀다, 정책 여럿
+        assert_eq!(allow_script("script-src 'self'; script-src-elem 'none', default-src 'none'", h), "script-src 'self'; script-src-elem 'sha256-H', default-src 'sha256-H'");
+    }
+
+    #[tokio::test]
+    async fn inject_keys_rewrites_html_only() {
+        let html = Response::builder()
+            .header("content-type", "text/html; charset=utf-8")
+            .header("content-length", "26")
+            .header("content-security-policy", "script-src 'self'")
+            .body(Body::from("<html><head></head></html>"))
+            .unwrap();
+        let res = inject_keys(html, r#"{"chords":["alt+c"]}"#).await;
+        assert!(res.headers().get("content-length").is_none());
+        assert_eq!(res.headers()["content-security-policy"], format!(" script-src 'self' 'sha256-{}'", script_hash()));
+        let body = String::from_utf8(axum::body::to_bytes(res.into_body(), usize::MAX).await.unwrap().to_vec()).unwrap();
+        assert!(body.starts_with(r#"<html><head><script data-superlite-keys="{&quot;chords&quot;:[&quot;alt+c&quot;]}">(function(){"#));
+        assert!(body.ends_with("</script></head></html>"));
+        // 압축·HTML 아님은 그대로
+        for (k, v) in [("content-encoding", "gzip"), ("content-type", "text/javascript")] {
+            let mut r = Response::builder().header("content-type", "text/html").body(Body::from("<head>")).unwrap();
+            r.headers_mut().insert(k, HeaderValue::from_static(v));
+            let r = inject_keys(r, "{}").await;
+            assert_eq!(axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap(), "<head>");
+        }
     }
 }

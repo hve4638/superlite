@@ -92,6 +92,40 @@ impl Groups {
             .find(|(m, o)| o.as_str() == origin && owns(windows, m, label))
             .map(|(m, _)| m.clone())
     }
+    /// 보조창 복원이 탭을 넣을 기존 서브 창 — 메인 창의 서브 창을 만든 순서(label 번호)로 보아 원본 세션 origin 의 미러가
+    /// 아직 없는 첫 창. 사용자가 직접 떼어 낸 창도 센다. 없으면 None (새 창을 만든다). 지난 실행에 어느 창이었는지는 보지
+    /// 않는다 — 같은 메인 창의 세션들은 k 번째 보조창을 함께 쓴다 (사용자 결정 2026-10-15, ticket sub-window-restore-split-per-session)
+    fn restore_target(&self, windows: &HashMap<String, String>, main: &str, origin: &str) -> Option<String> {
+        let mut subs = self.subs_of(main);
+        subs.sort_by_key(|l| label_no(l));
+        subs.into_iter().find(|l| self.mirror_in(windows, l, origin).is_none())
+    }
+}
+
+/// 탭 분리의 서브 창 자리 — 보조창 복원(restore)이면 restore_target 의 기존 창을, 아니면(또는 그런 창이 없으면) 새 label 을
+/// 서브 창으로 예약하고(groups.subs), 그 창에 원본 origin 의 미러 세션을 만든다. 반환은 (창 label, 미러 id, 기존 창인가).
+/// 세 락을 잡고 부른다 — 고르기·예약·미러가 한 락 안이라 거의 함께 온 두 세션의 복원도 뒤에 온 쪽이 앞의 창(아직 만들어지는
+/// 중이어도)을 고르고, 한 세션의 두 복원이 같은 창에 겹치지 않는다
+fn place_sub(
+    list: &mut Vec<(String, Option<PathBuf>)>,
+    windows: &mut HashMap<String, String>,
+    groups: &mut Groups,
+    main: &str,
+    origin: &str,
+    root: PathBuf,
+    restore: bool,
+    fresh: impl FnOnce() -> String,
+) -> (String, String, bool) {
+    let found = if restore { groups.restore_target(windows, main, origin) } else { None };
+    let reused = found.is_some();
+    let label = found.unwrap_or_else(|| {
+        let label = fresh();
+        groups.subs.insert(label.clone(), main.to_string());
+        label
+    });
+    let session = push_session(list, windows, &label, Some(root));
+    groups.mirrors.insert(session.clone(), origin.to_string());
+    (label, session, reused)
 }
 
 /// 세션의 미러들을 레지스트리에서 지운다 — 세션이 메인 창을 떠날 때(닫기·분리·병합). 서브 창의
@@ -551,17 +585,16 @@ fn new_window_label(state: &AppState) -> String {
     format!("w{}", state.next_window.fetch_add(1, Ordering::SeqCst) + 1)
 }
 
-/// next_window 의 시작값 — 저장된 서브 창 label(w<n>)의 최대 번호. 이번 실행의 새 창이 지난 실행의 저장본과
-/// 같은 label 을 받지 않게 한다: 복원(workspaceState.restoreWorkspace)은 저장한 label 의 창이 살아 있으면 그
-/// 창에 탭을 보내는데, 실행마다 w1 부터 다시 발급하면 앞 세션의 복원이 방금 만든 창을 옛 창으로 오인해
-/// 합치고 앞 세션의 subs 가 소실됐다 (ticket sub-window-restore-label-collision)
+/// 창 label 의 번호 — w<n> 의 n (main 은 None). 나중에 만든 창일수록 크다 (new_window_label)
+fn label_no(label: &str) -> Option<usize> {
+    label.strip_prefix('w')?.parse().ok()
+}
+
+/// next_window 의 시작값 — 저장된 서브 창 label(w<n>)의 최대 번호. 이번 실행의 새 창이 아직 복원되지 않은 지난 실행의
+/// 저장본과 같은 label 을 받지 않게 한다 — 서브 창 몫은 label 로 upsert·조회한다 (set·get_workspace_sub_state, 새로고침
+/// 판정). 종전엔 복원이 label 일치로 창을 골라 겹침이 저장본 소실로 이어졌다 (ticket sub-window-restore-label-collision)
 fn label_seed(p: &Persisted) -> usize {
-    p.workspaces
-        .iter()
-        .flat_map(|w| &w.subs)
-        .filter_map(|s| s.label.strip_prefix('w')?.parse::<usize>().ok())
-        .max()
-        .unwrap_or(0)
+    p.workspaces.iter().flat_map(|w| &w.subs).filter_map(|s| label_no(&s.label)).max().unwrap_or(0)
 }
 
 /// 논리 px 작업 영역 (x, y, w, h)
@@ -1890,7 +1923,8 @@ async fn move_session_to_window(
 /// front 는 세션을 원본 id 로 키잡는다. 터미널은 새 창이 adoptTerminal(와이어 v10)로 출처 세션
 /// (fromSession, 데몬 세션 id)에서 가져간다. root 인자는 출처가 아는 root — 레지스트리의
 /// 원본 root 가 우선이다. zoom 은 보조창 복원(workspaceState.restoreWorkspace)이 저장된 웹뷰 줌 레벨을
-/// 넘기는 자리 — 없으면 출처 창 값을 물려받는다 (ticket zoom-per-window)
+/// 넘기는 자리 — 없으면 출처 창 값을 물려받는다 (ticket zoom-per-window). restore 는 보조창 복원 — 새 창 대신 이 메인
+/// 창의 서브 창 중 이 세션 탭이 아직 없는 첫 창에 넣고(place_sub), 그 창의 자리·크기·배율은 건드리지 않는다
 #[tauri::command]
 async fn detach_tabs(
     app: tauri::AppHandle,
@@ -1900,6 +1934,7 @@ async fn detach_tabs(
     y: f64,
     size: Option<(f64, f64)>,
     zoom: Option<i32>,
+    restore: Option<bool>,
     mut handoff: serde_json::Value,
 ) -> Result<(), String> {
     let root = parse_root(&root)?;
@@ -1910,8 +1945,7 @@ async fn detach_tabs(
     let from_session = obj.get("fromSession").and_then(|v| v.as_str()).unwrap_or_default().to_string();
     let state = app.state::<AppState>();
     let main = main_label(&state, window.label());
-    let label = new_window_label(&state);
-    let (origin, session) = {
+    let (label, origin, reused) = {
         let mut list = state.sessions.lock().unwrap();
         let mut windows = state.windows.lock().unwrap();
         let mut groups = state.groups.lock().unwrap();
@@ -1920,12 +1954,19 @@ async fn detach_tabs(
             return Err("이 창 묶음의 세션이 아니다".into());
         }
         let root = list.iter().find(|(id, _)| id == &origin).and_then(|(_, r)| r.clone()).unwrap_or(root);
-        groups.subs.insert(label.clone(), main.clone());
-        let session = push_session(&mut list, &mut windows, &label, Some(root));
-        groups.mirrors.insert(session.clone(), origin.clone());
-        (origin, session)
+        let fresh = || new_window_label(&state);
+        let (label, _, reused) =
+            place_sub(&mut list, &mut windows, &mut groups, &main, &origin, root, restore == Some(true), fresh);
+        (label, origin, reused)
     };
     obj.insert("toSession".into(), serde_json::Value::String(origin));
+    if reused {
+        // 있는 창에 더한다 — 배율도 그 창의 것 그대로. 핸드오프는 큐로 (forward 이벤트는 아직 로드 중인 창이면 사라진다)
+        obj.remove("fontZoom");
+        emit_sessions(&app, &state);
+        deliver_handoff(&app, &state, &label, handoff);
+        return Ok(());
+    }
     deliver_handoff(&app, &state, &label, handoff);
     // 보조창 복원은 저장된 레벨(±ZOOM_MAX 클램프), 그 외는 출처 창 값을 물려받는다
     let zoom = zoom.map_or_else(|| zoom_of(&state, window.label()), |z| z.clamp(-ZOOM_MAX, ZOOM_MAX));
@@ -1936,14 +1977,15 @@ async fn detach_tabs(
     };
     match build_window(&app, &state, &label, Some((x, y)), size, zoom) {
         Err(e) => {
-            // 롤백 — 생기지 않은 창의 세션·미러·핸드오프를 지운다 (front 는 실패를 받아 탭을 되돌린다)
+            // 롤백 — 생기지 않은 창의 세션·미러·핸드오프를 지운다 (front 는 실패를 받아 탭을 되돌린다). 만드는 사이 다른
+            // 세션의 보조창 복원이 이 창을 골랐을 수 있어 그 창 소속 전부를
             {
                 let mut list = state.sessions.lock().unwrap();
                 let mut windows = state.windows.lock().unwrap();
                 let mut groups = state.groups.lock().unwrap();
-                list.retain(|(sid, _)| sid != &session);
-                windows.remove(&session);
-                groups.mirrors.remove(&session);
+                list.retain(|(sid, _)| !owns(&windows, sid, &label));
+                windows.retain(|_, w| w != &label);
+                groups.mirrors.retain(|m, _| windows.contains_key(m));
                 groups.subs.remove(&label);
             }
             state.handoffs.lock().unwrap().remove(&label);
@@ -1960,12 +2002,14 @@ async fn detach_tabs(
 }
 
 /// 서브 창이 아직 미러가 없는 세션(원본 id)에 탭을 받게 될 때 미러를 만든다 — 다른 창의 탭바
-/// 드롭이 자리표시 컨텍스트에 떨어진 경우. 이미 있으면 그 id. 방송으로 front 가 컨텍스트를 교체한다
+/// 드롭이 자리표시 컨텍스트에 떨어진 경우. 이미 있으면 그 id. 방송으로 front 가 컨텍스트를 교체한다 — 이미 있어도 방송한다:
+/// 보조창 복원(detach_tabs restore)은 native 가 미러를 먼저 만들어 알리는데, 부팅 중인 창이 그 방송을 놓쳤으면 자리표시로
+/// 남아 여기를 부르고, 방송이 없으면 미룬 핸드오프가 다음 레지스트리 변경까지 멈춘다
 #[tauri::command]
 fn ensure_mirror(app: tauri::AppHandle, window: tauri::WebviewWindow, origin: String) -> Result<String, String> {
     let state = app.state::<AppState>();
     let label = window.label().to_string();
-    let (id, created) = {
+    let id = {
         let mut list = state.sessions.lock().unwrap();
         let mut windows = state.windows.lock().unwrap();
         let mut groups = state.groups.lock().unwrap();
@@ -1976,7 +2020,7 @@ fn ensure_mirror(app: tauri::AppHandle, window: tauri::WebviewWindow, origin: St
             return Err("이 창 묶음의 세션이 아니다".into());
         }
         if let Some(m) = groups.mirror_in(&windows, &label, &origin) {
-            (m, false)
+            m
         } else {
             let root = list.iter().find(|(id, _)| id == &origin).and_then(|(_, r)| r.clone());
             if root.is_none() {
@@ -1984,12 +2028,10 @@ fn ensure_mirror(app: tauri::AppHandle, window: tauri::WebviewWindow, origin: St
             }
             let session = push_session(&mut list, &mut windows, &label, root);
             groups.mirrors.insert(session.clone(), origin);
-            (session, true)
+            session
         }
     };
-    if created {
-        emit_sessions(&app, &state);
-    }
+    emit_sessions(&app, &state);
     Ok(id)
 }
 
@@ -2170,7 +2212,7 @@ fn reload_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<
 }
 
 /// 워크스페이스 상태 읽기 — 세션 초기 로드 뒤 front 가 한 번 부른다. 없음·주인 아님은 null.
-/// 응답은 {state, subs: [{label,x,y,w,h,zoom, ...스냅샷}]} — subs 는 넘기면서 비운다 (서브 창은 되살아나며
+/// 응답은 {state, subs: [{label,x,y,w,h,zoom, ...스냅샷}]} — subs 는 창을 만든 순서(label 번호)이고 넘기면서 비운다 (서브 창은 되살아나며
 /// 다시 저장하므로, 남겨 두면 다음 열기에 중복 창이 생긴다). 주인 아님은 서브 창 자신의 부팅 포함.
 /// 예외는 창 묶음 새로고침(reload_window) — 그 label 의 서브 창이 살아 있고 이 세션의 미러를 아직 갖고 있으면
 /// 그 몫은 그 창이 get_workspace_sub_state 로 되살리므로 넘기지도 비우지도 않는다. 종전엔 살아 있는 서브 창이
@@ -2197,9 +2239,11 @@ async fn get_workspace_state(
     let Some(w) = p.workspaces.iter_mut().find(|w| w.root == root) else {
         return Ok(None);
     };
-    let (kept, taken): (Vec<SubWorkspaceEntry>, Vec<SubWorkspaceEntry>) =
+    let (kept, mut taken): (Vec<SubWorkspaceEntry>, Vec<SubWorkspaceEntry>) =
         std::mem::take(&mut w.subs).into_iter().partition(|s| reloading.contains(&s.label));
     w.subs = kept;
+    // 창을 만든 순서로 — 복원은 k 번째를 k 번째 보조창에 넣는다 (detach_tabs restore). 같은 창을 쓰던 세션들의 순서가 맞는다
+    taken.sort_by_key(|s| label_no(&s.label));
     // 비우기는 메모리에만 — 파일에는 되살아난 서브 창이 자기 몫을 다시 저장할 때(추적 첫 실행) 함께 반영된다.
     // 그 전에 창 생성이 실패하거나 앱이 죽어도 다음 기동에 저장본이 남아 있다 (ticket sub-window-restore-label-collision)
     let subs: Vec<serde_json::Value> = taken
@@ -2990,6 +3034,85 @@ mod tests {
         .unwrap();
         assert_eq!(label_seed(&p), 7);
         assert_eq!(label_seed(&Persisted::default()), 0);
+    }
+
+    /// 메인 창 main 에 세션 a·b·c 를 연 레지스트리 — 보조창 복원 시험용
+    struct Reg {
+        list: Vec<(String, Option<PathBuf>)>,
+        windows: HashMap<String, String>,
+        groups: Groups,
+        next: usize,
+    }
+    impl Reg {
+        fn new(sessions: &[(&str, &str)]) -> Self {
+            let list = sessions.iter().map(|(id, _)| (id.to_string(), Some(PathBuf::from(format!("/{id}"))))).collect();
+            let windows = sessions.iter().map(|(id, w)| (id.to_string(), w.to_string())).collect();
+            Reg { list, windows, groups: Groups::default(), next: 9 }
+        }
+        /// detach_tabs 의 락 안 부분 — 창 생성(build_window) 없이 자리만 잡는다
+        fn place(&mut self, origin: &str, restore: bool) -> (String, bool) {
+            let main = self.windows[origin].clone();
+            let next = &mut self.next;
+            let fresh = || {
+                *next += 1;
+                format!("w{next}")
+            };
+            let (label, _, reused) =
+                place_sub(&mut self.list, &mut self.windows, &mut self.groups, &main, origin, PathBuf::from("/x"), restore, fresh);
+            (label, reused)
+        }
+        /// 창 label 에 미러가 있는 원본 세션들
+        fn in_window(&self, label: &str) -> Vec<String> {
+            let mut v: Vec<String> =
+                self.groups.mirrors.iter().filter(|(m, _)| owns(&self.windows, m, label)).map(|(_, o)| o.clone()).collect();
+            v.sort();
+            v
+        }
+    }
+
+    #[test]
+    fn restore_shares_sub_windows_in_order() {
+        // 사용자 예 (2026-10-15) — 세션1 은 보조창 하나, 세션2 도 하나, 세션3 은 둘. 창 생성 전에 연달아 와도(동시 복원) 앞의 예약을 본다
+        let mut r = Reg::new(&[("a", "main"), ("b", "main"), ("c", "main")]);
+        assert_eq!(r.place("a", true), ("w10".into(), false));
+        assert_eq!(r.place("b", true), ("w10".into(), true));
+        assert_eq!(r.place("c", true), ("w10".into(), true));
+        assert_eq!(r.place("c", true), ("w11".into(), false));
+        assert_eq!(r.in_window("w10"), ["a", "b", "c"]);
+        assert_eq!(r.in_window("w11"), ["c"]);
+        // 나중에 둘째 보조창이 필요한 세션도 같은 순서로 — 첫 창, 그다음 창
+        assert_eq!(r.place("a", true), ("w11".into(), true));
+    }
+
+    #[test]
+    fn restore_counts_detached_windows_and_skips_own() {
+        // 직접 떼어 낸 창(restore 아님)은 늘 새 창이고, 복원도 그 창을 보조창으로 센다
+        let mut r = Reg::new(&[("a", "main"), ("b", "main")]);
+        assert_eq!(r.place("b", false), ("w10".into(), false));
+        assert_eq!(r.place("b", false), ("w11".into(), false));
+        assert_eq!(r.place("a", true), ("w10".into(), true));
+        // 이 세션 탭이 이미 있는 창은 건너뛴다 — 한 세션의 두 몫이 한 창에 겹치지 않는다
+        assert_eq!(r.place("b", true), ("w12".into(), false));
+        // 창 순서는 label 번호 — 문자열 순서(w100 < w99)가 아니다
+        r.groups.subs.insert("w100".into(), "main".into());
+        r.groups.subs.insert("w99".into(), "main".into());
+        r.groups.subs.remove("w10");
+        r.groups.subs.remove("w11");
+        r.groups.subs.remove("w12");
+        assert_eq!(r.place("a", true), ("w99".into(), true));
+    }
+
+    #[test]
+    fn restore_sub_windows_are_per_main() {
+        // 다른 메인 창의 보조창은 쓰지 않는다
+        let mut r = Reg::new(&[("a", "main"), ("b", "w5")]);
+        assert_eq!(r.place("a", true), ("w10".into(), false));
+        assert_eq!(r.place("b", true), ("w11".into(), false));
+        assert_eq!(r.groups.subs["w11"], "w5");
+        // 닫힌 보조창(drop_window 가 groups.subs 에서 뺌)은 후보가 아니다
+        r.groups.subs.remove("w10");
+        r.windows.insert("c".into(), "main".into());
+        assert_eq!(r.place("c", true), ("w12".into(), false));
     }
 
     #[test]

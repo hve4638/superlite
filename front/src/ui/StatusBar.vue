@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, activeLeaf, base64Bytes, editorView, editors, indentOf, setEditorZoom, toggleViewerAutoReload, viewerAutoReload } from '../model/editors';
+import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, activeLeaf, base64Bytes, changeEol, editorView, editors, eolOf, indentOf, sessionEol, setEditorZoom, toggleViewerAutoReload, viewerAutoReload, type Eol } from '../model/editors';
 import { languageLabel } from '../model/languages';
 import { activeRepo } from '../model/scm';
 import { transfer } from '../model/transfer';
@@ -8,7 +8,7 @@ import { connection, stageLabel, failureLabel } from '../model/watch';
 import { cmdlineKey, inputText, toggleVimMode, vimMode, vimModeLabel } from '../model/nvim';
 import { gitAuthListedTerminal, setTerminalZoom, terminalState, terminalView, terminals } from '../model/terminal';
 import { settings, saveSettings } from '../model/settings';
-import { openContextMenu } from '../model/workbench';
+import { openContextMenu, workbench } from '../model/workbench';
 import { errText, notify } from '../model/notifications';
 import type { GitAuthMode } from '../backend/types';
 import { afk, mainWindow, pinMenuItems } from '../model/mainWindow';
@@ -42,6 +42,34 @@ function gitAuthMenu(e: MouseEvent): void {
     { separator: true },
     { label: 'Terminal Git Auth (all terminals)', checked: settings.gitAuth.terminal, run: () => { settings.gitAuth.terminal = !settings.gitAuth.terminal; void saveSettings(); } },
   ]);
+}
+// 줄 끝 (ticket editor-eol-crlf) — 활성 편집기 모델의 실제 값. 세션 머신 기준(Windows 데몬은 CRLF, 그 외 LF)과 다르거나
+// 디스크 원문이 섞여 있으면 작은 노란 점만 띄우고, 누르면 LF/CRLF 메뉴. CRLF 가 의도일 수 있어 자동 변환은 하지 않는다
+// (사용자 결정 2026-10-10)
+const EOL_LABEL: Record<Eol, string> = { '\n': 'LF', '\r\n': 'CRLF' };
+/** 메뉴로 바꿀 수 있는 문서 — 파일 탭·워킹트리 diff 의 쓰기 가능한 문서. 커밋 diff·삭제 파일 탭·읽기 전용은 표시만 */
+const eolDoc = computed(() => {
+  const t = fileTab.value;
+  if (!t || !(t.kind === 'file' || (t.kind === 'diff' && !t.commit && !t.deleted))) return null;
+  const doc = editors.docs.get(t.path);
+  return doc && !doc.readOnly ? doc : null;
+});
+// 저장분 기준 — monaco 는 열 때 통일해 버려서 섞임은 디스크 원문에만 남는다. 통일한 내용을 저장하면 꺼진다
+const eolMixed = computed(() => eolDoc.value !== null && eolOf(eolDoc.value.savedContent).mixed);
+const eolBase = computed(() => sessionEol(workbench.rootPath));
+const eolWarn = computed(() => eolDoc.value !== null && (editors.eol !== eolBase.value || eolMixed.value));
+const eolTitle = computed(() => {
+  if (eolDoc.value === null) return undefined;
+  if (eolMixed.value) return `Line endings are mixed on disk — the editor unified them to ${EOL_LABEL[editors.eol]}, which the next save writes. Click to select End of Line Sequence`;
+  if (eolWarn.value) return `${EOL_LABEL[editors.eol]} differs from the session machine (${EOL_LABEL[eolBase.value]}). Click to select End of Line Sequence`;
+  return 'Select End of Line Sequence';
+});
+function eolMenu(e: MouseEvent): void {
+  const t = fileTab.value;
+  if (eolDoc.value === null || !t) return;
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const item = (eol: Eol) => ({ label: EOL_LABEL[eol], checked: editors.eol === eol, run: () => changeEol(t.path, eol) });
+  openContextMenu(rect.left, rect.top - 4, [item('\n'), item('\r\n')]);
 }
 // 활성 터미널 카드의 메인 창 표시 (ticket plugin-main-renderer, 사용자 결정 2026-10-16: 상태 표시줄, 그 카드를 연 창이 둘 이상일 때만).
 // 데몬이 민 값(mainWindow 이벤트) — 셸 동사·git 인증 요청이 메인 창으로 간다. 클릭 메뉴는 고정·해제
@@ -276,7 +304,10 @@ function fmtSize(bytes: number): string {
           <span>Spaces: {{ indentOf(fileTab.path) }}</span>
         </div>
         <div class="statusbar-item"><span>UTF-8</span></div>
-        <div class="statusbar-item"><span>LF</span></div>
+        <div class="statusbar-item" :title="eolTitle" @click="eolMenu">
+          <span>{{ EOL_LABEL[editors.eol] }}</span>
+          <span v-if="eolWarn" class="eol-dot" />
+        </div>
         <div class="statusbar-item"><span>{{ languageLabel(fileTab.path) }}</span></div>
       </template>
       <!-- 줌 — 편집기 탭이면 편집기 글꼴 줌(웹뷰 줌 Ctrl+= 와 별개), 터미널 탭이면 터미널 줌(별개의 값, Ctrl+=/-/0 은
@@ -345,6 +376,13 @@ function fmtSize(bytes: number): string {
 }
 .statusbar-item.git-auth-off {
   color: var(--vscode-statusBarItem-warningForeground, var(--vscode-editorWarning-foreground));
+}
+/* 줄 끝이 세션 기준과 다르거나 섞였을 때 — 눈에 띄지 않게 작은 점만 (ticket editor-eol-crlf) */
+.eol-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--vscode-editorWarning-foreground, #cca700);
 }
 .statusbar-item.connecting {
   background: var(--vscode-statusBarItem-remoteBackground);
