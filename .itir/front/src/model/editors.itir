@@ -145,10 +145,16 @@ export fn loadHexChunk(path, idx) {
   role: HEX_CHUNK(64KB) 단위 범위 읽기(readFile offset, 와이어 v11) — HexView 가 보이는 행의 청크만 요청한다. 진행 중 중복 요청 억제, 경로당 캐시 상한(64 청크) 초과 시 오래된 것부터 폐기, 왕복 중 문서가 갈렸으면 버린다. 실패는 조용히 (다음 스크롤이 재시도)
 }
 export fn toggleHtmlPreview(groupId, tabId) {
-  role: HTML 편집기 ↔ 프리뷰 제자리 전환 (Ctrl+Shift+V, 탭바 아이콘) — 탭을 같은 자리에서 다른 종류(id 가 다름)로 바꾼다. 문서 공유라 dirty 버퍼 유지, 편집기 상태에서 탐색기로 같은 파일을 열면 (설정이 preview 라도) 그 편집기 탭이 활성화된다 (openFile 중복 열기 규칙). 바꿀 종류의 탭이 그 그룹에 이미 있으면 현재 탭을 접고 그쪽 활성화. .html 이 아닌 file 탭·diff·hex 는 no-op
+  role: HTML·마크다운 편집기 ↔ 프리뷰 제자리 전환 (Ctrl+Shift+V, 탭바 아이콘) — 탭을 같은 자리에서 다른 종류(id 가 다름)로 바꾼다. 문서 공유라 dirty 버퍼 유지, 편집기 상태에서 탐색기로 같은 파일을 열면 (설정이 preview 라도) 그 편집기 탭이 활성화된다 (openFile 중복 열기 규칙). 바꿀 종류의 탭이 그 그룹에 이미 있으면 현재 탭을 접고 그쪽 활성화. .html·.md 가 아닌 file 탭·diff·hex 는 no-op
 }
 export fn openDiff(path, opts?) {
   role: SCM diff 탭 열기 — modified 쪽은 워킹트리 문서 그 자체. opts.deleted 면 워킹트리에 없는 파일 — 문서를 만들지 않고 deleted 탭으로 열어 HEAD 내용을 읽기 전용 편집기로 보여 준다 (MonacoHost 분기, dirty·저장 없음). opts.commit(ticket scm-commit-detail)이면 그 커밋의 부모 대비 diff — 양쪽 다 git 내용이라 문서 없음·읽기 전용, id 'diff:'+hash+':'+path 로 같은 파일의 워킹트리 diff 와 공존, 라벨 접미는 짧은 해시, opts.from 은 이름 변경된 파일의 original 쪽 경로. 커밋 diff 탭은 문서 참조(닫기 확인·dirty)·rename 이관·hydrate 대상이 아니다 — 닫기 이력·창 이동은 commit·from 을 나른다
+}
+export fn openCompare(left, right) {
+  role: 두 워킹트리 파일 비교 탭 (ticket explorer-compare-selected) — 탐색기 Compare Selected·Select for Compare/Compare with Selected(기준은 editors.compareBase, 세션에 하나). diff 탭에 against(왼쪽 = original 쪽 경로)를 실은 모양이라 양쪽 다 문서고 편집·저장된다 (저장은 커서 있는 쪽 — editors.diffOriginalFocused). id 'compare:'+JSON[left,right], 라벨 "a ↔ b". 한쪽이라도 이진·이미지·크기 초과면 탭을 열지 않고 알린다. 닫기 확인·dirty·rename 이관·삭제 닫기·hydrate·창 이동은 양쪽 경로를 함께 본다 (docPathsOf). 다른 창으로 넘기는 열기는 OpenRequest diff 의 against
+}
+export fn swapCompare(groupId, tabId) {
+  role: 비교 탭(openCompare) 좌우 바꾸기 — 탭바 아이콘·명령 Compare: Swap Left and Right Side. 제자리에서 against·path·id·라벨만 바꾸고(문서·dirty 그대로), 뒤집은 탭이 같은 목록에 있으면 지금 탭을 접고 그쪽 활성화 (toggleHtmlPreview 와 같은 규칙). 비교 탭은 diff 가운데 되돌리기 화살표를 끈다 (MonacoHost, 클릭 한 번으로 반대쪽 파일에 반영되지 않게)
 }
 export fn setActiveTab(groupId, tabId) {
   role: 탭·그룹 활성화(MRU 앞으로) + 에디터 포커스 요청 (탭 클릭은 항상 에디터로 포커스 — VS Code 동일). commands 의 Ctrl+PageUp/Down 순환·workspaceState 의 복원 뒤 활성 탭 되돌리기도 이것을 쓴다
@@ -273,6 +279,9 @@ export fn imageMime(path) -> mime? {
 }
 export fn isHtml(path) -> Bool {
   role: HTML 프리뷰 대상 확장자(.html·.htm) 판별 — 순수 함수, 세션 무관
+}
+export fn isMarkdown(path) -> Bool {
+  role: 마크다운 프리뷰 대상 확장자(.md·.markdown) 판별 (ticket markdown-preview) — 열기는 늘 편집기, 프리뷰는 Ctrl+Shift+V 로만 (htmlOpen 같은 설정 없음). 순수 함수, 세션 무관
 }
 export val viewerAutoReload
 export fn toggleViewerAutoReload(kind) {

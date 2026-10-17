@@ -35,14 +35,14 @@ const MIMES: Record<string, string> = {
   mp3: 'audio/mpeg', wav: 'audio/wav', ogg: 'audio/ogg', m4a: 'audio/mp4',
 };
 
-function mimeOf(path: string): string {
+export function mimeOf(path: string): string {
   const dot = path.lastIndexOf('.');
   const ext = dot > 0 ? path.slice(dot + 1).toLowerCase() : '';
   return MIMES[ext] ?? 'application/octet-stream';
 }
 
 /** 경로가 있는 폴더 — 와이어 경로 규약대로 구분자는 '/' */
-function dirOf(path: string): string {
+export function dirOf(path: string): string {
   const i = path.lastIndexOf('/');
   return i < 0 ? '' : path.slice(0, i);
 }
@@ -51,7 +51,7 @@ function dirOf(path: string): string {
  * 문서(또는 css) 기준 참조를 읽을 경로로. 인라인 대상이 아니면 null — 스킴 붙은 절대 URL·프로토콜 상대(`//`)·
  * 앵커·빈 값, 그리고 `/` 로 시작하는 경로. 쿼리·앵커는 떼고 퍼센트 인코딩은 푼다 (한글 파일명 등)
  */
-function resolveRef(baseDir: string, ref: string): string | null {
+export function resolveRef(baseDir: string, ref: string): string | null {
   const raw = ref.trim();
   if (raw === '' || raw.startsWith('#') || raw.startsWith('/')) return null;
   if (/^[a-z][a-z0-9+.-]*:/i.test(raw)) return null;

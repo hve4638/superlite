@@ -1,0 +1,5 @@
+{
+  "name": "superlite",
+  "version": "0.2.0",
+  "description": "superlite terminal integration: adds a short superlite guide at session start. Does nothing outside superlite terminals."
+}

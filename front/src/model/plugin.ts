@@ -21,7 +21,7 @@ import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson
 import { checkSourceUpdates, type SourceRecord } from './pluginSources';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
-import { createExpose, mainChanged } from './pluginMain';
+import { createExpose, mainChanged, uninstallMain } from './pluginMain';
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
 import { remoteHost, sessionCtxOf, sessions } from './sessions';
@@ -119,6 +119,35 @@ interface BundledEntry {
   installed: boolean;
 }
 
+/** 목록의 depends 중 없는 id 를 동봉 목록에서 찾아 설치 (ticket superlite-agent-skills — orchestration 을 설치하면 superlite-for-agents 도).
+ *  동봉에 없는 의존은 그대로 둔다 (orderByDepends 가 error 로). 무언가 설치했으면 true */
+async function installMissingDepends(index: IndexEntry[]): Promise<boolean> {
+  const have = new Set<string>();
+  const want = new Set<string>();
+  for (const e of index) {
+    try {
+      const m = parseManifest(e.manifest);
+      have.add(m.id);
+      for (const d of m.depends ?? []) want.add(d);
+    } catch {
+      // 매니페스트 오류는 본 로드가 error 항목으로 남긴다
+    }
+  }
+  const missing = [...want].filter((d) => !have.has(d));
+  if (missing.length === 0) return false;
+  const bundled = (await fetchBundled()).filter((b) => !b.installed && !b.error && missing.includes(b.id));
+  for (const b of bundled) {
+    const url = backendApiUrl('/plugins/install', { name: b.name });
+    if (url === null) return false;
+    const res = await fetch(url, { method: 'POST' });
+    if (!res.ok) {
+      notify('warning', `Failed to install plugin dependency "${b.id}": ${(await res.text()) || `HTTP ${res.status}`}`);
+      return false;
+    }
+  }
+  return bundled.length > 0;
+}
+
 /** GET /plugins/bundled — 실패는 조용히 빈 목록 (동봉 폴더가 없는 개발 실행이 보통) */
 async function fetchBundled(): Promise<BundledRecord[]> {
   const url = backendApiUrl('/plugins/bundled');
@@ -139,9 +168,17 @@ async function fetchBundled(): Promise<BundledRecord[]> {
 export async function setBundledInstalled(name: string, on: boolean): Promise<void> {
   const url = backendApiUrl(on ? '/plugins/install' : '/plugins/uninstall', { name });
   if (url === null) return;
+  const rec = on ? undefined : plugins.list.find((r) => r.machine === '' && folderName(r) === name);
+  if (rec !== undefined) await uninstallMain(rec);
   const res = await fetch(url, { method: 'POST' });
   if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`); // 본문이 사유 문장 — 상태 코드는 붙이지 않는다 (출처 Update 실패와 같게)
   await loadPlugins();
+}
+
+/** 그 머신에 설치된 다른 플러그인 중 id 에 의존하는 것 — Plugins 뷰가 끄기·제거를 막는다 (사용자 결정 2026-10-17: 빠진 의존이
+ *  동봉이면 installMissingDepends 가 곧바로 다시 설치해, 지워도 아무 일이 없는 것처럼 보인다) */
+export function dependentsOf(id: string, machine: string): string[] {
+  return plugins.list.filter((r) => r.machine === machine && r.id !== id && (r.manifest.depends ?? []).includes(id)).map((r) => r.id);
 }
 
 /** 설치본 폴더 이름 — 설치·제거·업데이트의 키 (설치 폴더에서는 plugin.json id 와 같다) */
@@ -155,6 +192,7 @@ export async function uninstallPlugin(rec: PluginRecord): Promise<void> {
   if (rec.machine === '') return setBundledInstalled(folderName(rec), false);
   const url = backendApiUrl('/plugins/uninstall', { name: folderName(rec), host: rec.machine });
   if (url === null) return;
+  await uninstallMain(rec);
   const res = await fetch(url, { method: 'POST' });
   if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
   await reloadMachine(rec.machine);
@@ -464,6 +502,8 @@ export async function loadPlugins(): Promise<void> {
     let index: IndexEntry[];
     try {
       index = await fetchIndex();
+      // 의존 자동 설치 — 설치마다 목록이 하나씩 늘어 끝난다 (실패는 false)
+      while (await installMissingDepends(index)) index = await fetchIndex();
     } catch (e) {
       notify('warning', `Failed to list plugins: ${errText(e)}`);
       return;

@@ -166,6 +166,17 @@ export async function setMainEnabled(rec: PluginRecord, on: boolean): Promise<vo
   apply();
 }
 
+/** 제거 직전 — 그 머신 main 의 uninstall (와이어 v47, 사용자 결정 2026-10-17). 세션이 없거나 옛 데몬이거나 실패·시간 초과여도 제거는
+ *  이어 간다 (정리를 못 한 것만 알린다) */
+export async function uninstallMain(rec: PluginRecord): Promise<void> {
+  if (!rec.main) return;
+  try {
+    await backendOn(rec.machine).mainUninstall?.(rec.id);
+  } catch (e) {
+    notify('warning', `${rec.id}: uninstall cleanup failed — ${errText(e)}`);
+  }
+}
+
 /** 그 머신의 main 을 다시 훑고 새로 띄운다 (Restart Main — 그 머신의 main 전부) */
 export async function restartMain(machine: string): Promise<void> {
   mainStates.set(machine, await backendOn(machine).mainReload!());

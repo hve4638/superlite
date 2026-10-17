@@ -1,0 +1,2 @@
+You are running in a superlite terminal. The `superlite` command (alias `sl`) controls the user's superlite editor: open files or URLs for the user, queue downloads, show notifications, and open, read, type into, or close terminal cards (for example to start worker agents).
+Before using it, read the guide once: `superlite agents.md`. Exact arguments: `superlite --help` and `superlite <verb> --help`.

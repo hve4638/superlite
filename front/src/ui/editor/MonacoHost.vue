@@ -49,6 +49,12 @@ watch(() => [wrapOn.value, editorView.zoom, editorView.editContext], () => {
   diffEditor?.updateOptions(wrapOpt());
 });
 
+/** diff 가운데의 블록 되돌리기 화살표 — 비교 탭은 끈다 (사용자 요청 2026-10-17: 클릭 한 번으로 반대쪽 파일에 반영되지 않게).
+ *  git 워킹트리 diff 는 HEAD 로 되돌리는 VS Code 동작 그대로 */
+function revertOpt(compare: boolean) {
+  return { renderMarginRevertIcon: !compare, renderGutterMenu: !compare } as const;
+}
+
 /** 편집기에 올라 있는 파일 모델의 path — file 스킴만 (삭제 파일 탭의 git-original 모델은 null) */
 function modelPath(ed: monaco.editor.ICodeEditor): string | null {
   const uri = ed.getModel()?.uri;
@@ -86,13 +92,20 @@ function ensureCodeEditor(): monaco.editor.IStandaloneCodeEditor {
 
 function ensureDiffEditor(): monaco.editor.IStandaloneDiffEditor {
   if (!diffEditor) {
-    diffEditor = monaco.editor.createDiffEditor(diffHost.value!, { ...EDITOR_OPTIONS, ...wrapOpt(), automaticLayout: true });
+    diffEditor = monaco.editor.createDiffEditor(diffHost.value!, { ...EDITOR_OPTIONS, ...wrapOpt(), automaticLayout: true, ...revertOpt(false) });
     const modified = diffEditor.getModifiedEditor();
     modified.onDidChangeCursorPosition((e) => {
       if (props.active) {
         editors.cursor = { line: e.position.lineNumber, col: e.position.column };
       }
     });
+    // 비교 탭(against)은 original 쪽도 편집된다 — 커서 표시와 저장 대상(커서 있는 쪽)을 따라간다
+    const original = diffEditor.getOriginalEditor();
+    original.onDidChangeCursorPosition((e) => {
+      if (props.active && original.hasTextFocus()) editors.cursor = { line: e.position.lineNumber, col: e.position.column };
+    });
+    original.onDidFocusEditorText(() => { editors.diffOriginalFocused = true; });
+    modified.onDidFocusEditorText(() => { editors.diffOriginalFocused = false; });
     modified.onDidChangeModelContent((e) => {
       if (props.active) editors.eol = e.eol as Eol;
     });
@@ -132,7 +145,7 @@ async function sync() {
     const original = await revisionModelFor(ctx, tab.from ?? tab.path, `${tab.commit}^`);
     const modified = await revisionModelFor(ctx, tab.path, tab.commit);
     if (active.value?.id !== tab.id) return; // WHY: await 사이에 탭이 바뀌었을 수 있다
-    ed.updateOptions({ readOnly: true });
+    ed.updateOptions({ readOnly: true, originalEditable: false, ...revertOpt(false) });
     const cur = ed.getModel();
     if (!cur || cur.modified !== modified || cur.original !== original) ed.setModel({ original, modified });
     if (props.active) editors.eol = modified.getEOL() as Eol;
@@ -144,6 +157,11 @@ async function sync() {
   }
   const doc = editors.docs.get(tab.path);
   if (doc?.unopenable !== undefined || doc?.image !== undefined) return;
+  // 비교 탭 — 양쪽 문서가 다 읽혀야 모델을 세운다. 복원 중이면 '' 로 굳히지 않고 기다린다 (아래 docs 워처가 다시 부른다)
+  if (tab.kind === 'diff' && tab.against !== undefined) {
+    const left = editors.docs.get(tab.against);
+    if (doc === undefined || left === undefined || left.unopenable !== undefined || left.image !== undefined) return;
+  }
   // 아직 안 읽힌 파일 탭 — 모델을 만들면 '' 로 굳는다. docs 워처가 도착 시 다시 sync 한다
   if (tab.kind === 'file' && doc === undefined) return;
   if (tab.kind === 'diff' && tab.deleted) {
@@ -184,10 +202,12 @@ async function sync() {
     }
   } else {
     const ed = ensureDiffEditor();
+    const against = tab.kind === 'diff' ? tab.against : undefined;
     const modified = modelFor(ctx, tab.path);
-    const original = await originalModelFor(ctx, tab.path);
+    const original = against !== undefined ? modelFor(ctx, against) : await originalModelFor(ctx, tab.path);
     if (active.value?.id !== tab.id) return; // WHY: await 사이에 탭이 바뀌었을 수 있다
-    ed.updateOptions({ readOnly: false }); // 커밋 diff 탭에서 돌아오는 경우
+    // 커밋 diff 탭에서 돌아오는 경우. 비교 탭은 양쪽 다 워킹트리 문서라 original 도 편집된다
+    ed.updateOptions({ readOnly: false, originalEditable: against !== undefined, ...revertOpt(against !== undefined) });
     const cur = ed.getModel();
     if (!cur || cur.modified !== modified || cur.original !== original) {
       ed.setModel({ original, modified });
@@ -216,8 +236,13 @@ onMounted(() => {
   // 문서 도착(탭이 읽기보다 먼저 뜬다)도 같은 경로 — 없음 → 있음 전이가 sync 를 부른다
   watch(
     () => {
-      const doc = active.value ? editors.docs.get(active.value.path) : undefined;
-      return doc === undefined ? null : !!doc.unopenable;
+      const t = active.value;
+      const state = (p: string) => {
+        const doc = editors.docs.get(p);
+        return doc === undefined ? null : !!doc.unopenable;
+      };
+      // 비교 탭은 왼쪽 문서도 — 문자열로 묶어 둘 중 하나의 전이만 sync 를 부른다
+      return t === null ? null : t.kind === 'diff' && t.against !== undefined ? `${state(t.path)}|${state(t.against)}` : state(t.path);
     },
     () => void sync(),
     { flush: 'post' },

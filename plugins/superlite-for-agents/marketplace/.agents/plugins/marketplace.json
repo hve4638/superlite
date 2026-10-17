@@ -1,0 +1,6 @@
+{
+  "name": "superlite",
+  "plugins": [
+    { "name": "superlite", "source": { "source": "local", "path": "./codex" } }
+  ]
+}

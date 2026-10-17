@@ -17,6 +17,7 @@
 import { computed, ref, watch } from 'vue';
 import {
   activeMachine,
+  dependentsOf,
   folderName,
   loadPlugins,
   plugins,
@@ -199,6 +200,7 @@ function recRow(p: PluginRecord, exact = false, found?: SearchHit['found']): Row
 }
 
 function bundledRow(b: BundledRecord, exact = false, tagged = false): Row {
+  const needed = b.installed ? dependentsOf(b.id, '') : [];
   return {
     key: `bundled:${b.name}`,
     name: b.id,
@@ -208,13 +210,13 @@ function bundledRow(b: BundledRecord, exact = false, tagged = false): Row {
     status: '',
     pill: { text: b.installed ? 'installed' : 'not installed', cls: b.installed ? 'active' : 'disabled' },
     badge: '',
-    line: b.error ?? '',
-    lineErr: true,
+    line: b.error ?? (needed.length > 0 ? `Required by ${needed.join(', ')}` : ''),
+    lineErr: b.error !== undefined,
     title: `${b.dir}\n${b.error ?? ''}`,
     exact,
     found: undefined,
     page: null,
-    actions: [{ label: b.installed ? 'Uninstall' : machine.value !== '' ? 'Install on this PC' : 'Install', primary: !b.installed, disabled: b.error !== undefined, run: () => toggleBundled(b) }],
+    actions: [{ label: b.installed ? 'Uninstall' : machine.value !== '' ? 'Install on this PC' : 'Install', primary: !b.installed, disabled: b.error !== undefined || needed.length > 0, run: () => toggleBundled(b) }],
     rec: null,
   };
 }
@@ -290,6 +292,10 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
   const item = found?.item;
   const m = machine.value;
   const remove = (): void => void uninstallPlugin(p).catch((err) => notify('error', `Uninstall failed: ${errText(err)}`));
+  // 의존하는 플러그인이 있으면 끄기·제거를 막는다 (사용자 결정 2026-10-17) — 메뉴에 남기되 흐리게, 이유는 라벨에
+  const needed = dependentsOf(p.id, p.machine);
+  const why = needed.length > 0 ? ` (required by ${needed.join(', ')})` : '';
+  const uninstallLabel = `${p.machine !== '' ? `Uninstall from ${p.machine}` : 'Uninstall'}${why}`;
   openContextMenu(e.clientX, e.clientY, [
     ...(item && found.step === 'older'
       ? [{ label: `Downgrade to ${foundText(item)}`, run: () => switchTo(p, item, 'Downgrade') }, { separator: true }]
@@ -298,17 +304,17 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
       ? [{ label: `Switch to ${foundText(item)}`, run: () => switchTo(p, item, 'Switch') }, { separator: true }]
       : []),
     ...(p.id !== p.dir
-      ? [{ label: p.status === 'disabled' ? 'Enable' : 'Disable', run: () => toggle(p) }, { separator: true }]
+      ? [p.status === 'disabled' ? { label: 'Enable', run: () => toggle(p) } : { label: `Disable${why}`, enabled: why === '', run: () => toggle(p) }, { separator: true }]
       : []),
     ...(sourceOf(p)
       ? [
           { label: 'Update', run: () => update(p) },
           { label: 'Check for Updates', run: () => void checkSourceUpdates(p) },
-          { label: p.machine !== '' ? `Uninstall from ${p.machine}` : 'Uninstall', run: remove },
+          { label: uninstallLabel, enabled: why === '', run: remove },
           { separator: true },
         ]
       : p.machine !== ''
-        ? [{ label: `Uninstall from ${p.machine}`, run: remove }, { separator: true }]
+        ? [{ label: uninstallLabel, enabled: why === '', run: remove }, { separator: true }]
         : []),
     ...(installableHere(p) ? [{ label: `Install on ${m}`, run: () => installRemote(p, m) }, { separator: true }] : []),
     // 새 방식 — main 은 그 세션 머신의 node 하나에서 돈다 (ticket plugin-main-renderer 2단계). 다시 띄우면 그 머신의 main 전부가 다시 켜진다

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { Doc, TabHolder } from '../../model/editors';
+import { isMarkdown, type Doc, type TabHolder } from '../../model/editors';
 import { sessionsKind } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { canOpenExternally, openExternally } from '../../model/linked';
@@ -10,6 +10,7 @@ import UrlView from './UrlView.vue';
 import ImageView from './ImageView.vue';
 import HexView from './HexView.vue';
 import HtmlPreview from './HtmlPreview.vue';
+import MarkdownPreview from './MarkdownPreview.vue';
 import TerminalView from './TerminalView.vue';
 import FolderView from './FolderView.vue';
 import SettingsView from './SettingsView.vue';
@@ -71,6 +72,7 @@ const overlay = computed<Overlay | null>(() => {
        때마다 iframe 이 파괴되어 페이지를 처음부터 다시 로드한다 (browser-tab-iframe, tab-switch-view-reload) -->
   <template v-for="t in holder.tabs" :key="t.id">
     <UrlView v-if="t.kind === 'url'" v-show="t.id === holder.activeTabId" :group-id="groupId" :tab-id="t.id" :url="t.url" :proxy="t.proxy" @focus="emit('focus')" />
+    <MarkdownPreview v-else-if="t.kind === 'preview' && isMarkdown(t.path)" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
     <HtmlPreview v-else-if="t.kind === 'preview'" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
     <!-- 플러그인 뷰 탭·카드 (ticket plugin-views) — 같은 까닭으로 v-show (뷰가 iframe 을 들 수 있다, agent-plugin-card). 카드면 where card (알림 센터 대상) -->
     <PluginView v-else-if="t.kind === 'plugin'" v-show="t.id === holder.activeTabId" :tab="t" :where="isGroup ? 'tab' : 'card'" @focus="emit('focus')" />

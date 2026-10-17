@@ -3,7 +3,7 @@ import { statestore_path, daemon_log_file, COMMIT } from '../../common/src'
 import { broadcast_root, log_line, Session, Sessions } from '.'
 import { connect, PROTO, VERSION } from './statestore'
 import { request } from './service'
-import { mode, Mode, list, kill, set_group, set_deck, set_deck_id } from './tmux'
+import { mode, Mode, list, kill, set_group, set_deck, set_deck_id, clear_git_auth } from './tmux'
 
 role: 상태 보관소 중계 (와이어 v34 `store*`, ticket card-ledger-daemon). 프런트는 보관소(statestore 모듈의 별도 프로세스)에 직접 붙지 않는다 — 원격은 relay 뒤의 본 데몬만 닿는다. 본 데몬은 보관소에 연결 하나를 두고 프런트의 store* 요청에 그 연결의 root 를 실어 넘기고, 보관소 알림을 같은 root 의 프런트들에 `store` 이벤트로 방송한다. 보관소는 기록·판정·방송만 하므로 부작용은 여기서: 제거된 터미널 card 의 tmux 세션 종료, cardRemoved 알림마다 종속(owned) 서비스 release (멱등). 터미널 소속의 원본은 보관소다 (사용자 결정 2026-09-30) — tmux 세션 환경변수는 옛 빌드가 읽도록 적기만 하고(mirror), 어긋남은 reconcile 이 맞춘다. 보관소 부재·인계 중: 접속 못 하면 보관소를 띄우고(자기 바이너리 --statestore) RETRY 동안 다시 시도, 끝내 실패하면 에러. 다시 붙으면 구독과 각 프런트의 open 을 되살리고 resync 를 방송한다
 
@@ -45,6 +45,12 @@ fn mirror(method, p) {
 }
 fn fresh_id(prefix) -> id {
   role: 본 데몬이 만드는 열쇠·card id `<접두><16진>` — deckNew 의 key 와 id 없는 cardAdd 의 card.id 를 여기서 채워, 응답이 유실돼 다시 보내도 보관소가 멱등으로 받는다 (중복 card 방지)
+}
+export fn git_auth(root, id, legacy?) -> mode? {
+  role: 카드의 터미널 git 인증 모드 deny|ask (None = allow) — 원본은 보관소의 card state `superlite.gitAuth` (ticket superlite-agent-skills, 사용자 결정 2026-10-15). tmux 세션 환경에 두면 카드 안 프로세스가 `tmux set-environment` 로 풀 수 있어 옮겼다. 보관소에 값이 없고 옛 빌드가 환경에 남긴 값(legacy)이 있으면 set_git_auth 로 옮긴다
+}
+export fn set_git_auth(root, id, mode?) {
+  role: 모드 지정·해제 — stateSet(value null = 해제). 보관소가 아직 모르는 card 면 reconcile 로 들인 뒤 한 번 더. 끝에 세션 환경의 옛 값을 지운다 (clear_git_auth)
 }
 export fn request(method, p, session) -> result {
   role: 프런트 요청 (와이어 v34) storeSnapshot(reconcile 먼저)·storeDeckNew·storeDeckRename·storeDeckUpdate(와이어 v36)·storeCardAdd(id 가 없으면 fresh_id, 터미널이면 desc.created 채움 — tmux 를 쓰지 않는 데몬은 터미널 등록을 거부)·storeCardMove·storeCardUpdate·storeCardRemove·storeDeckRemove(제거된 터미널 card 의 tmux 세션 종료 — unpreserve 제외)·storeOpenDecks(front = 세션 id)·storeStateGet·storeStateSet

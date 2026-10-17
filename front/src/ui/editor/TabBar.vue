@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { cardBarShown, cardsOf, isHtml, reloadPreview, tabTitle } from '../../model/editors';
+import { cardBarShown, cardsOf, isHtml, isMarkdown, reloadPreview, tabTitle } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
 import { DND_EDITOR, deferOpenUntilMirror, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
@@ -18,7 +18,7 @@ import StripScroll from '../widgets/StripScroll.vue';
 const props = defineProps<{ group: EditorGroup }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
 const scope = useSessionScope();
-const { editors, toggleCardBar, closeEmptyGroup, hostOf, moveCards, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, setActiveTab } = scope.ctx.editors;
+const { editors, toggleCardBar, closeEmptyGroup, hostOf, moveCards, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, swapCompare, setActiveTab } = scope.ctx.editors;
 const { terminals, createTerminal, requestKill: requestKillTerminal } = scope.ctx.terminals;
 const { closeDeck, renameDeck } = scope.ctx.decks;
 const tabDot = (tab: Tab) => scope.ctx.terminals.agent.dotOfTab(tab);
@@ -48,18 +48,23 @@ function onBarContextMenu(e: MouseEvent): void {
   ]);
 }
 
-// 활성 탭(덱이면 보이는 card)이 HTML 편집기면 그룹 액션에 프리뷰 전환 아이콘, 프리뷰면 소스 복귀·수동 갱신 아이콘
+// 활성 탭(덱이면 보이는 card)이 HTML·마크다운 편집기면 그룹 액션에 프리뷰 전환 아이콘, 프리뷰면 소스 복귀·수동 갱신 아이콘
 const activeOf = () => {
   const t = props.group.tabs.find((x) => x.id === props.group.activeTabId);
   return t?.kind === 'deck' ? t.cards.tabs.find((c) => c.id === t.cards.activeTabId) : t;
 };
 const htmlActive = computed(() => {
   const t = activeOf();
-  return t && t.kind === 'file' && isHtml(t.path) ? t.id : null;
+  return t && t.kind === 'file' && (isHtml(t.path) || isMarkdown(t.path)) ? t.id : null;
 });
 const previewActive = computed(() => {
   const t = activeOf();
   return t && t.kind === 'preview' ? t : null;
+});
+// 비교 탭(두 파일 diff)이면 좌우 바꾸기 아이콘 (ticket explorer-compare-selected)
+const compareActive = computed(() => {
+  const t = activeOf();
+  return t && t.kind === 'diff' && t.against !== undefined ? t.id : null;
 });
 
 // 탭이 넘치면 활성 탭이 보이도록 스크롤 (ticket tab-strip-overflow) — 렌더 뒤에
@@ -410,6 +415,9 @@ function onForeignDrop(e: DragEvent) {
       </div>
     </StripScroll>
     <div class="group-actions">
+      <span v-if="compareActive" class="group-action" title="Swap Left and Right Side" @click="swapCompare(group.id, compareActive)">
+        <span class="codicon codicon-arrow-swap" />
+      </span>
       <span v-if="htmlActive" class="group-action" title="Open Preview (Ctrl+Shift+V)" @click="toggleHtmlPreview(group.id, htmlActive)">
         <span class="codicon codicon-open-preview" />
       </span>

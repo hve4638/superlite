@@ -47,7 +47,7 @@ pub(crate) fn request(
 ) {
     if !matches!(&*sink.lock().unwrap(), SinkState::Attached(_)) {
         let _ = req_tx
-            .send(json!({"id": req_id, "error": "세션에 프론트가 접속해 있지 않다", "code": UNREACHABLE}).to_string());
+            .send(json!({"id": req_id, "error": "no superlite window is attached to this session", "code": UNREACHABLE}).to_string());
         return;
     }
     let rid = NEXT_RID.fetch_add(1, Ordering::Relaxed);

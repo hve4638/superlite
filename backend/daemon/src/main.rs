@@ -119,6 +119,14 @@ fn reap_sessions(sessions: &Sessions) {
 /// termCwd{term}(와이어 v21)은 tmux_id(호출자가 terms 락에서 꺼낸 그 터미널의 tmux 세션 id)로
 /// 활성 pane 의 cwd — plain·unsupported 는 root 를 cwd 로 돌려준다 (에러 아님, 터미널 경로 링크의
 /// 상대 경로 기준). home 은 이 머신의 홈 — 링크의 `~` 해석
+/// 목록·한 장의 gitAuth 를 보관소 값으로 (원본은 보관소 — store::git_auth). tmux 가 준 값은 옛 빌드가 남긴 것이라 이전 재료로만.
+/// 보관소에 닿지 못하면 null (표시만이다 — 판정은 credential 요청 때 따로 한다)
+async fn overlay_git_auth(it: &mut Value) {
+    let (Some(root), Some(id)) = (it["root"].as_str().map(str::to_string), it["id"].as_str().map(str::to_string)) else { return };
+    let legacy = it["gitAuth"].as_str().map(str::to_string);
+    it["gitAuth"] = json!(store::git_auth(&root, &id, legacy.as_deref()).await.ok().flatten());
+}
+
 async fn tmux_request(method: &str, p: &Value, root: Option<&Path>, tmux_id: Option<&str>) -> Result<Value, String> {
     if method == "termCwd" {
         let home = std::env::var_os("HOME")
@@ -146,6 +154,7 @@ async fn tmux_request(method: &str, p: &Value, root: Option<&Path>, tmux_id: Opt
                 if let Some(a) = it["id"].as_str().and_then(agent::status_of) {
                     it["agent"] = a;
                 }
+                overlay_git_auth(it).await;
             }
             Ok(Value::Array(items))
         }
@@ -163,7 +172,11 @@ async fn tmux_request(method: &str, p: &Value, root: Option<&Path>, tmux_id: Opt
             Ok(json!({"ok": true}))
         }
         // 자기 카드 한 장 (와이어 v28, ticket card-hierarchy) — 서버 전체를 훑지 않고 그 세션만 읽는다
-        "terminalInfo" => tmux::self_info(bin, p["id"].as_str().ok_or("id 없음")?).await,
+        "terminalInfo" => {
+            let mut it = tmux::self_info(bin, p["id"].as_str().ok_or("id 없음")?).await?;
+            overlay_git_auth(&mut it).await;
+            Ok(it)
+        }
         // 카드 그룹 (와이어 v28, ticket card-hierarchy) — group 이 없거나 빈 문자열이면 해제
         "groupTerminal" => {
             let group = p["group"].as_str().filter(|g| !g.is_empty());
@@ -177,7 +190,9 @@ async fn tmux_request(method: &str, p: &Value, root: Option<&Path>, tmux_id: Opt
                 None | Some("allow") => None,
                 Some(other) => return Err(format!("모르는 git 인증 모드: {other} (allow|deny|ask)")),
             };
-            tmux::set_git_auth(bin, p["id"].as_str().ok_or("id 없음")?, mode).await?;
+            let id = p["id"].as_str().ok_or("id 없음")?;
+            let root = tmux::root_and_git_auth(bin, id).await.0.ok_or("superlite 터미널이 아니다")?;
+            store::set_git_auth(&root, id, mode).await?;
             Ok(json!({"ok": true}))
         }
         // 덱 이름 (와이어 v29, ticket card-hierarchy) — 구성원 전부에. name 이 없거나 빈 문자열이면 해제
@@ -966,11 +981,15 @@ async fn handle_conn(
                                 m.insert("tmux".into(), json!(tmux));
                                 // credential 요청(와이어 v18)에는 판정 재료를 더 싣는다 (와이어 v32, ticket git-auth-link-toggle):
                                 // terminal(tty 가 있으면 터미널의 git — 데몬이 띄운 SCM 뷰 git 은 tty 가 없어 false)과 요청자
-                                // 카드의 모드 gitAuth(세션 환경 ENV_GIT_AUTH — deny|ask, 없으면 null=allow). 판정은 프론트
+                                // 카드의 모드 gitAuth(원본은 보관소 — store::git_auth, deny|ask, 없으면 null=allow). 보관소에 닿지 못하면
+                                // ask — 풀린 쪽으로 실패하지 않게. 판정은 프론트
                                 if p["method"].as_str() == Some("credential") {
                                     m.insert("terminal".into(), json!(from_terminal));
                                     let mode = match (crate::tmux::mode(), tmux.as_deref()) {
-                                        (crate::tmux::Mode::Tmux { bin }, Some(id)) => crate::tmux::git_auth_of(bin, id).await,
+                                        (crate::tmux::Mode::Tmux { bin }, Some(id)) => match crate::tmux::root_and_git_auth(bin, id).await {
+                                            (Some(root), legacy) => store::git_auth(&root, id, legacy.as_deref()).await.unwrap_or_else(|_| Some("ask".into())),
+                                            (None, _) => None,
+                                        },
                                         _ => None,
                                     };
                                     m.insert("gitAuth".into(), json!(mode));
@@ -978,8 +997,9 @@ async fn handle_conn(
                             }
                             front::request(&s.pending, &s.sink, &tx, id, p["method"].as_str().unwrap_or(""), params)
                         }
+                        // 이 터미널을 보는 창이 없다 — 에이전트가 읽는 메시지라 영어로 (exit 3 은 그대로, 사용자 결정 2026-10-17)
                         None => {
-                            let _ = tx.send(json!({"id": id, "error": "세션 없음", "code": front::UNREACHABLE}).to_string());
+                            let _ = tx.send(json!({"id": id, "error": "no superlite window is showing this terminal", "code": front::UNREACHABLE}).to_string());
                         }
                     }
                 });
@@ -1011,6 +1031,11 @@ async fn handle_conn(
                     };
                     let _ = tx.send(json!({"id": id, "result": {"ok": ok}}).to_string());
                 });
+            }
+            // 셸 심의 동사 목록 (와이어 v46, ticket superlite-agent-skills) — attach 없이 허용. 내장 표 + 이 머신의 main 동사를
+            // {verbs:[{name, help, visibility, description?, args, plugin?}]} 로. 창을 거치지 않아 창이 없어도 같은 목록이다
+            "verbList" => {
+                let _ = tx.send(json!({"id": req["id"], "result": pluginhost::verb_list()}).to_string());
             }
             // 에이전트 훅 설치·제거 (와이어 v24) — 이 머신 홈의 설정 파일. 파일 IO 라 블로킹 풀
             "agentHooks" => {
@@ -1104,8 +1129,9 @@ async fn handle_conn(
             }
             // 플러그인 main 런타임 (와이어 v43, ticket plugin-main-renderer 2단계) — mainList·mainReload·mainEnable{id,on}·
             // mainData{id,area,op,key?,value?}, mainCall{id,iface,method,args}(와이어 v44, 3단계 — 창의 renderer·화면이 짝 main 이 공개한
-            // 함수를 부른다). 이 머신의 것이라 root 는 쓰지 않지만 attach 된 창만. 호스트 재기동·파일 IO·main 의 처리라 태스크
-            "mainList" | "mainReload" | "mainEnable" | "mainData" | "mainCall" => {
+            // 함수를 부른다), mainUninstall{id}(와이어 v47 — 플러그인 제거 직전 main 의 uninstall). 이 머신의 것이라 root 는 쓰지 않지만
+            // attach 된 창만. 호스트 재기동·파일 IO·main 의 처리라 태스크
+            "mainList" | "mainReload" | "mainEnable" | "mainData" | "mainCall" | "mainUninstall" => {
                 if session_root(&cleanup, &tx, &req["id"]).is_none() {
                     continue;
                 }

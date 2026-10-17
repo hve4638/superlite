@@ -31,7 +31,7 @@ fn entryAt(name, machine) -> entry? {
   role: 그 머신의 세션에서 켜지는 항목 — 내장, 또는 plugin.instanceKey(owner id, 머신) 가 owner 키인 것
 }
 fn entriesAt(machine) -> entries {
-  role: 그 머신에서 보이는 항목 전부 (사용법 목록)
+  role: 그 머신에서 보이는 항목 전부 (사용법 목록) — hidden 내장(credential, 데몬이 부르는 것)은 뺀다. `<동사> --help` 는 보인다 (사용자 결정 2026-10-17)
 }
 fn unregisterVerbs(key) {
   role: 그 인스턴스가 등록한 동사 전부 제거 — onPluginDeactivate 로 붙는다

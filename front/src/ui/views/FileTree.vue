@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { parentOf, type createFiles, type TreeNode } from '../../model/files';
-import { activeLeaf, baseName, editors, openFile } from '../../model/editors';
+import { activeLeaf, baseName, editors, openCompare, openFile } from '../../model/editors';
 import { openFolder } from '../../model/host';
 import { clearExplorerClipboard, createDir, createFile, deleteEntry, explorerClipboard, pasteClipboard, renameEntry, saveClipboardImage, setExplorerClipboard, transferEntries, undoFileOp } from '../../model/fileops';
 import { decorationFor } from '../../model/scm';
@@ -182,6 +182,7 @@ const isRemote = computed(() => remoteHost(sessionRoot(sessions.activeId) ?? '')
  *  Download 는 차례로, Delete 는 한 번의 확인으로 전체 (VS Code 파리티) */
 function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
   const multi = sel.length > 1;
+  const compareBase = editors.compareBase;
   return [
     // 폴더 행 — 그 폴더를 root 로 하는 새 세션 탭 (이미 열린 세션이면 포커스만, 원격이면 그 호스트의 경로)
     ...(node.kind === 'directory' && !multi
@@ -191,6 +192,20 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
     // 달리 확장자를 가리지 않는다 (txt 등, 사용자 요청 2026-10-07)
     ...(node.kind === 'file' && sessionsKind() === 'app'
       ? [{ label: 'Open Externally', enabled: !multi, run: () => void openExternally(node.path) }, { separator: true }]
+      : []),
+    // 두 파일 비교 (ticket explorer-compare-selected, VS Code 동일) — 기준은 세션에 하나라 메인 트리·추가 섹션을 오가며 고를 수 있다.
+    // 텍스트인지는 열 때 가린다 (사용자 결정 2026-10-17)
+    ...(node.kind === 'file' && !multi
+      ? [
+          { label: 'Select for Compare', run: () => { editors.compareBase = node.path; } },
+          ...(compareBase !== null && compareBase !== node.path
+            ? [{ label: 'Compare with Selected', run: () => void openCompare(compareBase, node.path) }]
+            : []),
+          { separator: true },
+        ]
+      : []),
+    ...(sel.length === 2 && sel.every((n) => n.kind === 'file')
+      ? [{ label: 'Compare Selected', run: () => void compareSelected(sel) }, { separator: true }]
       : []),
     { label: 'New File...', run: () => void startCreate('createFile', node) },
     { label: 'New Folder...', run: () => void startCreate('createDir', node) },
@@ -207,6 +222,13 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
     { label: 'Rename...', keybinding: 'F2', enabled: !multi, run: () => startRename(node) },
     { label: 'Delete', keybinding: 'Delete', run: () => void askDelete(sel) },
   ];
+}
+
+/** 선택한 두 파일 비교 — 왼쪽은 먼저 고른 쪽 (선택 집합의 넣은 순서: Ctrl 클릭 순, Shift 범위는 보이는 순서) */
+function compareSelected(sel: TreeNode[]): Promise<void> {
+  const order = [...files.value.selected];
+  const [left, right] = sel.map((n) => n.path).sort((a, b) => order.indexOf(a) - order.indexOf(b));
+  return openCompare(left, right);
 }
 
 /** Download 목록에 차례로 오른다 — 앱은 항목마다 저장 위치를 묻는다 */
@@ -658,6 +680,7 @@ defineExpose({
               'drop-region': inDropRegion(row.node),
             }"
             :style="{ paddingLeft: `${row.node.depth * 8}px` }"
+            :title="row.node.path"
             draggable="true"
             @dragstart="onRowDragStart($event, row.node)"
             @dragend="endEditorDrag(); dropDir = null"

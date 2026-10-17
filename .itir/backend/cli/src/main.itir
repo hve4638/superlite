@@ -1,10 +1,19 @@
-role: 셸 심 `superlite <동사> [인자…]` (ticket cli-control-discussion) — superlite 터미널 안에서 에디터를 조작하는 소형 바이너리 (데몬과 별개, serde_json 만). crate bin 이름은 superlite-cli — 앱 stable bin `superlite` 와 target/…/release/ 에서 겹치지 않도록 (ticket cli-bin-name-collision), 설치본 이름 superlite·sl 은 build.sh 가 복사하며 붙인다. 동사를 해석하지 않는다: argv 를 그대로 데몬 frontRequest 에 실어(params {args, cwd}) 그 터미널을 보는 프론트 세션으로 보내고 응답 한 줄을 기다린다 — 동사 목록·의미·확인 여부는 프론트 host.ts handleRequest(→ verbs 레지스트리, ticket plugin-verbs)가 정하고, 새 동사는 심을 고치지 않는다. 동사 없음·--help·-h·help 는 method "help" 로 보내 레지스트리가 만든 사용법을 stdout 으로 받는다 (프론트에 닿지 못하면 고정 한 줄 exit 2). 좌표는 데몬이 PTY 환경에 심은 SUPERLITE_SOCK(이 터미널의 데몬 — 원격이면 원격 데몬)·SUPERLITE_SESSION(폴백)·자기 tty (데몬 resolve_requester). 배치: 데몬 옆 cli/ 폴더에 `superlite` + `sl` 링크 (로컬 배포 세트 daemon/cli/, 원격은 relay ssh ensure_remote_bin 이 cli/superlite 로 업로드), 데몬 term::cli_dir 가 그 폴더를 PTY PATH 앞에 넣는다. 종료 코드 0 성공(result 가 문자열이면 stdout)·1 에러(stderr)·2 사용법·3 연결 불가(SUPERLITE_SOCK 없음·소켓 접속 실패·데몬 응답 code "unreachable" — 세션 없음·프론트 미접속·요청 중 프론트 이탈; 훅·스크립트가 동사 실패와 구분해 "superlite 안인가" 를 판정, 판정용 동사는 프론트의 `ping`, 사용자 결정 2026-09-24). 예외 동사 agent-event 는 frontRequest 대신 데몬 직접 agentEvent 요청 (agent_event). 대기 상한 없음 — download --wait 처럼 사용자 확인을 기다리는 동사는 답이 올 때까지 (연결 소실은 데몬 fail_all)
+role: 셸 심 `superlite <동사> [인자…]` (ticket cli-control-discussion) — superlite 터미널 안에서 에디터를 조작하는 소형 바이너리 (데몬과 별개, serde_json 만). crate bin 이름은 superlite-cli — 앱 stable bin `superlite` 와 target/…/release/ 에서 겹치지 않도록 (ticket cli-bin-name-collision), 설치본 이름 superlite·sl 은 build.sh 가 복사하며 붙인다. 동사를 해석하지 않는다: argv 를 그대로 데몬 frontRequest 에 실어(params {args, cwd}) 그 터미널을 보는 프론트 세션으로 보내고 응답 한 줄을 기다린다 — 동사 목록·의미·확인 여부는 프론트 host.ts handleRequest(→ verbs 레지스트리, ticket plugin-verbs)가 정하고, 새 동사는 심을 고치지 않는다. 동사 없음·--help·-h·help 는 method "help" 로 보내 레지스트리가 만든 사용법을 stdout 으로 받는다 (프론트에 닿지 못하면 고정 한 줄 exit 2). 좌표는 데몬이 PTY 환경에 심은 SUPERLITE_SOCK(이 터미널의 데몬 — 원격이면 원격 데몬)·SUPERLITE_SESSION(폴백)·자기 tty (데몬 resolve_requester). 배치: 데몬 옆 cli/ 폴더에 `superlite` + `sl` 링크 (로컬 배포 세트 daemon/cli/, 원격은 relay ssh ensure_remote_bin 이 cli/superlite 로 업로드), 데몬 term::cli_dir 가 그 폴더를 PTY PATH 앞에 넣는다. 종료 코드 0 성공(result 가 문자열이면 stdout)·1 에러(stderr)·2 사용법·3 연결 불가(SUPERLITE_SOCK 없음·소켓 접속 실패·데몬 응답 code "unreachable" — 세션 없음·프론트 미접속·요청 중 프론트 이탈; 훅·스크립트가 동사 실패와 구분해 "superlite 안인가" 를 판정, 판정용 동사는 프론트의 `ping`, 사용자 결정 2026-09-24). 예외 동사 agent-event 는 frontRequest 대신 데몬 직접 agentEvent 요청 (agent_event). 예외 동사 skills 는 데몬·프론트 없이 심 혼자 답한다 (skills). 대기 상한 없음 — download --wait 처럼 사용자 확인을 기다리는 동사는 답이 올 때까지 (연결 소실은 데몬 fail_all)
 
 fn main() {
-  role: argv 해석(첫 인자 = 동사; 없음·--help·-h·help 는 동사 help 로, 그 밖의 '-' 시작은 고정 사용법 exit 2) → 동사가 agent-event 면 agent_event 로 분기 → SUPERLITE_SOCK 필수(없으면 앱 터미널 밖 exit 3) → roundtrip(접속 실패 exit 3) → error 면 stderr exit 1(code unreachable 이면 3), result 문자열이면 stdout
+  role: argv 해석(첫 인자 = 동사; 없음·--help·-h·help 는 동사 help 로, 그 밖의 '-' 시작은 고정 사용법 exit 2) → 동사가 agent-event 면 agent_event, agents.md 면 agents_md 로 분기 → SUPERLITE_SOCK 필수(없으면 앱 터미널 밖 exit 3) → roundtrip(접속 실패 exit 3) → error 면 stderr exit 1(code unreachable 이면 3), result 문자열이면 stdout
 }
 fn agent_event(rest) {
   role: 예외 동사 `agent-event --agent <이름>` (ticket agent-hooks-status) — 에이전트 훅이 부른다. frontRequest 가 아니라 데몬 직접 요청 agentEvent{session, tty, agent, event(stdin JSON 그대로)} (사용자 결정 2026-09-13: 상태는 응답이 필요 없고 세션을 보는 모든 프론트에 방송돼야 하며 프론트가 없어도 데몬이 캐시해야 한다). 0.5초 타임아웃(roundtrip_timeout), 어떤 실패도 조용히 exit 0 — 훅 실패가 에이전트 화면에 오류로 뜨지 않게
+}
+fn agents_md(rest) {
+  role: 예외 동사 `agents.md [--brief]` (ticket superlite-agent-skills, 사용자 결정 2026-10-16) — 에이전트용 글을 심이 조합해 stdout 으로. --brief 는 에이전트 SessionStart 훅(동봉 플러그인 superlite-for-agents 가 Claude·Codex 에 설치)이 부르는 두 줄 초기 안내로 심 혼자 낸다(데몬에 묻지 않는다). 인자 없으면 가이드(include_str!) 뒤에 verbs_section — 목록은 데몬 직접 요청 verbList(와이어 v46, 3초 상한). SUPERLITE_SOCK 없음·접속·해석 실패면 가이드와 사유 한 줄 뒤 exit 3. 그 밖의 인자는 사용법 exit 2
+}
+fn verbs_section(verbs) -> text {
+  role: verbList 항목 가운데 visibility advertise 만 — 동사마다 `### \`superlite <이름 공백 구분> <arg_syntax…>\`` 제목(플러그인 동사는 ` (plugin: <id>)`)과 description(없으면 help)
+}
+fn arg_syntax(arg) -> text {
+  role: 인자 하나의 사용법 표기 — 창 verbs.ts argSyntax 와 같은 규칙 (positional <n>·<n...>, option --n <value>, flag --n, rest -- <n...>, 필수가 아니면 [ ])
 }
 fn roundtrip_timeout(sock, req, timeout?) -> line {
   role: roundtrip 본체 — timeout 이 있으면 unix 소켓의 읽기·쓰기 상한 (Windows 파일 핸들은 상한 없음)

@@ -16,6 +16,12 @@
 //! 보는 모든 프론트에 방송돼야 하며, 프론트가 없어도 데몬이 세션 id 별 마지막 상태를 캐시해야 한다
 //! (사용자 결정 2026-09-13). stdin JSON 을 그대로 싣고 `--agent <이름>` 만 읽는다. 에이전트를 붙잡지
 //! 않도록 0.5초 타임아웃, 어떤 실패도 조용히 exit 0 (훅 실패가 에이전트 화면에 오류로 뜨지 않게).
+//!
+//! 예외 동사 `agents.md` (ticket superlite-agent-skills): 에이전트용 글을 심이 조합해 stdout 으로 낸다 — `agents.md --brief` 는
+//! 동봉 플러그인 superlite-for-agents 가 Claude·Codex 에 설치한 SessionStart 훅이 부르는 초기 안내로, 심 혼자 낸다(데몬에 묻지
+//! 않는다 — 훅이 느려지거나 실패하지 않게). `agents.md` 는 그 안내가 가리키는 가이드 뒤에 광고(advertise) 동사 절을 붙인다 —
+//! 목록은 데몬 직접 요청 `verbList`(와이어 v46, 내장 표 + 그 머신의 main 동사)로 받고 조합은 심이 한다 (사용자 결정 2026-10-16).
+//! 글은 include_str! 로 내장해 심과 함께 갱신된다 (원격 musl 심 포함). 데몬에 닿지 못하면 가이드만 내고 exit 3.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::time::Duration;
@@ -40,6 +46,10 @@ fn main() {
     };
     if verb == "agent-event" {
         agent_event(&rest);
+        return;
+    }
+    if verb == "agents.md" {
+        agents_md(&rest);
         return;
     }
     let Ok(sock) = std::env::var("SUPERLITE_SOCK") else {
@@ -114,6 +124,67 @@ fn agent_event(rest: &[String]) {
 /// 요청 한 줄 쓰고 응답 한 줄 읽기 — 데몬은 요청자 연결을 attach 없이 받아 응답 후 끊는다
 fn roundtrip(sock: &str, req: &str) -> std::io::Result<String> {
     roundtrip_timeout(sock, req, None)
+}
+
+/// `agents.md [--brief]` — --brief 는 내장 초기 안내 그대로(판정 — superlite 안인가 — 은 훅 명령이 SUPERLITE_SOCK 으로 한다).
+/// 인자 없으면 가이드 + 데몬 verbList 의 광고 동사 절. 목록을 못 받으면 가이드와 그 사유 한 줄을 내고 exit 3
+fn agents_md(rest: &[String]) {
+    match rest {
+        [b] if b == "--brief" => {
+            print!("{}", include_str!("agents/brief.md"));
+            return;
+        }
+        [] => {}
+        _ => {
+            eprintln!("Usage: superlite agents.md [--brief]");
+            std::process::exit(2);
+        }
+    }
+    print!("{}", include_str!("agents/guide.md"));
+    let verbs = std::env::var("SUPERLITE_SOCK").ok().and_then(|sock| {
+        let req = serde_json::json!({"id": 1, "method": "verbList"});
+        let line = roundtrip_timeout(&sock, &format!("{req}\n"), Some(Duration::from_secs(3))).ok()?;
+        let resp: serde_json::Value = serde_json::from_str(&line).ok()?;
+        resp["result"]["verbs"].as_array().cloned()
+    });
+    match verbs {
+        Some(v) => print!("{}", verbs_section(&v)),
+        None => {
+            print!("\n## Verbs\n\nThe verb list is not available: superlite is not reachable from this terminal.\n");
+            std::process::exit(UNREACHABLE);
+        }
+    }
+}
+
+/// 광고 동사 절 — 동사마다 한 줄: 사용법(백틱)·출처·description(없으면 help). 읽는 쪽은 에이전트라 빈 줄·제목 없이, 표기 규칙은 머리에 한 번
+fn verbs_section(verbs: &[serde_json::Value]) -> String {
+    let mut out = String::from(
+        "\n## Verbs\n\nThese verbs are available now, one per line: usage, then what it does. In usage, `<x>` is a value you give, \
+`a|b` is one of the listed values, `[...]` is optional, `<x...>` takes one or more values, \
+and the text after `--` passes as is. \
+`superlite <verb> --help` explains each argument.\n\n",
+    );
+    for v in verbs.iter().filter(|v| v["visibility"].as_str() == Some("advertise")) {
+        let name = v["name"].as_str().unwrap_or("");
+        let args = v["args"].as_array().map(|a| a.iter().map(arg_syntax).collect::<Vec<_>>()).unwrap_or_default();
+        let usage = std::iter::once(format!("superlite {}", name.replace('.', " "))).chain(args).collect::<Vec<_>>().join(" ");
+        let from = v["plugin"].as_str().map(|p| format!(" (plugin: {p})")).unwrap_or_default();
+        let what = v["description"].as_str().or(v["help"].as_str()).unwrap_or("");
+        out.push_str(&format!("- `{usage}`{from}: {what}\n"));
+    }
+    out
+}
+
+/// 인자 하나의 사용법 표기 — 창 front/src/model/verbs.ts argSyntax 와 같은 규칙
+fn arg_syntax(a: &serde_json::Value) -> String {
+    let name = a["name"].as_str().unwrap_or("");
+    let inner = match a["kind"].as_str().unwrap_or("") {
+        "positional" => format!("<{name}{}>", if a["variadic"].as_bool() == Some(true) { "..." } else { "" }),
+        "option" => format!("--{name} <{}>", a["value"].as_str().unwrap_or(name)),
+        "flag" => format!("--{name}"),
+        _ => format!("-- <{name}...>"),
+    };
+    if a["required"].as_bool() == Some(true) { inner } else { format!("[{inner}]") }
 }
 
 /// roundtrip 본체 — timeout 이 있으면 읽기·쓰기 상한 (unix 소켓만, Windows 파일 핸들은 상한 없음)
@@ -197,4 +268,26 @@ fn proc_ctty() -> Option<String> {
         pid = ppid;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn section_lists_advertised_verbs_only() {
+        let verbs = [
+            json!({"name": "card.send", "help": "h", "visibility": "advertise", "description": "Type text.",
+                "args": [{"name": "target", "kind": "positional", "required": true}, {"name": "no-enter", "kind": "flag"}, {"name": "text", "kind": "rest"}]}),
+            json!({"name": "group", "help": "g", "visibility": "normal", "args": []}),
+            json!({"name": "credential", "help": "c", "visibility": "hidden", "args": []}),
+            json!({"name": "orchestrate", "help": "Create a worktree", "visibility": "advertise", "plugin": "orchestration",
+                "args": [{"name": "branch", "kind": "positional", "required": true}, {"name": "n", "kind": "option", "value": "N"}]}),
+        ];
+        let s = verbs_section(&verbs);
+        assert!(s.contains("\n- `superlite card send <target> [--no-enter] [-- <text...>]`: Type text.\n"), "{s}");
+        assert!(s.contains("\n- `superlite orchestrate <branch> [--n <N>]` (plugin: orchestration): Create a worktree\n"), "description 이 없으면 help: {s}");
+        assert!(!s.contains("group") && !s.contains("credential"), "보통·숨김은 없다: {s}");
+    }
 }

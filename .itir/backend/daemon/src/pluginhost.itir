@@ -53,6 +53,9 @@ fn spawn_host(node) {
 export class Route {
   role: main 으로 갈 동사 한 건 — id·name·argv
 }
+export fn verb_list() -> json {
+  role: 셸 심 verbList(와이어 v46, ticket superlite-agent-skills) 의 결과 {verbs} — 내장 표 verbs.json(include_str — 이름·help·args 는 창 registerVerb 와 같고 front 테스트 builtinVerbTable 이 대조, visibility·description 은 표에만) 뒤에 켜진(runnable) main 의 manifest verbs 를 plugin(id) 을 붙여. 유형으로 거르지 않는다 — 조합은 심 몫. 창을 거치지 않아 창이 없어도 같은 목록이고, 그때 내장 동사를 부르면 frontRequest 가 실패한다
+}
 export fn route(method, argv) -> Route? {
   role: frontRequest 의 method·args 가 이 머신에서 켜진 main 의 선언 동사인가 — `method.args[0]` 우선, 아니면 method (창의 resolve 와 같다). 아니면 None — 창으로
 }
@@ -84,5 +87,5 @@ fn data_op(params) -> result {
   role: data{id, area: storage|settings, op: get|set|all, key?, value?} — 설정의 get·all 은 저장값이 없으면 매니페스트 기본값, set 의 value null 은 삭제. 설정값이 바뀌면 mainSetting 방송과 호스트 setting
 }
 export fn request(method, params) -> result {
-  role: 창의 요청 (와이어 v43) — mainList(kick 뒤 목록)·mainReload(refresh)·mainEnable{id, on}(plugin-data 의 disabled 뒤 refresh)·mainData(data_op)·mainCall{id, iface, method, args}(와이어 v44 — 없는·꺼진·거부된 main 은 오류, ensure 뒤 호스트에 invoke: main 이 api.expose 한 함수, activate 필터로 기다리던 main 도 켠다)
+  role: 창의 요청 (와이어 v43) — mainList(kick 뒤 목록)·mainReload(refresh)·mainEnable{id, on}(plugin-data 의 disabled 뒤 refresh)·mainData(data_op)·mainCall{id, iface, method, args}(와이어 v44 — 없는·꺼진·거부된 main 은 오류, ensure 뒤 호스트에 invoke: main 이 api.expose 한 함수, activate 필터로 기다리던 main 도 켠다)·mainUninstall{id}(와이어 v47 — 창이 플러그인 폴더를 지우기 직전, 사용자 결정 2026-10-17. 없는·꺼진·거부된 main 은 부르지 않고 null, 아니면 ensure 뒤 호스트에 uninstall: 켜고 나서 main 의 uninstall 을 60초까지 기다린다)
 }

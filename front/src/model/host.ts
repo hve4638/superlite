@@ -14,7 +14,6 @@ import { mobileShell } from './shell';
 import { loadMobileSessions } from './mobileSessions';
 import { configureWorkspaceStore } from './workspaceState';
 import type { SessionCtx } from './session';
-import { settings } from './settings';
 import { cardNameError } from './terminal';
 import { tauri } from './tauri';
 import {
@@ -228,6 +227,7 @@ registerVerb({
 registerVerb({
   name: 'credential',
   help: 'git credential helper relay (called by the daemon, not by hand)',
+  hidden: true,
   run: (_a, v) => credential(v.raw as unknown as CredentialRequest, credentialGate(v)),
 });
 
@@ -271,29 +271,6 @@ function credentialGate(v: VerbCtx): CredentialGate {
       }),
   };
 }
-
-/**
- * 터미널 git 의 자격 증명 모드 (ticket git-auth-link-toggle, 와이어 v32) — `superlite gitauth [allow|deny|ask]`. 단위는 요청자의 카드
- * (tmux 세션 — 세션 환경변수에 남는다). 인자 없으면 현재 모드와 전역 스위치를 한 줄로. 에이전트 기동 스크립트가 워커 카드를
- * 처음부터 끊을 때 쓴다 (기본값 결정은 worker-launch-superlite 몫). plain·Windows 는 카드 단위가 없어 에러 — 전역 스위치만 적용된다
- */
-registerVerb({
-  name: 'gitauth',
-  help: 'Show or set how git in this terminal gets superlite credentials: allow | deny | ask',
-  args: [{ name: 'mode', kind: 'positional', value: 'allow|deny|ask' }],
-  async run(a, v) {
-    const be = v.ctx.backend;
-    if (v.tmux === null) throw new Error(NO_TMUX_CARD);
-    if (!be.terminalInfo || !be.gitAuthTerminal) throw new Error('이 세션의 백엔드는 터미널 git 인증 모드를 지원하지 않는다');
-    const mode = a.mode as string | undefined;
-    if (mode !== undefined) {
-      if (mode !== 'allow' && mode !== 'deny' && mode !== 'ask') throw new Error(`unknown mode: ${mode} (allow|deny|ask)`);
-      await v.ctx.terminals.gitAuthListed(v.tmux, mode);
-    }
-    const cur = mode ?? (await be.terminalInfo(v.tmux)).gitAuth ?? 'allow';
-    return `git auth: ${cur} (global: ${settings.gitAuth.terminal ? 'on' : 'off'})`;
-  },
-});
 
 /**
  * 에이전트 등록부 동사 agent.register|list|whoami (ticket superlite-agent-registry, 와이어 v23). 등록 단위는 요청자의 tmux 세션 id —

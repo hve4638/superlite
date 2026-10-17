@@ -36,6 +36,9 @@ export interface DiffTab extends TabMeta {
   commit?: string;
   /** commit 과 함께 — 이름 변경된 파일의 부모 시점 경로 (original 쪽). 없으면 path */
   from?: string;
+  /** 두 파일 비교 (ticket explorer-compare-selected) — original 쪽 워킹트리 파일. path 가 modified 쪽이고 양쪽 다 문서라
+   *  편집·저장이 된다 (VS Code Compare Selected). id 는 compareTabId — rename 이관·닫기 확인·창 이동이 이 경로도 함께 본다 */
+  against?: string;
   /** 자동 줄바꿈 탭별 임시 override — FileTab.wrap 과 같다 */
   wrap?: boolean;
 }
@@ -269,6 +272,18 @@ export function tabIdOf(kind: Tab['kind'], path: string): string {
   return kind === 'file' ? path : `${kind}:${path}`;
 }
 
+/** 비교 탭 id·라벨 (DiffTab.against) — 경로에 어떤 문자가 와도 두 쪽이 섞이지 않게 JSON 으로 */
+function compareTabId(left: string, right: string): string {
+  return `compare:${JSON.stringify([left, right])}`;
+}
+function compareTabName(left: string, right: string): string {
+  return `${baseName(left)} ↔ ${baseName(right)}`;
+}
+/** 탭이 보이는 문서 경로 — 비교 탭은 양쪽 (왼쪽 먼저: 닫기 확인이 이 순서로 묻는다) */
+function docPathsOf(t: Tab): string[] {
+  return t.kind === 'diff' && t.against !== undefined ? [t.against, t.path] : [t.path];
+}
+
 /** 탭 라벨 규칙 — diff 는 호출측이 상태 접미를 붙인다. 클라이언트 설정 파일(configfiles)은 종류·프로필명 */
 export function tabNameOf(kind: Tab['kind'], path: string): string {
   if (kind === 'file' && isConfigPath(path)) return configLabel(path);
@@ -301,7 +316,7 @@ export type OpenPriority = 'high' | 'low';
  *  뺀 전부. 받은 창이 종류별 열기 함수로 되돌린다 (sessions.openHere) */
 export type OpenRequest =
   | { kind: 'file'; path: string; preview?: boolean; line?: number; focus?: boolean }
-  | { kind: 'diff'; path: string; deleted?: boolean; commit?: string; from?: string }
+  | { kind: 'diff'; path: string; deleted?: boolean; commit?: string; from?: string; against?: string }
   | { kind: 'url'; url: string; proxy?: boolean; app?: string }
   | { kind: 'folder'; path: string }
   | { kind: 'settings' }
@@ -428,6 +443,11 @@ export function imageMime(path: string): string | null {
 /** HTML 프리뷰 대상 판별 — 순수 함수, 세션 무관 */
 export function isHtml(path: string): boolean {
   return /\.html?$/i.test(path);
+}
+
+/** 마크다운 프리뷰 대상 판별 (ticket markdown-preview) — 편집기로 열고 Ctrl+Shift+V 로만 프리뷰가 된다 (htmlOpen 같은 설정 없음) */
+export function isMarkdown(path: string): boolean {
+  return /\.(md|markdown)$/i.test(path);
 }
 
 /** 뷰어 자동 갱신 스위치 — 뷰어 종류별, 세션 무관 전역 (localStorage). HTML 은 재렌더가 싸서 on,
@@ -650,7 +670,13 @@ export function createEditors(backend: ThinBackend) {
      *  (탭은 유지 — VS Code closeOnFileDelete=false. 앱 내 삭제는 closePathTabs 가 닫는다) */
     orphaned: new Set<string>(),
     /** 닫은 탭 복원 이력 (최근이 뒤) — Ctrl+Shift+T 가 pop 한다 */
-    recentlyClosed: [] as { kind: Tab['kind']; path: string; deleted?: boolean; commit?: string; from?: string }[],
+    recentlyClosed: [] as { kind: Tab['kind']; path: string; deleted?: boolean; commit?: string; from?: string; against?: string }[],
+    /** 탐색기 Select for Compare 로 고른 기준 파일 — Compare with Selected 가 왼쪽으로 쓴다 (ticket explorer-compare-selected).
+     *  세션마다 하나, 트리(메인·추가 섹션)와 무관 */
+    compareBase: null as string | null,
+    /** diff 편집기에서 마지막으로 포커스를 받은 쪽이 original 인가 — 비교 탭의 저장(saveActive)이 커서 있는 쪽 파일을 고른다.
+     *  포커스는 한 번에 한 편집기라 전역 하나로 족하다 (MonacoHost 가 세운다) */
+    diffOriginalFocused: false,
     /** 닫기 확인 대기 — dirty 문서의 마지막 탭을 닫을 때 Save/Don't Save/Cancel 대화상자
      *  (VS Code 동일 — 조용히 닫으면 버퍼가 몰래 살아남아 "닫았는데 편집이 남는" 혼동을 낳는다) */
     /** 에디터 포커스 요청 — MonacoHost 가 소비. 트리 단일 클릭(preview)은 세우지 않아
@@ -803,6 +829,10 @@ export function createEditors(backend: ThinBackend) {
       if ((card.kind === 'file' || card.kind === 'preview' || (card.kind === 'diff' && !card.deleted)) && !editors.docs.has(card.path)) {
         void ensureDoc(card.path).catch((e) => notify('error', `Open ${baseName(card.path)}: ${errText(e)}`));
       }
+      if (card.kind === 'diff' && card.against !== undefined && !editors.docs.has(card.against)) {
+        const p = card.against;
+        void ensureDoc(p).catch((e) => notify('error', `Open ${baseName(p)}: ${errText(e)}`));
+      }
     }
     if (!opts.quiet) {
       cards.activeTabId = card.id;
@@ -883,10 +913,9 @@ export function createEditors(backend: ThinBackend) {
     const added: number[] = [];
     for (const c of cards.tabs) {
       if (mine.tabs.some((t) => t.id === c.id)) continue;
-      const doc = editors.docs.get(c.path);
-      if (c.kind === 'file' || c.kind === 'diff') c.dirty = doc !== undefined && doc.content !== doc.savedContent;
-      if ((c.kind === 'file' || c.kind === 'preview' || (c.kind === 'diff' && !c.deleted)) && !doc) {
-        void ensureDoc(c.path).catch((e) => notify('error', `Open ${baseName(c.path)}: ${errText(e)}`));
+      if (c.kind === 'file' || c.kind === 'diff') c.dirty = docPathsOf(c).some(isDirty);
+      for (const p of c.kind === 'diff' && !c.deleted ? docPathsOf(c) : c.kind === 'file' || c.kind === 'preview' ? [c.path] : []) {
+        if (!editors.docs.has(p)) void ensureDoc(p).catch((e) => notify('error', `Open ${baseName(p)}: ${errText(e)}`));
       }
       added.push(mine.tabs.push(c) - 1);
     }
@@ -1317,6 +1346,47 @@ export function createEditors(backend: ThinBackend) {
     requestFocus();
   }
 
+  /** 두 워킹트리 파일 비교 탭 (ticket explorer-compare-selected) — 탐색기 Compare Selected·Compare with Selected. 왼쪽(original)이
+   *  left, 오른쪽(modified)이 right 이고 둘 다 문서라 양쪽 편집·저장이 된다. 한쪽이라도 텍스트로 열 수 없으면(이진·이미지·크기
+   *  초과) 탭을 열지 않고 알린다 — 메뉴는 항상 켜 둔다 (사용자 결정 2026-10-17: 우클릭 때 파일을 읽지 않는다) */
+  async function openCompare(left: string, right: string): Promise<void> {
+    if (openElsewhere({ kind: 'diff', path: right, against: left })) return;
+    // 열지 못하면 이 열기로 읽기만 하고 보이는 탭이 없는 문서는 버린다
+    const had = [left, right].filter((p) => editors.docs.has(p));
+    const dropRead = () => {
+      for (const p of [left, right]) {
+        if (!had.includes(p) && !holders().some(({ holder }) => holder.tabs.some((t) => docPathsOf(t).includes(p)))) editors.docs.delete(p);
+      }
+    };
+    let docs: Doc[];
+    try {
+      docs = await Promise.all([ensureDoc(left), ensureDoc(right)]);
+    } catch (e) {
+      dropRead();
+      notify('error', `Unable to compare: ${errText(e)}`);
+      return;
+    }
+    const bad = docs.findIndex((d) => d.unopenable !== undefined || d.image !== undefined);
+    if (bad !== -1) {
+      dropRead();
+      const why = docs[bad].unopenable?.kind === 'large' ? 'is too large' : 'is not a text file';
+      notify('warning', `Unable to compare: '${baseName([left, right][bad])}' ${why}`);
+      return;
+    }
+    const group = openTarget();
+    const id = compareTabId(left, right);
+    if (showInDeck(group, id)) return;
+    if (!group.tabs.some((t) => t.id === id)) {
+      group.tabs.splice(openIndex(group), 0, {
+        kind: 'diff', id, path: right, against: left, name: compareTabName(left, right),
+        dirty: isDirty(left) || isDirty(right), preview: false,
+      });
+    }
+    activate(group, id);
+    editors.activeGroupId = group.id;
+    requestFocus();
+  }
+
   /** hex 뷰어 탭 열기 — 활성 그룹에 고정 탭. 바이트 로드는 HexView 가 ensureHex 로 한다
    *  (창 이동·복원·재열기 모두 같은 경로로 수렴) */
   /** URL 탭 열기 — 활성 그룹의 활성 탭 오른쪽에 새 탭. url 이 없으면 빈 탭(주소칸에 포커스, UrlView 몫). 같은 URL 의 탭이
@@ -1566,7 +1636,7 @@ export function createEditors(backend: ThinBackend) {
     }
   }
 
-  /** HTML 편집기 ↔ 프리뷰 제자리 전환 (Ctrl+Shift+V) — 탭을 같은 자리에서 다른 종류로 바꾼다.
+  /** HTML·마크다운 편집기 ↔ 프리뷰 제자리 전환 (Ctrl+Shift+V) — 탭을 같은 자리에서 다른 종류로 바꾼다.
    *  문서는 공유되므로 dirty 버퍼가 유지되고, 편집기 상태에서 탐색기로 같은 파일을 열면 (설정이 preview 라도)
    *  그 편집기 탭이 활성화된다 (openFile 의 중복 열기 규칙). 바꿀 종류의 탭이 이 그룹에 이미 있으면 현재 탭을 접고 그쪽을 활성화 */
   function toggleHtmlPreview(groupId: number, tabId: string): void {
@@ -1577,7 +1647,7 @@ export function createEditors(backend: ThinBackend) {
     const idx = holder.tabs.indexOf(loc.tab);
     const cur = loc.tab;
     if (cur.kind !== 'file' && cur.kind !== 'preview') return;
-    if (cur.kind === 'file' && !isHtml(cur.path)) return;
+    if (cur.kind === 'file' && !isHtml(cur.path) && !isMarkdown(cur.path)) return;
     const kind = cur.kind === 'file' ? 'preview' : 'file';
     const id = tabIdOf(kind, cur.path);
     const existing = holder.tabs.find((t) => t.id === id);
@@ -1598,6 +1668,41 @@ export function createEditors(backend: ThinBackend) {
     const { label, deckName, unlinked, cardBar } = cur;
     const meta = { ...(label !== undefined ? { label } : {}), ...(deckName !== undefined ? { deckName } : {}), ...(unlinked ? { unlinked } : {}), ...(cardBar !== undefined ? { cardBar } : {}) };
     holder.tabs.splice(idx, 1, { kind, id, path: cur.path, name: tabNameOf(kind, cur.path), dirty, preview: false, ...meta });
+    if (deck) {
+      if (holder.activeTabId === tabId) holder.activeTabId = id;
+      refreshDeckTitle(deck);
+      return;
+    }
+    renameMru(group, tabId, id);
+    if (group.activeTabId === tabId) activate(group, id);
+  }
+
+  /** 비교 탭 좌우 바꾸기 (VS Code Swap Left and Right Editor Side) — 두 개 선택으로 연 탭은 어느 쪽이 기준인지 애매해서 탭바·명령으로
+   *  뒤집는다 (사용자 요청 2026-10-17). 제자리에서 against·path·id·라벨만 바꾼다 (문서·dirty 그대로). 뒤집은 탭이 같은 목록에 이미
+   *  있으면 지금 탭을 접고 그쪽을 활성화 (toggleHtmlPreview 와 같은 규칙) */
+  function swapCompare(groupId: number, tabId: string): void {
+    const loc = locate(tabId, groupId);
+    const tab = loc?.tab;
+    if (!loc || tab?.kind !== 'diff' || tab.against === undefined) return;
+    const { group, holder, deck } = loc;
+    const left = tab.path;
+    const right = tab.against;
+    const id = compareTabId(left, right);
+    if (holder.tabs.some((t) => t.id === id)) {
+      holder.tabs.splice(holder.tabs.indexOf(tab), 1);
+      if (deck) {
+        holder.activeTabId = id;
+        refreshDeckTitle(deck);
+        return;
+      }
+      forgetMru(group, tabId);
+      activate(group, id);
+      return;
+    }
+    tab.against = left;
+    tab.path = right;
+    tab.id = id;
+    tab.name = compareTabName(left, right);
     if (deck) {
       if (holder.activeTabId === tabId) holder.activeTabId = id;
       refreshDeckTitle(deck);
@@ -1761,15 +1866,19 @@ export function createEditors(backend: ThinBackend) {
    *  없어지는 것은 같다. 반환은 확인할 문서 path */
   function needsConfirm(target: Tab): string | null {
     if (target.kind === 'terminal' || target.kind === 'url') return null;
-    const doc = editors.docs.get(target.path);
-    // 커밋 diff 탭은 문서를 그리지 않는다 — 참조로 세지 않는다
-    const isEditor = (t: Tab) => t.kind === 'file' || (t.kind === 'diff' && !t.commit);
-    const editorRefs = holders().reduce(
-      (n, { holder }) => n + holder.tabs.filter((t) => t.path === target.path && isEditor(t)).length,
-      0,
-    );
-    const lastEditor = editorRefs === (isEditor(target) ? 1 : 0);
-    return doc && doc.content !== doc.savedContent && lastEditor ? target.path : null;
+    // 커밋 diff 탭은 문서를 그리지 않는다 — 참조로 세지 않는다. 비교 탭은 양쪽 문서의 편집 표면이다
+    const edits = (t: Tab, p: string) => (t.kind === 'file' || (t.kind === 'diff' && !t.commit)) && docPathsOf(t).includes(p);
+    for (const p of docPathsOf(target)) {
+      if (!isDirty(p)) continue;
+      const editorRefs = holders().reduce((n, { holder }) => n + holder.tabs.filter((t) => edits(t, p)).length, 0);
+      if (editorRefs === (edits(target, p) ? 1 : 0)) return p;
+    }
+    return null;
+  }
+
+  function isDirty(path: string): boolean {
+    const doc = editors.docs.get(path);
+    return doc !== undefined && doc.content !== doc.savedContent;
   }
 
   /** 탭·카드 닫기의 몸체 — holder 는 그룹 또는 탭의 카드 목록(loc.hostTabId). 카드가 있는 탭은 자신과 카드 중 확인이 필요한
@@ -1794,7 +1903,7 @@ export function createEditors(backend: ThinBackend) {
       } else if (t === tab && loc.hostTabId === undefined && t.kind !== 'url' && t.kind !== 'settings' && t.kind !== 'downloads' && t.kind !== 'plugin' && t.kind !== 'deck') {
         // 카드는 이력에 없다 — 복원은 그룹의 탭으로만 (카드 없이 되살아난다). URL·설정 탭은 path 가 없어 이력 밖
         editors.recentlyClosed.push(t.kind === 'diff'
-          ? { kind: t.kind, path: t.path, deleted: t.deleted, commit: t.commit, from: t.from }
+          ? { kind: t.kind, path: t.path, deleted: t.deleted, commit: t.commit, from: t.from, against: t.against }
           : { kind: t.kind, path: t.path });
         if (editors.recentlyClosed.length > RECENTLY_CLOSED_CAP) editors.recentlyClosed.shift();
       }
@@ -1836,7 +1945,8 @@ export function createEditors(backend: ThinBackend) {
   async function reopenClosedEditor(): Promise<void> {
     const entry = editors.recentlyClosed.pop();
     if (!entry) return;
-    if (entry.kind === 'diff') await openDiff(entry.path, { deleted: entry.deleted, commit: entry.commit, from: entry.from });
+    if (entry.kind === 'diff' && entry.against !== undefined) await openCompare(entry.against, entry.path);
+    else if (entry.kind === 'diff') await openDiff(entry.path, { deleted: entry.deleted, commit: entry.commit, from: entry.from });
     else if (entry.kind === 'hex') openHex(entry.path);
     else if (entry.kind === 'preview') await openHtmlPreview(entry.path);
     else if (entry.kind === 'folder') openFolderTab(entry.path);
@@ -1902,12 +2012,12 @@ export function createEditors(backend: ThinBackend) {
     const doc = editors.docs.get(path);
     if (!doc) return;
     doc.content = content;
-    const dirty = doc.content !== doc.savedContent;
     // 덱 안의 card 도 — dirty 점은 card 바와 탭(덱의 card 중 하나라도)에 보인다
     for (const { holder } of holders()) {
       for (const t of holder.tabs) {
-        // hex·preview 탭은 편집 표면이 아니다 — dirty 점을 받지 않는다
-        if (t.path === path && (t.kind === 'file' || (t.kind === 'diff' && !t.commit))) {
+        // hex·preview 탭은 편집 표면이 아니다 — dirty 점을 받지 않는다. 비교 탭은 어느 쪽이든 미저장이면 dirty
+        if (docPathsOf(t).includes(path) && (t.kind === 'file' || (t.kind === 'diff' && !t.commit))) {
+          const dirty = docPathsOf(t).some(isDirty);
           t.dirty = dirty;
           if (dirty) t.preview = false;
         }
@@ -1957,15 +2067,24 @@ export function createEditors(backend: ThinBackend) {
     for (const { holder: g } of holders()) {
       for (const t of g.tabs) {
         if (t.kind === 'diff' && t.commit) continue; // 커밋 시점 경로 — 워킹트리 rename 을 따르지 않는다
-        const np = mapPath(t.path);
-        if (np === null) continue;
-        const newId = tabIdOf(t.kind, np);
+        // 비교 탭은 어느 쪽이 옮겨져도 id·라벨을 다시 짓는다
+        const na = t.kind === 'diff' && t.against !== undefined ? mapPath(t.against) : null;
+        const mp = mapPath(t.path);
+        if (mp === null && na === null) continue;
+        const np = mp ?? t.path;
+        const left = t.kind === 'diff' && t.against !== undefined ? na ?? t.against : null;
+        const newId = left !== null ? compareTabId(left, np) : tabIdOf(t.kind, np);
         if (g.activeTabId === t.id) g.activeTabId = newId;
         const grp = editors.groups.find((x) => x === g);
         if (grp) renameMru(grp, t.id, newId); // 카드 목록에는 MRU 가 없다
         t.id = newId;
         t.path = np;
-        t.name = t.kind === 'diff' ? `${baseName(np)} (${t.deleted ? 'Deleted' : 'Working Tree'})` : tabNameOf(t.kind, np);
+        if (t.kind === 'diff' && left !== null) {
+          t.against = left;
+          t.name = compareTabName(left, np);
+        } else {
+          t.name = t.kind === 'diff' ? `${baseName(np)} (${t.deleted ? 'Deleted' : 'Working Tree'})` : tabNameOf(t.kind, np);
+        }
       }
     }
     refreshAllDeckTitles();
@@ -1991,8 +2110,8 @@ export function createEditors(backend: ThinBackend) {
     const match = (p: string) => p === path || p.startsWith(`${path}/`);
     for (const { groupId, holder, hostTabId } of holders()) {
       for (const t of [...holder.tabs]) {
-        // force — 삭제는 이미 confirm 을 거쳤다 (dirty 경고는 삭제 confirm 이 겸한다)
-        if (!match(t.path)) continue;
+        // force — 삭제는 이미 confirm 을 거쳤다 (dirty 경고는 삭제 confirm 이 겸한다). 비교 탭은 어느 쪽이 지워져도 닫는다
+        if (!docPathsOf(t).some(match)) continue;
         if (hostTabId !== undefined) closeCard(groupId, hostTabId, t.id, true);
         else closeTab(groupId, t.id, true);
       }
@@ -2072,10 +2191,11 @@ export function createEditors(backend: ThinBackend) {
   }
 
   async function saveActive(): Promise<void> {
-    // diff 탭의 modified 쪽 편집도 같은 문서이므로 kind 와 무관하게 저장한다. 덱이면 보이는 card
+    // diff 탭의 modified 쪽 편집도 같은 문서이므로 kind 와 무관하게 저장한다. 덱이면 보이는 card.
+    // 비교 탭은 커서가 있는 쪽 (VS Code 동일)
     const tab = activeLeaf();
     if (!tab) return;
-    await saveDoc(tab.path);
+    await saveDoc(tab.kind === 'diff' && tab.against !== undefined && editors.diffOriginalFocused ? tab.against : tab.path);
   }
 
   /** 충돌 토스트의 Overwrite — etag 없이 다시 써서 디스크를 내 버퍼로 덮는다 */
@@ -2224,11 +2344,14 @@ export function createEditors(backend: ThinBackend) {
    *  올리고, 읽기 실패(사라진 파일 등)한 탭은 걷어낸다. 반환은 걷어낸 탭 이름 — 호출측이 알림 한 줄로 합친다.
    *  hex·folder 탭은 뷰가 스스로 읽고, 이미 문서가 있는 경로는 건너뛴다 */
   async function hydrate(): Promise<string[]> {
-    const order: { groupId: number; tab: Tab }[] = [];
+    const order: { groupId: number; path: string }[] = [];
     const push = (groupId: number, t: Tab) => {
       if (t.kind !== 'file' && t.kind !== 'preview' && !(t.kind === 'diff' && !t.deleted && !t.commit)) return;
-      if (editors.docs.has(t.path)) return;
-      if (!order.some((o) => o.tab.path === t.path)) order.push({ groupId, tab: t });
+      // 비교 탭은 양쪽 문서를 읽는다 — 어느 쪽이든 읽기에 실패하면 탭을 걷는다
+      for (const path of docPathsOf(t)) {
+        if (editors.docs.has(path) || order.some((o) => o.path === path)) continue;
+        order.push({ groupId, path });
+      }
     };
     const act = activeGroup();
     for (const g of [act, ...editors.groups.filter((g) => g !== act)]) {
@@ -2240,21 +2363,21 @@ export function createEditors(backend: ThinBackend) {
     for (const { groupId, holder } of holders()) for (const t of holder.tabs) push(groupId, t);
     const failed: string[] = [];
     // 순차 읽기 — 활성 탭이 먼저 채워지고, 원격에서 탭 수만큼 동시 요청을 쏟지 않는다
-    for (const { tab } of order) {
-      const ids = holders().flatMap(({ holder }) => holder.tabs.filter((t) => t.path === tab.path).map((t) => t.id));
+    for (const { path } of order) {
+      const ids = holders().flatMap(({ holder }) => holder.tabs.filter((t) => docPathsOf(t).includes(path)).map((t) => t.id));
       for (const id of ids) editors.loadingTabs.add(id);
       try {
-        await ensureDoc(tab.path);
+        await ensureDoc(path);
       } catch {
-        failed.push(baseName(tab.path));
+        failed.push(baseName(path));
         for (const { groupId, holder, hostTabId } of holders()) {
           for (const t of [...holder.tabs]) {
-            if (t.path === tab.path && takeFrom(holder, t.id) && hostTabId === undefined) collapseIfEmpty(groupId);
+            if (docPathsOf(t).includes(path) && takeFrom(holder, t.id) && hostTabId === undefined) collapseIfEmpty(groupId);
           }
         }
         for (const g of editors.groups) for (const t of [...g.tabs]) if (t.kind === 'deck' && t.cards.tabs.length === 0) closeTab(g.id, t.id, true);
         refreshAllDeckTitles();
-        viewStates.delete(tab.path);
+        viewStates.delete(path);
       } finally {
         for (const id of ids) editors.loadingTabs.delete(id);
       }
@@ -2270,7 +2393,7 @@ export function createEditors(backend: ThinBackend) {
     if (!tab) return null;
     // 마지막 참조였던 문서의 버퍼·뷰 상태·monaco 모델을 버린다 (다음 열기는 디스크에서) — 탭은 이미 뗐다
     const releaseDoc = (path: string) => {
-      const refs = holders().reduce((n, { holder }) => n + holder.tabs.filter((t) => t.path === path).length, 0);
+      const refs = holders().reduce((n, { holder }) => n + holder.tabs.filter((t) => docPathsOf(t).includes(path)).length, 0);
       if (refs > 0) return;
       for (const m of pathMaps()) m.delete(path);
       editors.orphaned.delete(path);
@@ -2278,11 +2401,15 @@ export function createEditors(backend: ThinBackend) {
     };
     // 카드들의 문서를 함께 싣는다. 터미널 카드는 그대로 둔 채 넘긴다 — sessions 가 PTY 스냅샷으로 바꿔 싣는다
     const docs: [string, Doc][] = [];
-    for (const c of tab.kind === 'deck' ? tab.cards.tabs : []) {
-      if (c.kind === 'terminal') continue;
-      const d = editors.docs.get(c.path);
-      if (d && !docs.some(([p]) => p === c.path)) docs.push([c.path, { ...d }]);
-      releaseDoc(c.path);
+    // 비교 탭(탭 자신이든 카드든)의 왼쪽 문서도 여기에 싣는다 — 탭 자신의 path 문서는 doc 으로 간다
+    const carried = [
+      ...(tab.kind === 'deck' ? tab.cards.tabs.filter((c) => c.kind !== 'terminal').flatMap(docPathsOf) : []),
+      ...(tab.kind === 'diff' && tab.against !== undefined ? [tab.against] : []),
+    ];
+    for (const path of carried) {
+      const d = editors.docs.get(path);
+      if (d && !docs.some(([p]) => p === path)) docs.push([path, { ...d }]);
+      releaseDoc(path);
     }
     const extra = docs.length ? { docs } : {};
     if (tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads' || tab.kind === 'plugin') {
@@ -2323,6 +2450,11 @@ export function createEditors(backend: ThinBackend) {
     if (legacy.kind === 'deck') return acceptTab({ ...h, tab: legacy }, groupId, index);
     if (legacy.kind === 'terminal') return;
     const src = legacy;
+    if (src.kind === 'diff' && src.against !== undefined && !editors.docs.has(src.against)) {
+      // 왼쪽 문서가 실려 오지 않았다 (핸드오프 전 로드 중이었다) — 처음부터 다시 연다
+      void openCompare(src.against, src.path);
+      return;
+    }
     if (editors.docs.has(src.path) && h.doc && h.doc.content !== h.doc.savedContent) {
       // 넘어온 쪽이 미저장인데 이쪽 버퍼를 지킨다 — 조용히 버리지 않고 알린다
       notify('warning', `Unsaved changes of '${baseName(src.path)}' from the other window were discarded (already open here)`);
@@ -2339,7 +2471,7 @@ export function createEditors(backend: ThinBackend) {
     }
     const doc = editors.docs.get(src.path);
     const editable = src.kind === 'file' || (src.kind === 'diff' && !src.commit);
-    const tab: Tab = { ...src, dirty: editable && doc !== undefined && doc.content !== doc.savedContent, preview: false };
+    const tab: Tab = { ...src, dirty: editable && doc !== undefined && docPathsOf(src).some(isDirty), preview: false };
     if (!group.tabs.some((t) => t.id === tab.id)) {
       group.tabs.splice(Math.min(index ?? openIndex(group), group.tabs.length), 0, tab);
     }
@@ -2349,7 +2481,7 @@ export function createEditors(backend: ThinBackend) {
   }
 
   return {
-    editors, requestFocus, activeGroup, openTarget, activeTab, openFile, openFileAt, openDiff, openHex, openUrl, navigateUrlTab, setUrlTabProxy, openSettings, openDownloads, ensureHex, loadHexChunk, openHtmlPreview, toggleHtmlPreview, setActiveTab, pinTab,
+    editors, requestFocus, activeGroup, openTarget, activeTab, openFile, openFileAt, openDiff, openCompare, openHex, openUrl, navigateUrlTab, setUrlTabProxy, openSettings, openDownloads, ensureHex, loadHexChunk, openHtmlPreview, toggleHtmlPreview, swapCompare, setActiveTab, pinTab,
     openFolderTab, openFolderTabSplit, navigateFolderTab, addGroupBeside, setFolderStyle, setFolderSort,
     openFileSplit, closeTab,
     reopenClosedEditor, moveTabToGroup, moveTabSplit,
@@ -2391,6 +2523,7 @@ export const openFileAt = (path: string, line: number): Promise<void> =>
   ctx().editors.openFileAt(path, line);
 export const openDiff = (path: string, opts?: { deleted?: boolean }): Promise<void> =>
   ctx().editors.openDiff(path, opts);
+export const openCompare = (left: string, right: string): Promise<void> => ctx().editors.openCompare(left, right);
 export const openHex = (path: string): void => ctx().editors.openHex(path);
 export const openUrl = (url?: string, opts?: { proxy?: boolean; app?: string }): void => ctx().editors.openUrl(url, opts);
 
@@ -2427,6 +2560,7 @@ export const setFolderSort = (groupId: number, tabId: string, key: FolderSortKey
 export const ensureHex = (path: string): Promise<void> => ctx().editors.ensureHex(path);
 export const loadHexChunk = (path: string, idx: number): Promise<void> => ctx().editors.loadHexChunk(path, idx);
 export const toggleHtmlPreview = (groupId: number, tabId: string): void => ctx().editors.toggleHtmlPreview(groupId, tabId);
+export const swapCompare = (groupId: number, tabId: string): void => ctx().editors.swapCompare(groupId, tabId);
 export const setActiveTab = (groupId: number, tabId: string): void =>
   ctx().editors.setActiveTab(groupId, tabId);
 export const pinTab = (groupId: number, tabId: string): void => ctx().editors.pinTab(groupId, tabId);

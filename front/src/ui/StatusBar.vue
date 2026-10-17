@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, activeLeaf, base64Bytes, changeEol, editorView, editors, eolOf, indentOf, sessionEol, setEditorZoom, toggleViewerAutoReload, viewerAutoReload, type Eol } from '../model/editors';
+import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, activeLeaf, base64Bytes, changeEol, editorView, editors, eolOf, indentOf, sessionEol, setEditorZoom, isHtml, toggleViewerAutoReload, viewerAutoReload, type Eol } from '../model/editors';
 import { languageLabel } from '../model/languages';
 import { activeRepo } from '../model/scm';
 import { transfer } from '../model/transfer';
@@ -286,9 +286,10 @@ function fmtSize(bytes: number): string {
         </div>
       </template>
       <div v-else-if="hexSize !== null" class="statusbar-item"><span>{{ fmtSize(hexSize) }}</span></div>
-      <!-- HTML 프리뷰 탭이면 자동 갱신 토글 — viewerAutoReload 는 뷰어 종류별 스위치라 다른 뷰어가 생기면 같은 자리 -->
+      <!-- HTML 프리뷰 탭이면 자동 갱신 토글 — viewerAutoReload 는 뷰어 종류별 스위치라 다른 뷰어가 생기면 같은 자리.
+           마크다운 프리뷰는 편집 버퍼를 늘 따라가 토글이 없다 (ticket markdown-preview) -->
       <div
-        v-else-if="fileTab?.kind === 'preview'"
+        v-else-if="fileTab?.kind === 'preview' && isHtml(fileTab.path)"
         class="statusbar-item"
         :title="viewerAutoReload.html ? 'Auto Reload is on — click to turn off' : 'Auto Reload is off — click to turn on'"
         @click="toggleViewerAutoReload('html')"

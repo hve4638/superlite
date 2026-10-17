@@ -323,6 +323,35 @@ pub(crate) fn front_gone(s: &Arc<Session>) {
     }
 }
 
+/// 카드의 터미널 git 인증 모드를 두는 card state 열쇠 — 플러그인 card 의 shared 열쇠와 겹치지 않게 접두를 붙인다
+const GIT_AUTH: &str = "superlite.gitAuth";
+
+/// 카드의 터미널 git 인증 모드 deny|ask (None = allow) — 원본은 보관소의 card state (ticket superlite-agent-skills, 사용자 결정
+/// 2026-10-15). tmux 세션 환경에 두면 카드 안 프로세스가 `tmux set-environment` 로 풀 수 있다. 보관소에 값이 없고 옛 빌드가
+/// 환경에 남긴 값(legacy)이 있으면 옮긴다
+pub(crate) async fn git_auth(root: &str, id: &str, legacy: Option<&str>) -> Result<Option<String>, String> {
+    let v = call("stateGet", json!({"root": root, "card": id, "key": GIT_AUTH})).await?;
+    if let Some(m) = v["value"].as_str() {
+        return Ok(Some(m.to_string()));
+    }
+    let Some(m) = legacy.filter(|m| matches!(*m, "deny" | "ask")) else { return Ok(None) };
+    set_git_auth(root, id, Some(m)).await?;
+    Ok(Some(m.to_string()))
+}
+
+/// 모드 지정·해제 (None = allow). 보관소가 아직 모르는 card 면 reconcile 로 들인 뒤 한 번 더. 끝에 세션 환경의 옛 값을 지운다
+pub(crate) async fn set_git_auth(root: &str, id: &str, mode: Option<&str>) -> Result<(), String> {
+    let p = json!({"root": root, "card": id, "key": GIT_AUTH, "value": mode});
+    if call("stateSet", p.clone()).await.is_err() {
+        reconcile(Path::new(root)).await?;
+        call("stateSet", p).await?;
+    }
+    if let tmux::Mode::Tmux { bin } = tmux::mode() {
+        let _ = tmux::clear_git_auth(bin, id).await;
+    }
+    Ok(())
+}
+
 /// tmux 세션 환경변수에 옛 빌드가 읽는 값을 적는다 — 실패는 무시한다 (원본은 보관소다). 터미널 card 만 (id 가 `$…`)
 async fn mirror(method: &str, p: &Value) {
     let tmux::Mode::Tmux { bin } = tmux::mode() else { return };

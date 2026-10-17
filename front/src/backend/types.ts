@@ -640,6 +640,9 @@ export interface ThinBackend {
   /** 그 플러그인의 main 이 api.expose 한 함수를 부른다 (와이어 v44, 3단계) — 창의 renderer·화면 대신. activate 필터로 기다리던 main 은
    *  이때 켜진다. 반환은 함수의 결과(undefined 는 null) */
   mainCall?(id: string, iface: string, method: string, args: unknown[]): Promise<unknown>;
+  /** 플러그인 폴더를 지우기 직전에 그 main 의 uninstall 을 부른다 (와이어 v47) — main 이 없거나 꺼졌으면 데몬은 부르지 않고 null.
+   *  옛 데몬은 unknown method 로 답한다 */
+  mainUninstall?(id: string): Promise<null>;
   /** mainPlugins 사건 구독 — 상태가 바뀔 때와 attach 마다 (재접속 뒤 다시 묻는다) */
   onMainPlugins?(cb: (s: MainHostState) => void): void;
   /** mainSetting 사건 구독 — 그 머신의 설정값이 바뀌었다 (다른 PC 가 바꿨어도) */

@@ -22,8 +22,11 @@ export interface VerbCtx extends VerbContext {
   raw: Record<string, unknown>;
 }
 
-/** 내장 동사 정의 — run 이 VerbCtx 를 받는다는 점만 VerbDef 와 다르다 */
+/** 내장 동사 정의 — run 이 VerbCtx 를 받는다는 점과 hidden 만 VerbDef 와 다르다 */
 export interface BuiltinVerbDef extends Omit<VerbDef, 'run'> {
+  /** 사용법 목록(--help·그룹 사용법)에서 뺀다 — `<동사> --help` 로 직접 물으면 보인다. 데몬 표 verbs.json 의 hidden 과 같아야 한다
+   *  (front/test/builtinVerbTable.test.ts) */
+  hidden?: boolean;
   run(args: VerbArgs, ctx: VerbCtx): unknown | Promise<unknown>;
 }
 
@@ -82,7 +85,7 @@ function entryAt(name: string, machine: string): Entry | undefined {
 
 /** 그 머신에서 보이는 항목 전부 (사용법 목록) */
 function entriesAt(machine: string): Entry[] {
-  return [...registry.keys()].map((n) => entryAt(n, machine)).filter((e): e is Entry => e !== undefined);
+  return [...registry.keys()].map((n) => entryAt(n, machine)).filter((e): e is Entry => e !== undefined && e.hidden !== true);
 }
 
 /** 플러그인 api.verbs (plugin.ts createApi 의 조립 지점이 부른다) */

@@ -3,6 +3,7 @@
   "version": "0.2.0",
   "apiVersion": 2,
   "main": "main.js",
+  "depends": ["superlite-for-agents"],
   "verbs": [
     {
       "name": "orchestrate",

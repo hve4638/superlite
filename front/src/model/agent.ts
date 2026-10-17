@@ -46,7 +46,7 @@ export function createAgentStatus(
   /** idle 중 사용자가 본(보이는 채로 Stop 을 받았거나, 그 뒤 보거나 입력한) 세션 — 초록(stopped) ↔ 회색(idle) */
   const seen = reactive(new Set<string>());
   const self = {
-    agents, stateOf, statusOf, noteOutput, noteBell, noteInput, reconcile, installHooks,
+    agents, stateOf, statusOf, noteOutput, noteBell, noteInput, reconcile, removeLegacyHooks,
     dotOfTmux, dotOfInstance, dotOfTab, dotOfSession,
   };
 
@@ -204,23 +204,22 @@ export function createAgentStatus(
   watch(() => [editorsM.activeLeaf()?.id, editorsM.editors.groups.map((g) => g.activeTabId).join(',')], seenVisible);
   window.addEventListener('focus', seenVisible);
 
-  /** 훅 설치·제거 — ConfirmDialog 뒤 데몬(원격이면 원격)이 그 머신 홈의 설정 파일에 superlite 항목을 병합·제거 */
-  async function installHooks(action: 'install' | 'uninstall'): Promise<void> {
+  /** 옛 설치 정리 — agent-hooks-status 시절 데몬(원격이면 원격)이 그 머신 홈의 settings.json 에 병합한 superlite 항목을 지운다.
+   *  설치는 본체에서 빠져 동봉 플러그인 superlite-for-agents 가 Claude·Codex 플러그인으로 한다 (ticket superlite-agent-skills, 2026-10-10) */
+  async function removeLegacyHooks(): Promise<void> {
     if (!backend.agentHooks) {
-      notify('warning', 'This session cannot install agent hooks (no daemon)');
+      notify('warning', 'This session cannot remove agent hooks (no daemon)');
       return;
     }
     const choice = await confirm({
-      message: action === 'install' ? 'Install superlite hooks into Claude Code?' : 'Remove superlite hooks from Claude Code?',
-      detail: action === 'install'
-        ? 'Adds superlite entries to ~/.claude/settings.json on the machine running this session\'s daemon. Your own hooks are kept. Outside superlite terminals the hooks do nothing.'
-        : 'Removes only the superlite entries from ~/.claude/settings.json on the machine running this session\'s daemon.',
-      confirmLabel: action === 'install' ? 'Install' : 'Remove',
+      message: 'Remove legacy superlite hooks from Claude Code?',
+      detail: 'Removes only the superlite entries from ~/.claude/settings.json on the machine running this session\'s daemon. Hooks installed by the Superlite for Agents plugin are not affected.',
+      confirmLabel: 'Remove',
     });
     if (choice !== 'confirm') return;
     try {
-      const r = await backend.agentHooks('claude', action);
-      notify('info', `${r.installed ? 'Installed' : 'Removed'} Claude Code hooks: ${r.path}`);
+      const r = await backend.agentHooks('claude', 'uninstall');
+      notify('info', `Removed legacy Claude Code hooks: ${r.path}`);
     } catch (e) {
       notify('error', `Agent hooks: ${errText(e)}`);
     }
@@ -230,7 +229,7 @@ export function createAgentStatus(
 }
 
 // ---- 활성 세션 전달 shim
-export const installAgentHooks = (action: 'install' | 'uninstall'): Promise<void> => ctx().terminals.agent.installHooks(action);
+export const removeLegacyAgentHooks = (): Promise<void> => ctx().terminals.agent.removeLegacyHooks();
 /** 카드 행의 점 — 터미널 하나 (tmux 없는 plain 터미널은 null) */
 export const instanceDot = (instId: number): DotSpec | null => ctx().terminals.agent.dotOfInstance(instId);
 /** 사이드바 행의 점 — tmux 세션 하나 */

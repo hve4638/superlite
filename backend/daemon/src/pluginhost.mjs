@@ -350,6 +350,21 @@ async function onMessage(m) {
       }
       return;
     }
+    // 제거 직전 (와이어 v47) — 켜지 않은 main 도 켠 뒤 부른다 (activate 가 받은 api 로 정리한다). 없으면 할 일이 없다
+    case 'uninstall': {
+      const p = plugins.get(m.id);
+      try {
+        if (p !== undefined) {
+          await ensureActive(p);
+          if (p.status === 'error') throw new Error(`plugin "${p.id}" failed to start: ${p.error}`);
+          await p.mod?.uninstall?.();
+        }
+        send({ op: 'reply', rid: m.rid, result: null });
+      } catch (e) {
+        send({ op: 'reply', rid: m.rid, error: errText(e) });
+      }
+      return;
+    }
     case 'result': {
       const w = waits.get(m.rid);
       if (w === undefined) return;

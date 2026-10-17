@@ -281,6 +281,9 @@ port ThinBackend {
   fn mainCall(id, iface, method, args) -> value {
     role: 그 플러그인의 main 이 api.expose 한 함수를 부른다 (와이어 v44, ticket plugin-main-renderer 3단계) — 창의 renderer·화면 대신. activate 필터로 기다리던 main 은 이때 켜진다. 반환은 함수의 결과(undefined 는 null)
   }
+  fn mainUninstall(id) -> null {
+    role: 플러그인 폴더를 지우기 직전에 그 main 의 uninstall 을 부른다 (와이어 v47) — main 이 없거나 꺼졌으면 데몬은 부르지 않고 null. 옛 데몬은 unknown method
+  }
   fn onMainPlugins(cb) {
     role: mainPlugins 사건 구독 (와이어 v43) — 상태가 바뀔 때. WsBackend 는 attach 응답마다 mainList 를 다시 물어 같은 구독자에게 넘긴다
   }

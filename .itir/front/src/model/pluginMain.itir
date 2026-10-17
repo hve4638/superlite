@@ -32,6 +32,9 @@ export fn onMainSettingChange(recKey, fn) -> unsubscribe {
 export fn setMainEnabled(rec, on) {
   role: 새 방식 플러그인 켜고 끄기 — 그 머신 단위 (그 머신에 붙은 모든 PC 에서, 사용자 결정 2026-10-16)
 }
+export fn uninstallMain(rec) {
+  role: 제거 직전 그 머신 main 의 uninstall (mainUninstall, 와이어 v47, 사용자 결정 2026-10-17) — main 레코드만. 세션 없음·옛 데몬·실패·시간 초과는 경고 알림만 내고 제거는 이어 간다
+}
 export fn restartMain(machine) {
   role: 그 머신의 main 을 다시 훑고 새로 띄운다 (mainReload)
 }

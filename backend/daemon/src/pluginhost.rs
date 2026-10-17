@@ -36,11 +36,33 @@ const NODE_MIN: u64 = 20;
 const CRASH_MAX: usize = 5;
 /// 내릴 때 deactivate 를 기다리는 시간 — 넘기면 프로세스 그룹째 죽인다
 const STOP_GRACE: Duration = Duration::from_secs(3);
-/// 내장 동사의 첫 이름 — main 동사가 가로채면 안 된다 (front/src/model 의 registerVerb 들. front 테스트 builtinVerbs 가 대조한다)
+/// 제거 직전 uninstall 을 기다리는 시간 — 넘기면 창은 그대로 제거한다 (에이전트 CLI 몇 번을 돌리는 정도)
+const UNINSTALL_WAIT: Duration = Duration::from_secs(60);
+/// 내장 동사의 첫 이름 — main 동사가 가로채면 안 된다 (front/src/model 의 registerVerb 들. front 테스트 builtinVerbs 가 대조한다).
+/// agent-event·agents(`agents.md`)는 심이 혼자 처리하는 동사다
 pub(crate) const RESERVED: &[&str] = &[
-    "agent", "agent-event", "app", "card", "credential", "download", "gitauth", "group", "help", "notify", "open", "ping", "service",
+    "agent", "agent-event", "agents", "app", "card", "credential", "download", "group", "help", "notify", "open", "ping", "service",
     "ungroup", "whoami",
 ];
+
+/// 내장 동사 표 (ticket superlite-agent-skills, 사용자 결정 2026-10-16) — 이름·help·args 는 창의 registerVerb 와 같고(front 테스트
+/// builtinVerbs 가 대조한다), 유형(visibility)과 에이전트용 description 은 여기에만 있다. 창이 없어도 같은 목록을 주고, 창이 없을 때
+/// 내장 동사를 부르면 frontRequest 가 실패한다
+const BUILTIN_VERBS: &str = include_str!("verbs.json");
+
+/// 셸 심의 `verbList` (와이어 v46) — 내장 표와 이 머신에서 켜진 main 의 선언 동사. 플러그인 동사에는 plugin(id)을 붙인다. 유형으로
+/// 거르지 않는다 (조합은 심 몫 — `agents.md` 는 advertise 만)
+pub(crate) fn verb_list() -> Value {
+    let mut verbs: Vec<Value> = serde_json::from_str(BUILTIN_VERBS).unwrap_or_default();
+    for p in st().plugs.iter().filter(|p| runnable(p)) {
+        for v in p.manifest["verbs"].as_array().into_iter().flatten() {
+            let mut v = v.clone();
+            v["plugin"] = json!(p.id);
+            verbs.push(v);
+        }
+    }
+    json!({"verbs": verbs})
+}
 
 #[derive(Clone)]
 struct Plug {
@@ -1079,7 +1101,7 @@ fn data_op(p: &Value) -> Result<Value, String> {
 
 /// mainList — 목록 (켤 main 이 있는데 호스트가 없으면 다시 시도한다 — node 설치를 맡을 창이 이제 붙었을 수 있다) ·
 /// mainReload — 다시 훑고 호스트를 새로 · mainEnable{id, on} — 이 머신에서 켜고 끄기 · mainData{…} — storage·설정값 ·
-/// mainCall{id, iface, method, args} — main 이 api.expose 한 함수 (와이어 v44)
+/// mainCall{id, iface, method, args} — main 이 api.expose 한 함수 (와이어 v44) · mainUninstall{id} — 제거 직전 (와이어 v47)
 pub(crate) async fn request(method: &str, p: &Value) -> Result<Value, String> {
     match method {
         "mainList" => {
@@ -1124,6 +1146,19 @@ pub(crate) async fn request(method: &str, p: &Value) -> Result<Value, String> {
             }
             ensure().await;
             ask_host(json!({"op": "invoke", "id": id, "iface": p["iface"], "method": p["method"], "args": p["args"]})).await
+        }
+        // 와이어 v47 — 창이 플러그인 폴더를 지우기 직전에 한 번 (사용자 결정 2026-10-17: superlite-for-agents 를 지우면 에이전트에서도
+        // 뺀다). main 의 uninstall 을 부른다. main 이 없거나 꺼졌거나 거부된 플러그인은 부르지 않고 null — 제거는 창이 이어 간다
+        "mainUninstall" => {
+            let id = p["id"].as_str().ok_or("id 없음")?;
+            if !st().plugs.iter().any(|x| x.id == id && !x.disabled && !x.bad) {
+                return Ok(Value::Null);
+            }
+            ensure().await;
+            match tokio::time::timeout(UNINSTALL_WAIT, ask_host(json!({"op": "uninstall", "id": id}))).await {
+                Ok(r) => r,
+                Err(_) => Err(format!("the uninstall of \"{id}\" did not finish in {}s", UNINSTALL_WAIT.as_secs())),
+            }
         }
         _ => Err(format!("unknown method {method}")),
     }
@@ -1201,5 +1236,22 @@ mod tests {
         assert!(v(json!([{"name": "Hello"}])).is_err());
         assert!(v(json!([{"name": "a", "visibility": "secret"}])).is_err());
         assert!(v(json!([{"name": "a"}, {"name": "a"}])).is_err());
+        assert!(v(json!([{"name": "agents.md"}])).unwrap_err().contains("built-in"), "심의 agents.md 를 가리지 않는다");
+    }
+
+    #[test]
+    fn builtin_verb_table() {
+        let verbs: Vec<Value> = serde_json::from_str(BUILTIN_VERBS).expect("verbs.json");
+        let mut names = Vec::new();
+        for v in &verbs {
+            let name = v["name"].as_str().unwrap();
+            assert!(name_ok(name), "{name}");
+            assert!(RESERVED.contains(&name.split('.').next().unwrap()), "{name} 의 첫 이름이 RESERVED 에 없다");
+            let vis = v["visibility"].as_str().unwrap();
+            assert!(matches!(vis, "advertise" | "normal" | "hidden"), "{name}: {vis}");
+            assert_eq!(vis == "advertise", v["description"].is_string(), "{name}: 광고 동사만 description 을 가진다");
+            assert!(!names.contains(&name), "{name} 중복");
+            names.push(name);
+        }
     }
 }

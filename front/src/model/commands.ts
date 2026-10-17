@@ -1,7 +1,7 @@
 import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
-import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, isHtml, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag, toggleEditorEditContext } from './editors';
+import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, swapCompare, isHtml, isMarkdown, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag, toggleEditorEditContext } from './editors';
 import {
   createScratchTerminal,
   createTerminal,
@@ -14,7 +14,7 @@ import {
   togglePanel,
   toggleTerminal,
 } from './terminal';
-import { installAgentHooks } from './agent';
+import { removeLegacyAgentHooks } from './agent';
 import { openSettingsJson, openSshConfig, openTmuxConf } from './configfiles';
 import { showAllDownloads } from './downloads';
 import { refreshScm } from './scm';
@@ -316,22 +316,14 @@ export function setupCommands(): void {
     run: () => toggleMemos(),
   }, 'ctrl+m');
 
-  // 에이전트 훅 설치기 (ticket agent-hooks-status) — ConfirmDialog 뒤 이 세션 데몬 머신의 ~/.claude/settings.json 에
-  // superlite 항목만 병합·제거 (사용자 결정 2026-09-13: 설정 파일 병합 방식)
-  register({
-    id: 'agent.installClaudeHooks',
-    title: 'Agent: Install Claude Code Hooks',
-    run: () => {
-      if (activeSessionEmpty()) return;
-      void installAgentHooks('install');
-    },
-  });
+  // 옛 에이전트 훅 정리 (ticket agent-hooks-status → superlite-agent-skills 2026-10-10) — 설치는 동봉 플러그인 superlite-for-agents 몫이고,
+  // 여기는 예전에 이 세션 데몬 머신의 ~/.claude/settings.json 에 병합한 superlite 항목만 지운다
   register({
     id: 'agent.uninstallClaudeHooks',
-    title: 'Agent: Remove Claude Code Hooks',
+    title: 'Agent: Remove Legacy Claude Code Hooks',
     run: () => {
       if (activeSessionEmpty()) return;
-      void installAgentHooks('uninstall');
+      void removeLegacyAgentHooks();
     },
   });
 
@@ -526,16 +518,27 @@ export function setupCommands(): void {
     run: toggleWordWrap,
   }, 'alt+z');
 
-  // VS Code markdown 프리뷰의 키를 HTML 에 — 활성 탭을 제자리에서 편집기 ↔ 프리뷰 전환. .html 이 아니면 no-op
+  // VS Code markdown 프리뷰의 키를 HTML·마크다운에 — 활성 탭을 제자리에서 편집기 ↔ 프리뷰 전환. .html·.md 가 아니면 no-op.
+  // id 는 HTML 만 하던 때의 것을 그대로 둔다 (키바인딩·명령 이력이 이 id 를 가리킨다)
   register({
     id: 'html.togglePreview',
-    title: 'HTML: Toggle Preview',
+    title: 'View: Toggle Preview (HTML/Markdown)',
     keybinding: 'Ctrl+Shift+V',
     run: () => {
       const t = activeLeaf();
-      if (t && (t.kind === 'preview' || isHtml(t.path))) toggleHtmlPreview(activeGroup().id, t.id);
+      if (t && (t.kind === 'preview' || isHtml(t.path) || isMarkdown(t.path))) toggleHtmlPreview(activeGroup().id, t.id);
     },
   }, 'ctrl+shift+v');
+
+  // 비교 탭 좌우 바꾸기 (ticket explorer-compare-selected) — 탭바 아이콘과 같은 동작, 키 없음 (VS Code 도 기본 키 없음)
+  register({
+    id: 'compare.swapSides',
+    title: 'Compare: Swap Left and Right Side',
+    run: () => {
+      const t = activeLeaf();
+      if (t?.kind === 'diff' && t.against !== undefined) swapCompare(activeGroup().id, t.id);
+    },
+  });
 
   // 키 배정(사용자 확정, VS Code 기본과 다름): 편집기 글꼴 줌이 1차 기능이라 Ctrl+= / Ctrl+- / Ctrl+0,
   // UI 포함 전역(웹뷰) 줌은 Shift 를 얹어 Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0. 숫자패드 +/- 도 같은 규칙.

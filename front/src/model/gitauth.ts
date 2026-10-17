@@ -184,7 +184,7 @@ export function credential(req: CredentialRequest, gate: CredentialGate = {}): P
 async function gateTerminal(req: CredentialRequest, gate: CredentialGate, host: string): Promise<void> {
   if (req.action !== 'get' || req.terminal === false) return;
   if (!settings.gitAuth.terminal) throw new Error('terminal git auth is off globally (Source Control view → Terminal Git Auth)');
-  if (req.gitAuth === 'deny') throw new Error('git auth is denied for this terminal (run `superlite gitauth allow` to allow)');
+  if (req.gitAuth === 'deny') throw new Error('git auth is denied for this terminal (change it from the card menu or the status bar)');
   if (req.gitAuth === 'ask') {
     const who = gate.cardLabel ?? req.tmux ?? 'a terminal';
     const allowed = gate.ask ? await gate.ask(host, who) : false;

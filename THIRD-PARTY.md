@@ -29,3 +29,21 @@ of https://github.com/microsoft/vscode.
 
 - Copyright (c) Microsoft Corporation. All rights reserved. Licensed under the
   MIT License. https://github.com/microsoft/vscode/blob/main/LICENSE.txt
+
+## markdown-it (npm, bundled into the front build)
+
+The markdown preview (`front/src/ui/editor/markdownRender.ts`) renders with
+markdown-it 15 and its runtime dependencies, which are bundled into the front
+build.
+
+- markdown-it — MIT License. Copyright (c) 2014 Vitaly Puzrin, Alex Kocharin.
+  https://github.com/markdown-it/markdown-it/blob/master/LICENSE
+- linkify-it — MIT License. Copyright (c) 2015 Vitaly Puzrin.
+  https://github.com/markdown-it/linkify-it/blob/master/LICENSE
+- mdurl — MIT License. Copyright (c) 2015 Vitaly Puzrin, Alex Kocharin;
+  `.parse()` is based on Joyent's node.js `url` code, Copyright Joyent, Inc.
+  and other Node contributors. https://github.com/markdown-it/mdurl/blob/master/LICENSE
+- uc.micro, punycode.js — MIT License. Copyright Mathias Bynens.
+  https://github.com/markdown-it/uc.micro/blob/master/LICENSE.txt
+- entities — BSD 2-Clause License. Copyright (c) Felix Böhm.
+  https://github.com/fb55/entities/blob/main/LICENSE

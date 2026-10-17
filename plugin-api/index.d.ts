@@ -717,6 +717,9 @@ export interface MainApi {
 export interface MainModule {
   activate(api: MainApi): unknown | Promise<unknown>;
   deactivate?(): void | Promise<void>;
+  /** Plugins 뷰에서 이 플러그인을 지우기 직전에 한 번 (와이어 v47) — 플러그인이 밖에 남긴 것(다른 프로그램의 설정 등)을 정리한다.
+   *  activate 가 먼저 끝나 있으므로 그때 받은 api 를 쓴다. 꺼진 플러그인에는 불리지 않고, 실패하거나 60초를 넘겨도 제거는 진행된다 */
+  uninstall?(): void | Promise<void>;
 }
 
 // ---- 새 방식 renderer·화면 (ticket plugin-main-renderer 3단계, 사용자 확정 2026-10-16 — 화면 코드는 파일을 나눈다). 둘 다 창의 sandbox

@@ -119,7 +119,7 @@ export fn disposeTerminal(id) {
 }
 // 팩토리 전용 (ticket superlite-card-control, host.ts cardVerb 가 ctx.terminals 로 부른다):
 // groupListed(tmuxId, group?) — 카드 그룹 지정·해제 (와이어 v28, ticket card-hierarchy) — backend.groupTerminal 뒤 목록 갱신. `superlite card group`·`ungroup`·`new --group` 이 부른다.
-// gitAuthListed(tmuxId, mode) — 카드의 터미널 git 인증 모드 (와이어 v32, ticket git-auth-link-toggle) — backend.gitAuthTerminal 뒤 목록 갱신 (상태바·메뉴가 목록의 gitAuth 를 본다). `superlite gitauth` 와 gitAuthListedTerminal 이 부른다.
+// gitAuthListed(tmuxId, mode) — 카드의 터미널 git 인증 모드 (와이어 v32, ticket git-auth-link-toggle) — backend.gitAuthTerminal 뒤 목록 갱신 (상태바·메뉴가 목록의 gitAuth 를 본다). gitAuthListedTerminal(카드 메뉴·상태바)이 부른다. 셸 심 동사는 없다 — 카드 안 프로세스가 자기 보호 설정을 풀 수 없게 (ticket superlite-agent-skills, 사용자 결정 2026-10-15).
 // deckOf(tmuxId)·membersOf(deck) — 세션의 덱 id(목록이 모르면 자기 id — 혼자인 덱)와 덱 구성원.
 // ensureDeck(deck) — 보관소가 없는 백엔드: 덱에 이름이 있는데 새 카드에 아직 없으면 같은 이름을 구성원 전부의 세션 환경에 다시 편다. 자동 이름(`deck N`)은 붙이지 않는다 (ticket deck-unify-all-tabs). renameDeck(deck, name?) 도 보관소가 없는 백엔드 전용 — 보관소가 있으면 model/decks.
 // syncTitles() — 목록을 읽을 때마다(refreshTerminals·listTerminalsFor) 인스턴스 제목(= 카드 이름)을 세션 이름에, 덱 탭의 deckName 을 목록의 deckName 에 맞춘다(editors.setDeckName — 탭 제목은 deckName ?? 첫 카드 이름). 다른 창·명령이 바꾼 이름도 다음 폴링에 따라온다. 종전 titleFor(덱 이름을 인스턴스 제목에)는 덱 탭으로 대체 (2026-09-23).

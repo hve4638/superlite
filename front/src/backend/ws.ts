@@ -757,6 +757,10 @@ export class WsBackend implements ThinBackend {
   mainCall(id: string, iface: string, method: string, args: unknown[]): Promise<unknown> {
     return this.call('mainCall', { id, iface, method, args });
   }
+  // 와이어 v47
+  mainUninstall(id: string): Promise<null> {
+    return this.call('mainUninstall', { id });
+  }
   onMainPlugins(cb: (s: MainHostState) => void): void {
     this.mainPluginsHandler = cb;
   }
