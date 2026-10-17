@@ -93,7 +93,6 @@ export function createWatch(
   });
 
   bus.on({ kind: 'file.changed', debounce: 500 }, (evs) => {
-    if (!workspaceLoaded()) return;
     const all = evs.some((ev) => ev.overflow);
     const dirs = new Set<string>();
     let list = all;
@@ -104,8 +103,11 @@ export function createWatch(
         if (c.kind !== 'change') list = true;
       }
     }
-    for (const d of all ? loadedDirPaths() : dirs) void refreshDir(d); // refreshDir 는 내부에서 실패를 삼킨다
+    // Quick Open 목록은 트리와 별개라 트리를 미룬 서브 창에서도 무효화한다 — 서브 창은 사이드바가 없어 트리를 끝내 읽지
+    // 않을 수 있다 (ticket sub-window-sidebar-remove)
     if (list) invalidateQuickOpen();
+    if (!workspaceLoaded()) return;
+    for (const d of all ? loadedDirPaths() : dirs) void refreshDir(d); // refreshDir 는 내부에서 실패를 삼킨다
   });
 
   // 외부 커밋의 diff original 캐시 무효화는 refreshScm 이 가져오는 HEAD 해시(scm.head)가

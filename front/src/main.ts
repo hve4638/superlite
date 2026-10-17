@@ -13,6 +13,7 @@ import { inApp } from './model/window';
 import { initOsDrop } from './model/osdrop';
 import { initRecents } from './model/recents';
 import { hasAnyDirty, initSessions } from './model/sessions';
+import { initDownloads } from './model/downloads';
 import { flushAllWorkspaces } from './model/workspaceState';
 import { loadSettings } from './model/settings';
 import { loadPlugins } from './model/plugin';
@@ -25,6 +26,7 @@ void loadSettings().then(loadPlugins);
 installKeybindings(window);
 initOsDrop();
 initSessions();
+initDownloads();
 initRecents();
 setupMemos();
 

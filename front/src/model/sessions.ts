@@ -5,9 +5,9 @@ import { deckMetaOf, type OpenRequest, type SplitSide, type TabHandoff } from '.
 import { notify } from './notifications';
 import { createSessionCtx, type SessionCtx, type SessionSnapshot } from './session';
 import { applyFontZoom, fontZoom, type FontZoom, type TerminalInstance, type TerminalSnapshot } from './terminal';
-import { destroyWindow, onWindowCloseRequested, ownerWindow, subWindow, windowLabel } from './window';
+import { destroyWindow, onWindowCloseRequested, ownerWindow, subWindow, subWindowLock, windowLabel } from './window';
 import { tauri } from './tauri';
-import { applyWorkspaceState, flushWorkspace, forgetWorkspace, restoreSubWorkspace, restoreWorkspace, trackWorkspace, untrackWorkspace, type WorkspaceState } from './workspaceState';
+import { applyWorkspaceState, flushWorkspace, forgetWorkspace, restoreSubWorkspace, restoreWorkspace, trackWorkspace, untrackWorkspace, withoutDownloadsTab, type WorkspaceState } from './workspaceState';
 
 /**
  * 워크스페이스 세션 탭 관리자 — 한 창(페이지) 안에서 세션 컨텍스트 여럿을 들고
@@ -178,7 +178,7 @@ export function withHost(name: string, root: string): string {
 }
 
 function addLocal(tab: SessionTab, backend?: ThinBackend): SessionCtx {
-  // 서브 창은 사이드바가 없으니 트리·SCM 은 미룬다 (lazy — 펼칠 때 loadWorkspace, ticket window-detach-reload)
+  // 서브 창은 사이드바가 없으니 트리·SCM 은 미룬다 (lazy — diff 탭이 생길 때 loadWorkspace, ticket window-detach-reload)
   const ctx = createSessionCtx(
     backend ?? env.backendFor(tab), isRemoteEmpty(tab.root) ? 'browse' : subWindow ? 'lazy' : 'full', { root: tab.root, session: tab.mirror ?? tab.id },
   );
@@ -566,6 +566,12 @@ export function initSessions(): void {
     }
   });
   listenHere('open-file-request', (e) => onOpenFileRequest(e.payload as OpenFileRequest));
+  // 서브 창에서 포커스된 편집기 파일 — 이 창(메인) 탐색기가 따라간다. 창은 앞으로 오지 않는다
+  listenHere('explorer-reveal', (e) => {
+    const p = e.payload as ExplorerReveal;
+    const c = ctxs.get(p.session);
+    if (c) c.files.files.follow = p.path;
+  });
   // 늦게 뜬 창(서브·재시작)은 묶음의 현재 순위를 모른다 — 물어서 채운다
   void groupWindows().then((ws) => {
     for (const w of ws) void tauri!.core.invoke('forward', { toWindow: w, event: 'open-priority-query', payload: {} }).catch(() => {});
@@ -589,15 +595,35 @@ function totalTabs(): number {
 /** 서브 창의 수명 — X·OS 닫기는 탭을 메인에 되돌린 뒤 닫고, 모든 세션의 작업 탭이 0 이 되면
  *  스스로 닫힌다 (세션 하나가 비는 것은 아무 일도 아니다). 부팅 직후 핸드오프가 오기 전의
  *  0 은 세지 않는다 (everHadTabs) */
+/** 서브 창 → 메인 창: 탐색기가 따라갈 편집기 파일 (session 은 세션 키, path 는 루트 상대) */
+interface ExplorerReveal {
+  session: string;
+  path: string;
+}
+
 function initSubWindow(): void {
   onWindowCloseRequested(() => void closeSubWindow());
+  // 서브 창은 탐색기가 없다 — 포커스된 편집기 파일을 메인 창 탐색기가 따라가게 넘긴다 (ticket sub-window-sidebar-remove).
+  // 메인 창의 autoReveal 과 같은 때: 창이 포커스를 가진 동안 활성 편집기가 바뀌었을 때, 그리고 창이 포커스를 되찾았을 때
+  const followInMain = (): void => {
+    const path = activeCtx.value?.editors.activeLeaf()?.path;
+    if (!path || !document.hasFocus()) return;
+    const payload: ExplorerReveal = { session: sessions.activeId, path };
+    void tauri!.core.invoke('forward', { toWindow: ownerWindow, event: 'explorer-reveal', payload }).catch(() => {});
+  };
+  // 키는 문자열 하나로 — 배열이면 탭 상태가 바뀔 때마다 새 값으로 보여 같은 파일을 거듭 넘긴다
+  watch(() => `${sessions.activeId}\n${activeCtx.value?.editors.activeLeaf()?.path ?? ''}`, followInMain);
+  window.addEventListener('focus', followInMain);
   let everHadTabs = false;
   effect(() => {
     const total = totalTabs();
     if (total > 0) everHadTabs = true;
     // 마지막 탭이 메인으로 돌아갔다 — 이 서브 창의 워크스페이스 저장을 지우고 닫는다. 지우는 사이 다른 세션의 보조창
-    // 복원이 이 창에 들어왔으면 닫지 않는다 (native 는 닫히기 전까지 이 창을 복원 대상으로 본다)
-    else if (everHadTabs && !subLeaving) void forgetSubWorkspaces().then(() => totalTabs() === 0 && destroyWindow());
+    // 복원이 이 창에 들어왔으면 닫지 않는다 (native 는 닫히기 전까지 이 창을 복원 대상으로 본다). 잠긴 창은 비어도 남고,
+    // 빈 채로 잠금을 풀면 여기서 닫힌다 (window.subWindowLock)
+    else if (everHadTabs && !subLeaving && !subWindowLock.locked) {
+      void forgetSubWorkspaces().then(() => totalTabs() === 0 && !subWindowLock.locked && destroyWindow());
+    }
   });
 }
 
@@ -767,6 +793,10 @@ function tabsHandoff(key: string, picks: TabPick[]): Extract<Handoff, { kind: 't
   const editors: TabHandoff[] = [];
   const terminals: TerminalSnapshot[] = [];
   for (const pick of picks) {
+    // 다운로드 기록 탭은 창을 옮기지 않는다 — Download 목록은 창마다 따로고 서브 창엔 비어 있다 (ticket sub-window-sidebar-remove).
+    // 끌어 놓기·창 밖 분리 모두 탭이 제자리에 남는다
+    const kind = ctx.editors.editors.groups.find((g) => g.id === pick.groupId)?.tabs.find((t) => t.id === pick.tabId)?.kind;
+    if (kind === 'downloads') continue;
     const h = ctx.editors.takeTabForHandoff(pick.groupId, pick.tabId);
     if (!h) continue;
     // 탭은 이미 떼어졌으므로 스냅샷이 자리(cards·deck·label)를 못 찾는다 — 여기서 직접 채운다.
@@ -934,7 +964,7 @@ function applyHandoff(h: Handoff): void {
   }
   if (h.kind === 'restore') {
     // 보조창 복원 — 저장된 탭·배치를 이 미러 세션에 세우고 문서·터미널을 채운다
-    void applyWorkspaceState(ctx, h.state);
+    void applyWorkspaceState(ctx, withoutDownloadsTab(h.state));
   } else if (h.kind === 'session') {
     ctx.restore(h.state);
     const t = sessions.list.find((x) => x.id === h.id);
@@ -953,10 +983,11 @@ function applyHandoff(h: Handoff): void {
 
 // ---- 창 간 열기 우선순위 (ticket editor-group-open-priority, 2026-09-13). 그룹 우선순위는 세션 컨텍스트(창) 안의 것이라
 // 다른 창의 그룹은 openTarget 이 볼 수 없다. 각 창이 세션마다 "이 창의 최고 순위(그룹 순위의 최솟값 — high 0·보통 1·low 2)" 를
-// 같은 묶음(메인 + 서브)의 창들에 알리고, 그룹을 지정하지 않은 열기(editors.OpenRequest — 파일·diff·내부 URL 탭·폴더 탭·설정·
-// 다운로드)는 이 창보다 순위가 엄격히 높은 창이 있으면 그중 가장 높은 창(같으면 가장 최근에 알린 창)으로 넘긴다. 순위가 같으면
+// 같은 묶음(메인 + 서브)의 창들에 알리고, 그룹을 지정하지 않은 열기(editors.OpenRequest — 파일·diff·내부 URL 탭·폴더 탭·설정)는
+// 이 창보다 순위가 엄격히 높은 창이 있으면 그중 가장 높은 창(같으면 가장 최근에 알린 창)으로 넘긴다. 순위가 같으면
 // 이 창에서 연다. 세션은 세션 키(tab.id — 서브 창도 원본 id 를 키로 쓴다; daemonSession 의 미러 id 는 창마다 달라 대조에 쓸 수
-// 없다)로 맞춘다. 자기 탭을 바꾸는 열기(Hex·HTML 프리뷰 전환)는 창을 넘지 않는다 (사용자 결정 2026-09-14)
+// 없다)로 맞춘다. 자기 탭을 바꾸는 열기(Hex·HTML 프리뷰 전환)는 창을 넘지 않는다 (사용자 결정 2026-09-14). 다운로드 기록 탭도
+// 넘기지 않는다 — Download 목록은 메인 창에만 있다 (ticket sub-window-sidebar-remove)
 
 /** rank null = 이 창에서 그 세션이 빠졌다 (기록 삭제) */
 type PriorityNotice = { window: string; session: string; rank: number | null; ts: number };
@@ -1033,7 +1064,6 @@ function openHere(ctx: SessionCtx, req: OpenRequest): unknown {
       case 'url': return e.openUrl(req.url, { proxy: req.proxy, app: req.app });
       case 'folder': return e.openFolderTab(req.path);
       case 'settings': return e.openSettings();
-      case 'downloads': return e.openDownloads();
     }
   } finally {
     receivingOpen = false;

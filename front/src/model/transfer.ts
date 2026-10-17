@@ -74,10 +74,24 @@ async function occupy(label: string, body: (progress: (done: number, total: numb
 
 // ---- 다운로드
 
-/** 다운로드 결과 — 저장 위치 문구 + 선택 액션 (앱의 "Open Folder"). Download 목록 항목이 보여 준다 */
+/** 다운로드 결과 — 저장 위치 문구 + 선택 액션 (앱의 "Open Folder"). Download 목록 항목이 보여 준다.
+ *  target 은 앱의 저장 위치 — 서브 창이 메인 창의 결과로 같은 알림을 다시 만든다 (savedTo, ticket sub-window-sidebar-remove) */
 export interface Downloaded {
   message: string;
   action?: NotifyAction;
+  target?: string;
+}
+
+/** 앱 저장 완료 결과 — 저장 위치 문구 + OS 파일 관리자로 저장 위치를 드러내는 액션 (파일은 선택 표시, ticket download-conveniences) */
+export function savedTo(target: string): Downloaded {
+  return {
+    message: `Downloaded to ${target}`,
+    target,
+    action: {
+      label: 'Open Folder',
+      run: () => void tauri!.core.invoke('reveal_in_folder', { path: target }).catch((e: unknown) => notify('error', `Open folder: ${errText(e)}`)),
+    },
+  };
 }
 
 /** 로컬 저장 대상 — rel 은 다운로드 루트 기준 상대 경로 ('' = 파일 다운로드의 그 파일) */
@@ -115,14 +129,7 @@ async function appSink(kind: 'file' | 'directory', name: string): Promise<Sink |
   return {
     mkdir: async (rel) => void (await t.core.invoke('local_mkdir', { path: local(rel) })),
     write: async (rel, data, append) => void (await t.core.invoke('local_write', { path: local(rel), data, append })),
-    finish: async () => ({
-      message: `Downloaded to ${target}`,
-      // OS 파일 관리자로 저장 위치를 드러낸다 (파일은 선택 표시) — ticket download-conveniences
-      action: {
-        label: 'Open Folder',
-        run: () => void t.core.invoke('reveal_in_folder', { path: target }).catch((e: unknown) => notify('error', `Open folder: ${errText(e)}`)),
-      },
-    }),
+    finish: async () => savedTo(target),
   };
 }
 

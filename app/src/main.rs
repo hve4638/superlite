@@ -2092,15 +2092,18 @@ fn list_subs(state: tauri::State<AppState>, window: tauri::WebviewWindow) -> Vec
 /// 창에 세션의 탭 회수를 요청하고(session-recall) 서브가 응답할 때(session-recalled) 쓴다.
 /// 열기 우선순위(ticket editor-group-open-priority)는 창별 최고 순위를 묶음의 창들에 알리고(open-priority,
 /// 늦게 뜬 창의 open-priority-query) 순위가 더 높은 창으로 열기를 넘긴다(open-file-request — 파일·diff·내부 URL·
-/// 폴더·설정·다운로드, 종류는 payload 의 kind. 파일 전용이던 때의 이름을 이 허용 목록 때문에 그대로 둔다).
+/// 폴더·설정, 종류는 payload 의 kind. 파일 전용이던 때의 이름을 이 허용 목록 때문에 그대로 둔다).
+/// 서브 창은 Download 목록이 없어 다운로드를 소속 메인 창에 넘기고(download-request) 결과를 돌려받는다(download-settled,
+/// ticket sub-window-sidebar-remove). 서브 창은 탐색기도 없어 포커스된 편집기 파일을 메인 창 탐색기에 알린다(explorer-reveal).
 /// native 는 payload 내용을 모른다
 #[tauri::command]
 fn forward(app: tauri::AppHandle, to_window: String, event: String, payload: serde_json::Value) -> Result<(), String> {
     // 창 간 중계 전용 이벤트만 — 웹뷰가 native 전용 이벤트(sessions-changed 등)를 위조해 다른
     // 창에 보내는 통로가 되지 않게
-    const ALLOWED: [&str; 8] = [
+    const ALLOWED: [&str; 11] = [
         "session-move-request", "tabs-move-request", "tabs-handoff", "session-recall", "session-recalled",
-        "open-priority", "open-priority-query", "open-file-request",
+        "open-priority", "open-priority-query", "open-file-request", "download-request", "download-settled",
+        "explorer-reveal",
     ];
     if !ALLOWED.contains(&event.as_str()) {
         return Err("허용되지 않은 이벤트".into());

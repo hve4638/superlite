@@ -18,6 +18,7 @@ import { readNdjson } from './pluginApps';
 import { remoteHost, sessions } from './sessions';
 import { versionStep, type VersionStep } from './pluginVersion';
 import { showViewlet } from './workbench';
+import { subWindow } from './window';
 
 /** 출처 기록의 공통 칸 — 나머지는 출처마다 다르다 */
 export interface SourceRecord {
@@ -335,7 +336,8 @@ export async function checkSourceUpdates(only?: PluginRecord, machine?: string):
     }
   }
   if (found.length > 0) {
-    notify('info', `Plugin update available: ${found.join(', ')}.`, { label: 'Show Plugins', run: () => showViewlet('plugins') });
+    // 서브 창엔 사이드바가 없어 Show Plugins 를 달지 않는다 (ticket sub-window-sidebar-remove)
+    notify('info', `Plugin update available: ${found.join(', ')}.`, subWindow ? undefined : { label: 'Show Plugins', run: () => showViewlet('plugins') });
   }
 }
 

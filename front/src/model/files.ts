@@ -111,6 +111,9 @@ export function createFiles(backend: ThinBackend, base = '') {
     /** 트리에 키보드 포커스를 달라는 요청 (ticket terminal-path-links — 디렉토리 링크가 reveal 뒤
      *  사이드바를 포커스한다). ExplorerView 가 소비하고 false 로 되돌린다 */
     pendingFocus: false,
+    /** 탐색기가 따라가는 편집기 파일 (VS Code explorer.autoReveal) — 이 창의 활성 편집기 파일, 서브 창에서 포커스된
+     *  편집기 파일(sessions 가 넘겨받아 쓴다, ticket sub-window-sidebar-remove) 가운데 마지막 것. 메인 트리가 드러낸다 */
+    follow: null as string | null,
   });
 
   /** 디렉토리 나열 결과 구독 — SCM 이 repo 표식(와이어 v13)으로 하위 저장소를 즉시 등록한다 */
@@ -446,6 +449,11 @@ export const quickOpen = (pattern: string): Promise<QuickOpenResult> => ctx().fi
 export const collapseAll = (): void => ctx().files.collapseAll();
 export const visibleNodes = (): TreeNode[] => ctx().files.visibleNodes();
 export const revealPath = (path: string): Promise<void> => ctx().files.revealPath(path);
+/** 탐색기가 이 파일을 따라가게 한다 — 이 창의 편집기 영역을 누르면 서브 창에서 넘어온 위치에서 이 창의 활성 편집기로
+ *  돌아온다 (Workbench). 경로 없는 탭(터미널 등)이면 그대로 둔다 — 활성 편집기 autoReveal 과 같은 규칙 */
+export function followEditor(path: string | null): void {
+  if (path) ctx().files.files.follow = path;
+}
 export const acquireDir = (path: string): void => ctx().files.acquireDir(path);
 export const releaseDir = (path: string): void => ctx().files.releaseDir(path);
 export const select = (path: string | null): void => ctx().files.select(path);

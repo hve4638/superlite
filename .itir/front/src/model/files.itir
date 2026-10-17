@@ -41,6 +41,9 @@ export fn collapseAll() {
 export fn revealPath(path) {
   role: 조상 디렉토리를 차례로 로드·펼치고 해당 경로를 선택 — 활성 편집기 자동 reveal(VS Code explorer.autoReveal)의 몸체. 트리에 없는 경로는 닿는 데까지만
 }
+export fn followEditor(path?) {
+  role: 탐색기 autoReveal 대상(files.follow)을 이 파일로 — 대상은 이 창의 활성 편집기 파일(session 이 활성 편집기 변경마다 쓴다)과 서브 창에서 포커스된 편집기 파일(sessions 가 explorer-reveal 로 받아 쓴다, ticket sub-window-sidebar-remove) 가운데 마지막 것이고 메인 트리(ui/views FileTree primary)가 드러낸다. Workbench 가 편집기 영역 mousedown 때 불러 서브 창에서 옮겨 간 탐색기를 이 창의 활성 편집기로 되돌린다. 경로 없는 탭(터미널 등)이면 그대로
+}
 export fn quickOpen(pattern) -> QuickOpenResult {
   role: Quick Open 후보 요청 — 무효화 이후 첫 호출에만 fresh 를 실어 데몬이 다시 걷게 한다 (VS Code 처럼 목록은 데몬 쪽에, 프론트는 상위 결과만 — 와이어 v12). 실패하면 무효 상태를 되돌려 다음 호출이 다시 fresh. 무효화(팩토리 내부 invalidateQuickOpen)는 생성·삭제 이벤트(watch)·파일 조작(fileops)·수동 새로고침·재접속 전체 리프레시가 부르고, 걷기 자체는 다음 Ctrl+P 로 미룬다 (종전 refreshAllFiles 는 이벤트마다 즉시 다시 걷어 홈처럼 늘 변하는 트리에서 4MB 를 반복 전송했다)
 }

@@ -237,7 +237,19 @@ export async function restoreSubWorkspace(kind: StoreKind, mirror: string, ctx: 
     return;
   }
   if (!s || ctx.editors.editors.groups.some((g) => g.tabs.length > 0)) return;
-  await applyWorkspaceState(ctx, s);
+  await applyWorkspaceState(ctx, withoutDownloadsTab(s));
+}
+
+/** 서브 창 복원용 — 다운로드 기록 탭을 뺀다. Download 목록은 메인 창에만 있어 서브 창에선 늘 비어 있다 (ticket
+ *  sub-window-sidebar-remove — 그 전 저장본에 남아 있을 수 있다) */
+export function withoutDownloadsTab(s: WorkspaceState): WorkspaceState {
+  const groups = s.groups.map((g) => {
+    const tabs = g.tabs.filter((t) => t.kind !== 'downloads');
+    if (tabs.length === g.tabs.length) return g;
+    const activeTabId = tabs.some((t) => t.id === g.activeTabId) ? g.activeTabId : tabs[0]?.id ?? null;
+    return { ...g, tabs, activeTabId, mru: g.mru?.filter((id) => tabs.some((t) => t.id === id)) };
+  });
+  return { ...s, groups };
 }
 
 /** 스냅샷 하나를 세션에 적용 — 껍데기 탭·배치를 먼저 세우고(즉시 보임) 문서·펼침·터미널은 이어서 채운다.

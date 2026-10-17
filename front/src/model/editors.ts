@@ -319,8 +319,7 @@ export type OpenRequest =
   | { kind: 'diff'; path: string; deleted?: boolean; commit?: string; from?: string; against?: string }
   | { kind: 'url'; url: string; proxy?: boolean; app?: string }
   | { kind: 'folder'; path: string }
-  | { kind: 'settings' }
-  | { kind: 'downloads' };
+  | { kind: 'settings' };
 
 /** 화면 배치 트리 — 리프는 그룹 id, 분기는 행(row: 좌우)/열(column: 상하) 컨테이너.
  *  그룹 순회는 flat 한 editors.groups 로 하고, 이 트리는 배치·분할 위치만 담당한다. */
@@ -1436,9 +1435,9 @@ export function createEditors(backend: ThinBackend) {
     requestFocus();
   }
 
-  /** 다운로드 기록 탭 (ticket cli-control-discussion) — 설정 탭과 같이 창에 하나 */
+  /** 다운로드 기록 탭 (ticket cli-control-discussion) — 설정 탭과 같이 창에 하나. 다른 창으로 넘기지 않는다 — Download 목록은
+   *  메인 창에만 있다 (ticket sub-window-sidebar-remove) */
   function openDownloads(): void {
-    if (openElsewhere({ kind: 'downloads' })) return;
     const id = tabIdOf('downloads', '');
     for (const g of editors.groups) {
       if (g.tabs.some((t) => t.id === id)) return setActiveTab(g.id, id);

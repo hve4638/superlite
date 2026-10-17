@@ -16,6 +16,8 @@ import {
   closeWindow,
   windowLabel,
   subWindow,
+  subWindowLock,
+  toggleSubWindowLock,
 } from '../model/window';
 import {
   sessions,
@@ -339,6 +341,14 @@ function onNewTabDragStart(e: DragEvent, kind: 'new-folder' | 'new-terminal'): v
           @dragend="endEditorDrag()"
         />
       </template>
+      <!-- 서브 창 잠금 — 잠그면 탭이 모두 빠져도 창이 닫히지 않는다 (그룹 잠금의 창 판, 사용자 요청 2026-10-17) -->
+      <span
+        v-if="subWindow"
+        class="codicon global-action"
+        :class="subWindowLock.locked ? 'codicon-lock' : 'codicon-unlock'"
+        :title="subWindowLock.locked ? 'Unlock Window' : 'Lock Window (keeps it open when empty)'"
+        @click="toggleSubWindowLock()"
+      />
     </div>
     <div v-if="inApp" class="window-controls">
       <div

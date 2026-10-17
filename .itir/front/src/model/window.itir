@@ -13,6 +13,10 @@ export val windowLabel
 export val ownerWindow
 export val subWindow
 export val bootActiveSession
+export val subWindowLock
+export fn toggleSubWindowLock() {
+  role: 서브 창 잠금(subWindowLock) 토글 — 타이틀바 자물쇠 버튼(서브 창에만). 잠그면 탭이 모두 빠져도 창이 저절로 닫히지 않는다 (사용자 요청 2026-10-17, 그룹 잠금의 창 판). sessions.initSubWindow 의 자동 닫기가 보고, 빈 채로 잠금을 풀면 그 자리에서 닫힌다. 창(페이지) 단위 메모리 상태 — 재시작 뒤로 넘어가지 않는다
+}
 export fn minimizeWindow() {
   role: 창 최소화
 }

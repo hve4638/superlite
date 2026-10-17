@@ -3,8 +3,10 @@ import type { ThinBackend } from '../backend/types';
 import { ctx } from './ctx';
 import { baseName, openDownloads } from './editors';
 import { errText, notify } from './notifications';
-import { sessions } from './sessions';
-import { downloadEntry, type Downloaded } from './transfer';
+import { sessionCtxOf, sessions } from './sessions';
+import { tauri } from './tauri';
+import { downloadEntry, savedTo, type Downloaded } from './transfer';
+import { ownerWindow, subWindow, windowLabel } from './window';
 
 /**
  * 셸 심 `superlite download <경로>` 의 확인 대기열 (ticket cli-control-discussion) — 다운로드는
@@ -18,7 +20,9 @@ import { downloadEntry, type Downloaded } from './transfer';
  * 탐색기·편집기의 "Download" (downloadNow) 도 같은 목록에 오른다 — 사용자가 메뉴로 직접 고른 것이라 확인
  * 없이 곧바로 running (ticket explorer-download-in-sidebar). 완료·실패는 항목 상태와 함께 우측 하단 알림도
  * 낸다 — 목록만으로는 시각적 피드백이 적다 (사용자 결정 2026-10-06, 전날 알림 대체를 번복). 앱의 "Open Folder" 는
- * 알림 버튼과 완료 행의 폴더 아이콘 둘 다. 받는 중 중단은 없다
+ * 알림 버튼과 완료 행의 폴더 아이콘 둘 다. 받는 중 중단은 없다.
+ * 목록은 메인 창에만 있다 — 서브 창에서 시작한 다운로드는 소속 메인 창이 받는다 (아래 "서브 창 → 메인 창",
+ * ticket sub-window-sidebar-remove)
  */
 export type DownloadState = 'pending' | 'running' | 'done' | 'cancelled' | 'failed';
 
@@ -113,15 +117,22 @@ function transferItem(item: DownloadItem, backend: ThinBackend): Promise<void> {
   return job;
 }
 
-/** 요청 등록 — 사용자가 확인하면 전송까지 끝난 뒤 resolve, 취소·실패면 reject (심에 에러로 간다) */
-export function requestDownload(
+/** 항목 등록 + 전송 — confirm 이면 확인 대기(pending)로 올리고 사용자가 확인하면 받는다, 아니면 곧바로 running.
+ *  done 은 받으면 resolve, 취소·실패면 reject */
+function enqueue(
   backend: ThinBackend,
   session: string,
   path: string,
   kind: 'file' | 'directory',
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const item = addItem(backend, session, path, kind, 'pending', (ok) => {
+  confirm: boolean,
+): { item: DownloadItem; done: Promise<void> } {
+  if (!confirm) {
+    const item = addItem(backend, session, path, kind, 'running');
+    return { item, done: transferItem(item, backend) };
+  }
+  let item!: DownloadItem;
+  const done = new Promise<void>((resolve, reject) => {
+    item = addItem(backend, session, path, kind, 'pending', (ok) => {
       if (!ok) {
         item.state = 'cancelled';
         reject(new Error('사용자가 취소했다'));
@@ -130,14 +141,32 @@ export function requestDownload(
       transferItem(item, backend).then(resolve, reject);
     });
   });
+  return { item, done };
+}
+
+/** 요청 등록 — 사용자가 확인하면 전송까지 끝난 뒤 resolve, 취소·실패면 reject (심에 에러로 간다).
+ *  tab 은 요청한 세션 탭 — 목록 표시는 이름, 서브 창이 메인 창에 넘길 때는 세션 키(id) */
+export function requestDownload(
+  backend: ThinBackend,
+  tab: { id: string; name: string },
+  path: string,
+  kind: 'file' | 'directory',
+): Promise<void> {
+  if (subWindow) {
+    return viaMain(tab.id, path, kind, true).then((s) => {
+      if (s.state !== 'done') throw new Error(s.error ?? s.state);
+    });
+  }
+  return enqueue(backend, tab.name, path, kind, true).done;
 }
 
 /** 탐색기·편집기 "Download" — 확인 없이 곧바로 받는다. backend·세션 표시는 활성 세션 것.
  *  끝나면(완료·취소·실패 모두) resolve — 결과는 항목이 보여 준다. 여러 개는 호출자가 차례로 await */
 export function downloadNow(path: string, kind: 'file' | 'directory'): Promise<void> {
+  if (subWindow) return viaMain(sessions.activeId, path, kind, false).then((s) => noticeHere(s, path));
   const { backend } = ctx();
   const session = sessions.list.find((t) => t.id === sessions.activeId)?.name ?? '';
-  return transferItem(addItem(backend, session, path, kind, 'running'), backend).catch(() => {});
+  return enqueue(backend, session, path, kind, false).done.catch(() => {});
 }
 
 export function confirmDownload(id: number): void {
@@ -161,7 +190,93 @@ export function clearDownload(id: number): void {
   if (i >= 0) downloads.items.splice(i, 1);
 }
 
-/** 전체 다운로드 기록 — 에디터 탭 (창에 하나) */
+/** 전체 다운로드 기록 — 에디터 탭 (창에 하나). 서브 창은 목록이 없어 무동작 (사이드바 명령과 같은 결정) */
 export function showAllDownloads(): void {
-  openDownloads();
+  if (!subWindow) openDownloads();
+}
+
+// ---- 서브 창 → 메인 창 (ticket sub-window-sidebar-remove, 앱 다중 창). 서브 창에서 시작한 다운로드(편집기 Download·셸 심
+// 요청)는 소속 메인 창에 넘기고, 메인 창이 같은 세션 키의 자기 컨텍스트로 받아 목록에 올린다 — 전송·진행률·확인은 메인 창 몫.
+// 메인 창은 앞으로 오지 않는다 (사이드바 명령 무동작과 같은 결정, 2026-10-16). 끝나면 메인 창이 결과를 돌려준다 — 심의
+// --wait 가 그것으로 풀리고, 편집기 Download 는 완료·실패 알림을 서브 창에도 낸다 (메인 창 알림은 가려져 있을 수 있다)
+
+/** 서브 창 → 메인 창 요청. session 은 세션 키, confirm 이면 확인 대기(심), 아니면 곧바로(편집기 Download) */
+interface DownloadForward {
+  token: string;
+  from: string;
+  session: string;
+  path: string;
+  kind: 'file' | 'directory';
+  confirm: boolean;
+}
+
+/** 메인 창 → 서브 창 결과. error 는 실패·취소 사유, target 은 완료한 앱 저장 위치 */
+interface DownloadSettled {
+  token: string;
+  state: DownloadState;
+  error: string | null;
+  target: string | null;
+}
+
+/** 토큰 = 페이지 로드마다 다른 접두 + 순번 — 서브 창이 다시 떠도 옛 요청의 답이 새 요청에 붙지 않게 */
+const tokenPrefix = Date.now().toString(36);
+let nextToken = 1;
+/** 서브 창 — 결과를 기다리는 요청 */
+const waiting = new Map<string, (s: DownloadSettled) => void>();
+
+/** 서브 창 — 메인 창에 넘기고 결과를 기다린다. 넘기기 실패(메인 창 없음)는 failed. 메인 창이 닫히면 서브 창도 닫히고, 창
+ *  새로고침은 묶음 전체라(window.reloadWindow) 메인 창만 따로 다시 떠 답을 잃는 경로는 없다고 본다 — 시간 제한은 두지 않는다
+ *  (심 --wait 가 원래 타임아웃 없음) */
+function viaMain(session: string, path: string, kind: 'file' | 'directory', confirm: boolean): Promise<DownloadSettled> {
+  return new Promise((resolve) => {
+    const token = `${tokenPrefix}-${nextToken++}`;
+    waiting.set(token, resolve);
+    const payload: DownloadForward = { token, from: windowLabel ?? '', session, path, kind, confirm };
+    tauri!.core.invoke('forward', { toWindow: ownerWindow, event: 'download-request', payload }).catch((e: unknown) => {
+      waiting.delete(token);
+      resolve({ token, state: 'failed', error: errText(e), target: null });
+    });
+  });
+}
+
+/** 서브 창 — 편집기 Download 결과를 이 창에도 알린다. 취소(저장 대화상자)는 조용히 */
+function noticeHere(s: DownloadSettled, path: string): void {
+  if (s.state === 'done' && s.target !== null) {
+    const r = savedTo(s.target);
+    notify('info', r.message, r.action);
+  } else if (s.state === 'failed') {
+    notify('error', `Downloading ${baseName(path)} failed: ${s.error}`);
+  }
+}
+
+/** 메인 창 — 서브 창이 넘긴 요청을 같은 세션 키의 컨텍스트로 받고, 끝나면 결과를 돌려준다 */
+function onDownloadForward(p: DownloadForward): void {
+  const reply = (s: Omit<DownloadSettled, 'token'>): void =>
+    void tauri!.core.invoke('forward', { toWindow: p.from, event: 'download-settled', payload: { token: p.token, ...s } }).catch(() => {});
+  const tab = sessions.list.find((t) => t.id === p.session);
+  const c = sessionCtxOf(p.session);
+  if (!tab || !c) {
+    reply({ state: 'failed', error: 'the session is not open in the main window', target: null });
+    return;
+  }
+  const { item, done } = enqueue(c.backend, tab.name, p.path, p.kind, p.confirm);
+  // 취소는 항목에 사유가 없다 — reject 사유("사용자가 취소했다"·"저장 대화상자를 취소했다")를 그대로 싣는다
+  void done.then(() => null, (e: unknown) => errText(e)).then((reason) =>
+    reply({ state: item.state, error: item.error ?? reason, target: item.result?.target ?? null }));
+}
+
+/** 창 간 다운로드 넘김 구독 (앱 전용) — 메인 창은 서브 창의 요청을, 서브 창은 결과를 듣는다. 이 창에 보낸 것만
+ *  (sessions.listenHere 와 같은 까닭으로 target) */
+export function initDownloads(): void {
+  if (!tauri || windowLabel === null) return;
+  const here = { target: windowLabel };
+  if (subWindow) {
+    void tauri.event.listen('download-settled', (e) => {
+      const s = e.payload as DownloadSettled;
+      waiting.get(s.token)?.(s);
+      waiting.delete(s.token);
+    }, here);
+  } else {
+    void tauri.event.listen('download-request', (e) => onDownloadForward(e.payload as DownloadForward), here);
+  }
 }

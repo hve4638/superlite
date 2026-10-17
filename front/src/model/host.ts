@@ -211,7 +211,7 @@ registerVerb({
       const { wire } = requestPath(ctx.workbench.workbench.rootPath, abs);
       // 정규 파일이면 file, 아니면 폴더로 본다 — 부재는 전송 단계에서 에러로 돌아간다
       const isFile = await ctx.backend.stat(wire).then(() => true, () => false);
-      jobs.push(requestDownload(ctx.backend, tab.name, wire, isFile ? 'file' : 'directory'));
+      jobs.push(requestDownload(ctx.backend, tab, wire, isFile ? 'file' : 'directory'));
     }
     if (a.wait === true) {
       await Promise.all(jobs); // 하나라도 취소·실패면 에러

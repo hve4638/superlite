@@ -29,3 +29,8 @@ export function typeOf(e: DirEntry): string {
 export function fmtMB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)}MB`;
 }
+
+/** Download 링크의 크기 — 1MB 미만은 소수 둘째 자리 KB, 그 위는 fmtMB (작은 이진 파일이 0.00MB 로 보이지 않게, 사용자 요청 2026-10-17) */
+export function fmtDownloadSize(bytes: number): string {
+  return bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(2)}KB` : fmtMB(bytes);
+}

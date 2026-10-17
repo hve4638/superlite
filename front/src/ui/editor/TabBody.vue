@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { isMarkdown, type Doc, type TabHolder } from '../../model/editors';
-import { sessionsKind } from '../../model/sessions';
+import { remoteHost, sessionsKind } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { canOpenExternally, openExternally } from '../../model/linked';
 import { downloadNow } from '../../model/downloads';
@@ -16,14 +16,15 @@ import FolderView from './FolderView.vue';
 import SettingsView from './SettingsView.vue';
 import DownloadsView from './DownloadsView.vue';
 import PluginView from './PluginView.vue';
-import { fmtMB } from './folderFmt';
+import { fmtDownloadSize, fmtMB } from './folderFmt';
 
 // 탭 목록(그룹 또는 덱)의 활성 탭 본문 — EditorGroupView 에서 뽑아낸 것 (ticket terminal-tab-panes). 그룹은 자기
 // 탭 목록을, DeckView 는 덱(카드 목록)을 holder 로 준다. active 는 이 목록이 포커스·커서를 소유하는가 —
 // 그룹이면 활성 그룹, 덱이면 활성 그룹의 활성 탭이 그 덱 (MonacoHost·TerminalView 가 이 값으로 포커스를 받는다)
 const props = defineProps<{ holder: TabHolder; groupId: number; active: boolean }>();
 const emit = defineEmits<{ focus: [] }>();
-const { editors, openHex } = useSessionScope().ctx.editors;
+const sessionCtx = useSessionScope().ctx;
+const { editors, openHex } = sessionCtx.editors;
 
 const activeTab = computed(() => props.holder.tabs.find((t) => t.id === props.holder.activeTabId) ?? null);
 /** holder 가 그룹인가(아니면 덱·탭의 카드 목록) — 플러그인 뷰의 자리 종류 */
@@ -63,6 +64,42 @@ const overlay = computed<Overlay | null>(() => {
   if (doc?.unopenable) return { kind: 'unopenable', reason: doc.unopenable };
   return null;
 });
+
+// 열 수 없는 파일의 Download (ticket unopenable-remote-download, 사용자 결정 2026-10-16) — 파일이 이 PC 에 없을 때만:
+// 앱은 원격 세션, 웹은 모든 세션(파일은 브라우저가 아니라 데몬이 도는 머신에 있다). 링크에 크기를 붙인다 — large 는 사유가
+// 크기를 갖고, binary 는 stat 으로 묻는다 (경로·etag 가 같으면 다시 묻지 않는다)
+const showDownload = computed(() => sessionsKind() !== 'app' || remoteHost(sessionCtx.root ?? '') !== null);
+const binarySize = ref<{ path: string; etag: string; size: number } | null>(null);
+/** 마지막으로 물은 대상 — 늦게 온 옛 응답(탭을 빨리 넘긴 원격 지연)이 덮어쓰지 않게 */
+let asked: { path: string; etag: string } | null = null;
+watch(
+  () => {
+    const o = overlay.value;
+    const t = activeTab.value;
+    if (o?.kind !== 'unopenable' || o.reason.kind !== 'binary' || !t || !showDownload.value) return null;
+    return { path: t.path, etag: editors.docs.get(t.path)?.etag ?? '' };
+  },
+  (want) => {
+    if (want === null) return;
+    const have = binarySize.value;
+    if (have?.path === want.path && have.etag === want.etag) return;
+    if (asked?.path === want.path && asked.etag === want.etag) return; // 같은 것을 묻는 중
+    asked = want;
+    void sessionCtx.backend.stat(want.path).then((st) => {
+      if (asked === want) binarySize.value = { ...want, size: st.size };
+    }, () => {});
+  },
+  { immediate: true },
+);
+const downloadLabel = computed(() => {
+  const o = overlay.value;
+  const t = activeTab.value;
+  const b = binarySize.value;
+  let size: number | null = null;
+  if (o?.kind === 'unopenable' && o.reason.kind === 'large') size = o.reason.size;
+  else if (b !== null && t !== null && b.path === t.path) size = b.size;
+  return size === null ? 'Download' : `Download (${fmtDownloadSize(size)})`;
+});
 </script>
 
 <template>
@@ -98,12 +135,10 @@ const overlay = computed<Overlay | null>(() => {
     </p>
     <!-- hex 뷰어는 청크 읽기라 크기 상한이 없다 — 두 사유 모두 진입점 -->
     <a class="unopenable-link" @click="activeTab && openHex(activeTab.path)">Open in Hex Editor</a>
-    <!-- 허용 확장자(Office 계열)만 — 앱은 임시 사본을 OS 기본 앱으로, 웹은 브라우저가 외부 앱을
-         못 여니 같은 자리에 Download (ticket open-externally) -->
-    <template v-if="activeTab && canOpenExternally(activeTab.path)">
-      <a v-if="sessionsKind() === 'app'" class="unopenable-link" @click="openExternally(activeTab.path)">Open Externally</a>
-      <a v-else class="unopenable-link" @click="downloadNow(activeTab.path, 'file')">Download</a>
-    </template>
+    <!-- 허용 확장자(Office 계열)는 앱에서 임시 사본을 OS 기본 앱으로 (ticket open-externally) — 웹은 브라우저가 외부 앱을 못 연다 -->
+    <a v-if="activeTab && sessionsKind() === 'app' && canOpenExternally(activeTab.path)" class="unopenable-link" @click="openExternally(activeTab.path)">Open Externally</a>
+    <!-- 파일이 이 PC 에 없을 때 — 앱의 원격 세션은 Office 계열이어도 Open Externally 와 함께 (사용자 결정 2026-10-16) -->
+    <a v-if="activeTab && showDownload" class="unopenable-link" @click="downloadNow(activeTab.path, 'file')">{{ downloadLabel }}</a>
   </div>
   <MonacoHost v-if="holder.tabs.length" v-show="!overlay" :holder="holder" :active="active" />
   </div>

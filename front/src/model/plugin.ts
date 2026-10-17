@@ -27,6 +27,7 @@ import type { SessionCtx } from './session';
 import { remoteHost, sessionCtxOf, sessions } from './sessions';
 import { activeLeaf, openFile, openFileAt } from './editors';
 import { showViewlet } from './workbench';
+import { subWindow } from './window';
 import { backendApiUrl } from './host';
 import { dismissNotification, errText, notify, notifyWithId } from './notifications';
 import { settings } from './settings';
@@ -484,7 +485,8 @@ function notifyFailed(recs: PluginRecord[], machine: string): void {
   const failed = recs.filter((r) => r.status === 'error');
   if (failed.length === 0) return;
   const names = failed.map((r) => (r.id === r.dir ? r.dir.split(/[\\/]/).pop() : r.id)).join(', ');
-  notify('error', `${failed.length} plugin${failed.length > 1 ? 's' : ''} failed to load${machine !== '' ? ` on ${machine}` : ''}: ${names}.`, {
+  // 서브 창엔 사이드바가 없어 Show Plugins 를 달지 않는다 (ticket sub-window-sidebar-remove)
+  notify('error', `${failed.length} plugin${failed.length > 1 ? 's' : ''} failed to load${machine !== '' ? ` on ${machine}` : ''}: ${names}.`, subWindow ? undefined : {
     label: 'Show Plugins',
     run: () => showViewlet('plugins'),
   });

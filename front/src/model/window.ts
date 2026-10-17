@@ -21,8 +21,8 @@ export const windowLabel: string | null = boot?.window ?? current?.label ?? null
  *  메인 창(첫 창·세션 탭 분리로 생긴 창)·웹·mock 은 null */
 export const ownerWindow: string | null = boot?.owner ?? null;
 
-/** 서브 창인가 — 소속 메인이 있다. 셸은 사이드바·액티비티바를 기본 숨기고, 세션 탭 스트립은 메인 것을
- *  비추며 전환만 된다 (decision/workspace-session-tabs.md 2026-09-08 개정, ticket window-secondary-no-sidebar) */
+/** 서브 창인가 — 소속 메인이 있다. 셸은 사이드바·액티비티바를 그리지 않고(ticket sub-window-sidebar-remove), 세션 탭
+ *  스트립은 메인 것을 비추며 전환만 된다 (decision/workspace-session-tabs.md 2026-09-08 개정) */
 export const subWindow: boolean = ownerWindow !== null;
 
 /** 부팅 시점의 활성 세션 (메인 창 묶음 공유값) — 부팅 정보 active. 서브 창이 메인의 활성 탭으로 시작하고,
@@ -30,6 +30,15 @@ export const subWindow: boolean = ownerWindow !== null;
 export const bootActiveSession: string | null = boot?.active ?? null;
 
 export const appWindow = reactive({ maximized: false });
+
+/** 서브 창 잠금 — 잠그면 탭이 모두 빠져도 창이 저절로 닫히지 않는다 (사용자 요청 2026-10-17, 그룹 잠금의 창 판). 타이틀바
+ *  자물쇠 버튼이 토글한다. 잠금을 풀 때 창이 이미 비어 있으면 그 자리에서 닫힌다 (sessions.initSubWindow). 창(페이지)
+ *  단위 메모리 상태라 앱 재시작 뒤로 넘어가지 않는다 */
+export const subWindowLock = reactive({ locked: false });
+
+export function toggleSubWindowLock(): void {
+  subWindowLock.locked = !subWindowLock.locked;
+}
 
 // WHY: 최대화 상태는 resize 이벤트로 추적한다 — 버튼 클릭 외에도 더블클릭·
 //      드래그 스냅·OS 단축키 등 경로가 많아 클릭 시점 토글로는 어긋난다.

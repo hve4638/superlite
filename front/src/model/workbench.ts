@@ -1,6 +1,6 @@
-import { reactive, watch } from '@vue/reactivity';
+import { reactive } from '@vue/reactivity';
 import type { ThinBackend } from '../backend/types';
-import { activeCtx, ctx, viewOf } from './ctx';
+import { ctx, viewOf } from './ctx';
 import { subWindow } from './window';
 
 /** 뷰릿 id — 내장 여섯 + 플러그인 사이드바(`plugin:<pluginId>/<id>`, ticket plugin-views 의 sidebar.register) */
@@ -128,67 +128,41 @@ export function createWorkbench(backend: ThinBackend) {
 
 export const workbench = viewOf(() => ctx().workbench.workbench);
 
-/** 서브 창의 사이드바(+액티비티바) 표시 — 창 단위 상태. 세션의 sideBarVisible 은 건드리지 않아
- *  세션 스냅샷(핸드오프)에 실리지 않는다 — 서브 창에서 잠시 펼친 것이 메인 창의 세션에 번지지
- *  않는다 (ticket window-secondary-no-sidebar). 기본 접힘 — VS Code auxiliary window 처럼 편집기 위주 */
-export const subShell = reactive({ sideBarVisible: false, sideBarPinned: false });
+// 서브 창에는 사이드바·액티비티바가 없다 — 그리지 않고, 사이드바를 여는 명령(Ctrl+B·Ctrl+Shift+E·F·G·Show Plugins 등)도
+// 무동작이다 (ticket sub-window-sidebar-remove, 사용자 결정 2026-10-16 — 메인 창으로 넘기기는 기각). 세션의 사이드바 상태는
+// 건드리지 않아 핸드오프로 메인 창에 돌아가도 그대로다
 
-// 서브 창의 세션은 트리·SCM 을 미뤄 둔다(lazy) — 사이드바를 펼치는 순간(활성 세션이 바뀌어도) 그 세션의
-// 트리·SCM 을 읽는다. 이미 읽은 세션은 무동작 (ticket window-detach-reload)
-if (subWindow) {
-  watch(
-    () => [subShell.sideBarVisible, activeCtx.value] as const,
-    ([shown, c]) => {
-      if (shown && c) void c.loadWorkspace();
-    },
-  );
-}
-
-/** 이 창에서 사이드바를 그리는가 — 메인 창은 세션 상태, 서브 창은 창 단위 상태 */
+/** 이 창에서 사이드바를 그리는가 — 메인 창은 활성 세션 상태, 서브 창은 늘 거짓 */
 export function sideBarShown(): boolean {
-  return subWindow ? subShell.sideBarVisible : workbench.sideBarVisible;
+  return !subWindow && workbench.sideBarVisible;
 }
 
-/** 사이드바 고정 여부 — 메인 창은 세션 상태, 서브 창은 창 단위 상태. 거짓이면 플로팅 (ticket floating-sidebar) */
+/** 사이드바 고정 여부 — 활성 세션 상태. 거짓이면 플로팅 (ticket floating-sidebar) */
 export function sideBarPinned(): boolean {
-  return subWindow ? subShell.sideBarPinned : workbench.sideBarPinned;
+  return workbench.sideBarPinned;
 }
 
 export function toggleSideBarPinned(): void {
-  if (subWindow) subShell.sideBarPinned = !subShell.sideBarPinned;
-  else ctx().workbench.toggleSideBarPinned();
+  ctx().workbench.toggleSideBarPinned();
 }
 
-/** 플로팅 사이드바 접기 — 사이드바 밖(편집기 영역) 클릭 때. 고정 상태면 무동작 */
+/** 플로팅 사이드바 접기 — 사이드바 밖(편집기 영역) 클릭 때. 고정 상태·서브 창이면 무동작 */
 export function hideFloatingSideBar(): void {
-  if (sideBarPinned()) return;
-  if (subWindow) subShell.sideBarVisible = false;
-  else ctx().workbench.workbench.sideBarVisible = false;
+  if (subWindow || sideBarPinned()) return;
+  ctx().workbench.workbench.sideBarVisible = false;
 }
 
-/** 액티비티바 — 메인 창은 늘 그린다 (사이드바를 접어도 남는다, VS Code 동일). 서브 창은 사이드바와 함께 */
+/** 액티비티바 — 메인 창은 늘 그린다 (사이드바를 접어도 남는다, VS Code 동일). 서브 창은 그리지 않는다 */
 export function activityBarShown(): boolean {
-  return !subWindow || subShell.sideBarVisible;
+  return !subWindow;
 }
 
 export function toggleSideBar(): void {
-  if (subWindow) subShell.sideBarVisible = !subShell.sideBarVisible;
-  else ctx().workbench.toggleSideBar();
+  if (!subWindow) ctx().workbench.toggleSideBar();
 }
 
 export function showViewlet(id: ViewletId, toggle = false): void {
-  if (!subWindow) {
-    ctx().workbench.showViewlet(id, toggle);
-    return;
-  }
-  // 서브 창 — 뷰렛 선택은 세션 몫이되 펼침 여부는 창 몫 (같은 토글 규칙)
-  const wb = ctx().workbench.workbench;
-  if (toggle && subShell.sideBarVisible && wb.activeViewlet === id) {
-    subShell.sideBarVisible = false;
-    return;
-  }
-  wb.activeViewlet = id;
-  subShell.sideBarVisible = true;
+  if (!subWindow) ctx().workbench.showViewlet(id, toggle);
 }
 export const openQuickInput = (mode: QuickInputMode): void =>
   ctx().workbench.openQuickInput(mode);

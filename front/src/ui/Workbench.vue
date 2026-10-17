@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue';
 import { workbench, sideBarShown, sideBarPinned, hideFloatingSideBar, activityBarShown } from '../model/workbench';
-import { editors } from '../model/editors';
+import { activeLeaf, editors } from '../model/editors';
+import { followEditor } from '../model/files';
 import { sessionCtxOf, sessions } from '../model/sessions';
 import type { SessionCtx } from '../model/session';
 import { trackForeignDrag } from './editor/tabDnd';
@@ -50,6 +51,14 @@ onMounted(() => window.addEventListener('resize', onWindowResize));
 onBeforeUnmount(() => window.removeEventListener('resize', onWindowResize));
 // 다른 창의 탭·탐색기 드래그가 이 창에 들어오면 그룹 본문의 드롭 층을 띄운다 (cross-window-editor-drop) — 창에 한 번
 onBeforeUnmount(trackForeignDrag());
+
+// 편집기 영역을 누르면 플로팅 사이드바를 접고, 탐색기가 다시 이 창의 활성 편집기를 따라가게 한다 — 서브 창에서 포커스된
+// 파일로 옮겨 간 탐색기가 이 창으로 돌아온다 (ticket sub-window-sidebar-remove). 그룹·탭을 바꾸는 클릭이면 뒤이은 활성
+// 편집기 변경이 대상을 다시 덮는다
+function onEditorAreaDown(): void {
+  hideFloatingSideBar();
+  followEditor(activeLeaf()?.path ?? null);
+}
 
 // 에디터 영역은 세션마다 하나 (ticket session-tab-editor-persist) — 세션 탭을 처음 클릭할 때 만들고(visited) 그 뒤로는
 // v-show 로 숨길 뿐 지우지 않는다. URL 탭·HTML 미리보기 iframe 과 monaco 인스턴스가 세션 전환을 넘어 산다.
@@ -103,7 +112,7 @@ const editorAreas = computed(() =>
       </div>
       <!-- 플로팅 사이드바는 편집기 영역을 마우스로 누르면 접힌다 (포커스 이동만으로는 안 접힘 — 2026-09-14 결정).
            캡처 단계라 편집기·터미널이 이벤트를 삼켜도 잡힌다 -->
-      <div class="main-slot" @mousedown.capture="hideFloatingSideBar()">
+      <div class="main-slot" @mousedown.capture="onEditorAreaDown()">
         <div class="editor-slot">
           <EditorArea
             v-for="a in editorAreas"

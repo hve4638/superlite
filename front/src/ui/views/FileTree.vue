@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { parentOf, type createFiles, type TreeNode } from '../../model/files';
-import { activeLeaf, baseName, editors, openCompare, openFile } from '../../model/editors';
+import { baseName, editors, openCompare, openFile } from '../../model/editors';
 import { openFolder } from '../../model/host';
 import { clearExplorerClipboard, createDir, createFile, deleteEntry, explorerClipboard, pasteClipboard, renameEntry, saveClipboardImage, setExplorerClipboard, transferEntries, undoFileOp } from '../../model/fileops';
 import { decorationFor } from '../../model/scm';
@@ -537,11 +537,12 @@ onMounted(() => {
 });
 onBeforeUnmount(() => treeRo?.disconnect());
 
-// 활성 편집기를 트리에 드러낸다 (VS Code explorer.autoReveal). 탐색기가 나중에 열려도
-// immediate 로 그 시점의 활성 탭을 잡는다. 선택 행이 뷰포트 밖이면 스크롤한다.
+// 활성 편집기를 트리에 드러낸다 (VS Code explorer.autoReveal). 대상(files.follow)은 이 창의 활성 편집기, 또는 서브 창에서
+// 포커스된 편집기 가운데 마지막 것이다 (ticket sub-window-sidebar-remove). 탐색기가 나중에 열려도
+// immediate 로 그 시점의 대상을 잡는다. 선택 행이 뷰포트 밖이면 스크롤한다.
 // 섹션 트리는 대상이 아니다 — 같은 파일이 여러 트리에서 동시에 선택되면 포커스 기준이 흐려진다
 watch(
-  () => activeLeaf()?.path ?? null,
+  () => props.tree.files.follow,
   async (path) => {
     if (!path || !props.primary) return;
     await props.tree.revealPath(path);

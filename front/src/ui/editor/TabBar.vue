@@ -173,7 +173,7 @@ function onTabContextMenu(e: MouseEvent, tab: Tab): void {
   const x = e.screenX - DETACH_DX;
   const y = e.screenY - DETACH_DY;
   openContextMenu(e.clientX, e.clientY, [
-    { label: 'Move into New Window', enabled: multiWindow(), run: () => detachEditorTab(props.group.id, tab.id, x, y) },
+    { label: 'Move into New Window', enabled: multiWindow() && tab.kind !== 'downloads', run: () => detachEditorTab(props.group.id, tab.id, x, y) },
     { separator: true },
     { label: 'Rename', enabled: fixed(tab) === false, run: () => { renaming.value = tab.id; } },
     { separator: true },

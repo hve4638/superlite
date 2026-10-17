@@ -73,7 +73,7 @@ fn drop_mirrors_of() {
   role: 세션의 미러들을 레지스트리·windows·mirrors 에서 지운다 — 세션이 메인을 떠날 때. 세 락을 잡고 부른다
 }
 fn forward() {
-  role: Tauri command — 창 간 메시지 중계 (emit_to). 이벤트 이름은 허용 목록(session-move-request·tabs-move-request·tabs-handoff·session-recall·session-recalled, 열기 우선순위의 open-priority·open-priority-query·open-file-request — ticket editor-group-open-priority)만 — 웹뷰가 native 전용 이벤트를 위조하는 통로가 되지 않게. 대상 창의 드롭이 출처 창에 이동을 요청하거나(session-move-request·tabs-move-request), 출처 창이 살아 있는 대상 창에 에디터·터미널 탭 핸드오프를 보낼 때(tabs-handoff) 쓴다. payload 내용은 모른다
+  role: Tauri command — 창 간 메시지 중계 (emit_to). 이벤트 이름은 허용 목록(session-move-request·tabs-move-request·tabs-handoff·session-recall·session-recalled, 열기 우선순위의 open-priority·open-priority-query·open-file-request — ticket editor-group-open-priority, 서브 창 다운로드를 메인 창에 넘기는 download-request·download-settled, 서브 창에서 포커스된 편집기 파일을 메인 창 탐색기에 알리는 explorer-reveal — ticket sub-window-sidebar-remove)만 — 웹뷰가 native 전용 이벤트를 위조하는 통로가 되지 않게. 대상 창의 드롭이 출처 창에 이동을 요청하거나(session-move-request·tabs-move-request), 출처 창이 살아 있는 대상 창에 에디터·터미널 탭 핸드오프를 보낼 때(tabs-handoff) 쓴다. payload 내용은 모른다
 }
 fn take_handoff() {
   role: Tauri command — 호출한 창의 큐에 쌓인 핸드오프를 모두 가져간다 (큐 비움). 부팅 직후와 handoff-available 이벤트 때 front 가 부른다

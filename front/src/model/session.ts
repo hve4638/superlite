@@ -53,8 +53,8 @@ export interface SessionCtx {
   mainWindow: MainWindow;
   /** 초기 로드 (워크스페이스 정보·트리·SCM) + 감시 구독 — 멱등 (한 번만 실행) */
   init(): Promise<void>;
-  /** 트리·SCM 첫 로드 — 멱등. 'full' 은 init 이 부르고, 'lazy'(서브 창) 는 사이드바를 펼치거나
-   *  diff 탭이 생길 때 부른다 (ticket window-detach-reload) */
+  /** 트리·SCM 첫 로드 — 멱등. 'full' 은 init 이 부르고, 'lazy'(서브 창) 는 diff 탭이 생길 때 부른다
+   *  (ticket window-detach-reload — 서브 창은 사이드바가 없다, sub-window-sidebar-remove) */
   loadWorkspace(): Promise<void>;
   /** 창 이동 핸드오프 — 출처 창이 만든다 */
   snapshot(): SessionSnapshot;
@@ -88,6 +88,10 @@ export function createSessionCtx(
   const watch = createWatch(backend, editors, files, scm, search, () => mode !== 'lazy' || workspaceLoaded, isActive);
   const linked = createLinked(backend, ident.root, watch, mode === 'full');
   const mainWindow = createMainWindow(backend, editors, terminals.terminals, isActive);
+  // 탐색기 autoReveal 대상 — 이 창의 활성 편집기 파일. 경로 없는 탭(터미널 등)은 대상을 바꾸지 않는다
+  watchRx(() => editors.activeLeaf()?.path ?? null, (p) => {
+    if (p) files.files.follow = p;
+  }, { immediate: true });
   let workP: Promise<void> | null = null;
   const loadWorkspace = (): Promise<void> => {
     if (workP === null) {

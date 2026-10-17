@@ -5,11 +5,12 @@ import type { SessionCtx } from '../../model/session';
 import { allSessionCtxs } from '../../model/sessions';
 import { isAbsPath, toWorkspacePath } from '../../model/files';
 import { showViewlet } from '../../model/workbench';
+import { subWindow } from '../../model/window';
 
 // 터미널 경로 링크 (ticket terminal-path-links) — 호버한 줄의 경로 후보(terminalLinkParsing)를 그 터미널의
 // cwd(데몬 termCwd, 와이어 v21) 기준으로 절대 경로로 풀고 데몬 stat(dir:true) 으로 실존하는 것만 링크로
 // 만든다. 상대 경로가 cwd 기준으로 없으면 워크스페이스 root 기준으로 한 번 더 찾는다 (cwd 기준이 우선). 조작은 URL 링크와 같다 — Ctrl 을 누른 동안만 밑줄, 커서 모양 불변, Ctrl+클릭 판정은 terminalHost 의 linkTerm 래퍼가 감싼다.
-// 파일은 편집기(줄 이동 포함), 워크스페이스 안 디렉토리는 탐색기 reveal + 트리 포커스, 밖 디렉토리는 폴더 탭.
+// 파일은 편집기(줄 이동 포함), 워크스페이스 안 디렉토리는 탐색기 reveal + 트리 포커스(서브 창은 링크 없음), 밖 디렉토리는 폴더 탭.
 // 프롬프트 안의 경로(`user@host:~/proj$`)도 제외하지 않는다 (사용자 결정 2026-09-12 — 셸 통합 후속)
 
 /** VS Code 상수: 한 줄 상한·후보 길이 상한·줄당 링크 상한 (원격 왕복 절약) */
@@ -167,6 +168,8 @@ export function registerPathLinks(linkTerm: Terminal, term: Terminal, inst: Term
       }
       if (!hit) continue;
       const { r, kind } = hit;
+      // 서브 창은 탐색기가 없다 — 워크스페이스 안 디렉토리는 눌러도 할 일이 없으니 링크로 만들지 않는다 (ticket sub-window-sidebar-remove)
+      if (subWindow && kind === 'directory' && !isAbsPath(toWorkspacePath(r.abs, root))) continue;
       const startCell = line.cells[r.parsed.index];
       const endCell = line.cells[r.parsed.index + r.parsed.text.length - 1];
       if (!startCell || !endCell) continue;
