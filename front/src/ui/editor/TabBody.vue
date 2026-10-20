@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { isMarkdown, type Doc, type TabHolder } from '../../model/editors';
+import { isMarkdown, isPdf, type Doc, type TabHolder } from '../../model/editors';
 import { remoteHost, sessionsKind } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { canOpenExternally, openExternally } from '../../model/linked';
@@ -8,6 +8,7 @@ import { downloadNow } from '../../model/downloads';
 import MonacoHost from './MonacoHost.vue';
 import UrlView from './UrlView.vue';
 import ImageView from './ImageView.vue';
+import PdfView from './PdfView.vue';
 import HexView from './HexView.vue';
 import HtmlPreview from './HtmlPreview.vue';
 import MarkdownPreview from './MarkdownPreview.vue';
@@ -44,6 +45,7 @@ type Overlay =
   | { kind: 'plugin' }
   | { kind: 'folder'; tabId: string; path: string }
   | { kind: 'image'; path: string; data: string }
+  | { kind: 'pdf' } // 뷰는 위 v-show 목록이 그린다 — 여기서는 monaco 가림만
   | { kind: 'unopenable'; reason: NonNullable<Doc['unopenable']> }
   | { kind: 'loading' };
 const overlay = computed<Overlay | null>(() => {
@@ -60,7 +62,7 @@ const overlay = computed<Overlay | null>(() => {
   const doc = editors.docs.get(t.path);
   // 문서가 아직 안 읽힌 파일 탭(openFile 이 탭을 먼저 띄운다) — 빈 본문으로 이전 탭의 모델을 가린다
   if (t.kind === 'file' && doc === undefined) return { kind: 'loading' };
-  if (doc?.image !== undefined) return { kind: 'image', path: t.path, data: doc.image };
+  if (doc?.image !== undefined) return isPdf(t.path) ? { kind: 'pdf' } : { kind: 'image', path: t.path, data: doc.image };
   if (doc?.unopenable) return { kind: 'unopenable', reason: doc.unopenable };
   return null;
 });
@@ -111,6 +113,14 @@ const downloadLabel = computed(() => {
     <UrlView v-if="t.kind === 'url'" v-show="t.id === holder.activeTabId" :group-id="groupId" :tab-id="t.id" :url="t.url" :proxy="t.proxy" @focus="emit('focus')" />
     <MarkdownPreview v-else-if="t.kind === 'preview' && isMarkdown(t.path)" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
     <HtmlPreview v-else-if="t.kind === 'preview'" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
+    <!-- PDF 뷰어도 같은 까닭 — 탭을 오갈 때 쪽·배율·찾기 상태를 잃고 다시 그리지 않게 (ticket viewer-pdf) -->
+    <PdfView
+      v-else-if="(t.kind === 'file' || t.kind === 'diff') && isPdf(t.path) && editors.docs.get(t.path)?.image !== undefined"
+      v-show="t.id === holder.activeTabId"
+      :path="t.path"
+      :data="editors.docs.get(t.path)!.image!"
+      :active="t.id === holder.activeTabId"
+    />
     <!-- 플러그인 뷰 탭·카드 (ticket plugin-views) — 같은 까닭으로 v-show (뷰가 iframe 을 들 수 있다, agent-plugin-card). 카드면 where card (알림 센터 대상) -->
     <PluginView v-else-if="t.kind === 'plugin'" v-show="t.id === holder.activeTabId" :tab="t" :where="isGroup ? 'tab' : 'card'" @focus="emit('focus')" />
   </template>

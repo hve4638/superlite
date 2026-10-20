@@ -280,18 +280,22 @@ export function setupCommands(): void {
     run: () => splitGroup(),
   });
 
-  // 카드 (ticket terminal-tab-panes) — 활성 탭에 터미널 카드를 붙인다. 진입점은 팔레트뿐 (사용자 결정 2026-09-11: 이후
-  // 구현(에이전트의 하위 워커 생성 등)의 준비물이라 사용자 UI 는 나중). 폴더 탭·빈 그룹은 대상이 아니다
+  // 카드 (ticket terminal-tab-panes) — 활성 탭에 터미널 카드를 붙인다. 빈 그룹이면 그 그룹에 새 터미널 탭 (Ctrl+Shift+` 처럼).
+  // Alt+N 은 터미널 포커스 중에도 가로챈다 (ticket new-card-shortcut-alt-n, 사용자 결정 2026-10-18 — Alt+C 선례, 셸의 M-n 기록
+  // 검색·vim 의 <M-n> 은 잃는다)
   register({
     id: 'workbench.action.tab.newTerminalCard',
     title: 'Tab: New Terminal Card',
+    keybinding: 'Alt+N',
+    skipShell: true,
     run: () => {
       if (activeSessionEmpty()) return;
       const t = activeTab();
-      if (!t || t.kind === 'settings' || t.kind === 'downloads') return;
+      if (!t) return void createTerminal({ groupId: activeGroup().id });
+      if (t.kind === 'settings' || t.kind === 'downloads') return;
       createTerminal({ groupId: activeGroup().id, host: t.id });
     },
-  });
+  }, 'alt+n');
 
   // card 바 숨기기/보이기 (ticket deck-card-model, 사용자 결정 2026-10-01) — 활성 탭의 오른쪽 카드 목록. 터미널 포커스 중에도 가로챈다
   // (덱 대부분이 터미널이다 — 셸의 Alt+C(단어 첫 글자 대문자)는 잃는다). 편집기의 찾기 대소문자 구분 Alt+C 도 뺐다 (monaco.ts)

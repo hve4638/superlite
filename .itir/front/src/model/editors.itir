@@ -6,7 +6,7 @@ import { confirm } from './dialog'
 import { languageOf } from './languages'
 import { settings, wordWrapDefault } from './settings'
 
-role: 탭·그룹·문서 상태와 열기/저장/충돌 처리. 탭의 카드 묶음(Tab.cards — addCard 참조)은 그룹과 같은 TabHolder 모양이라 탭 순회가 holders() 로 그룹·카드 목록을 함께 돈다. 열 수 없는 파일(크기 초과·이진)도 탭은 열린다 — doc.unopenable 에 사유를 실어 UI 가 편집기 대신 안내 화면을 띄운다 (content 는 '' 고정이라 dirty·저장 경로가 자연히 막힌다). 이미지 확장자(imageMime)는 readFile encoding=base64 로 읽어 doc.image 에 싣는다 — UI 가 편집기 대신 이미지 뷰어를 띄우고, content '' 고정은 unopenable 과 같다 (크기 상한 초과는 이미지도 unopenable(large) 안내). 이미지 뷰어의 해상도·배율 상태는 path 키 imageView 맵 (배율은 'fit' 또는 원본 대비 숫자 — 휠 줌) — ImageView 가 세우고 statusbar 가 활성 탭 경로로 읽는다 (rename·삭제·창 이동 정리는 docs·hex·folderView 와 함께 — 경로 키 맵 목록 pathMaps 를 세 함수가 공유). 문서(docs)는 탭과 분리 — 같은 파일을 여러 탭이 공유한다. 그룹 목록(groups)은 flat 이고 화면 배치는 별도의 행/열 중첩 트리(layout)가 담당 — 순회 로직은 flat 목록만 알면 된다. 탭 자리·활성 규칙은 VS Code 기본값 (ticket tab-open-next-mru-close): 자리를 지정하지 않는 열기(openFile·openDiff·openHex·openUrl·openHtmlPreview·openFolderTab·openTerminalTab·acceptTab 의 index 없음)는 활성 탭 바로 오른쪽에 넣고(openPositioning right — preview 교체는 그 자리 유지, index 를 받는 드래그·핸드오프 경로는 그대로), 그룹마다 MRU(EditorGroup.mru, 앞이 최근)를 두어 활성화(activate 헬퍼 — activeTabId 직접 대입은 이 헬퍼로만)마다 앞으로 올리고, 활성 탭을 닫으면(takeTab) 이웃이 아니라 MRU 다음 탭이 활성이 된다(focusRecentEditorAfterClose — MRU 가 비면 종전 이웃 규칙). MRU 는 스냅샷에 실려 창 이동·워크스페이스 복원 뒤에도 유지되고, restore 가 터미널·없는 id 를 걷어낸다. 외부 삭제된 열린 파일은 orphaned 집합으로 표시(탭 유지 — VS Code closeOnFileDelete=false)하고 저장이 부활시킨다. 클라이언트 설정 파일(configfiles 의 superlite:/ 가상 경로)은 문서·탭·dirty·저장 흐름을 그대로 쓰되 IO 만 갈아 끼운다 — readDoc/writeDoc 이 isConfigPath 면 데몬 readFile/writeFile 대신 readConfig/writeConfig(relay HTTP), etag '' 로 충돌 검사 없음, 탭 라벨은 configLabel, 읽기 전용(configReadOnly)이면 Doc.readOnly (ticket config-editors). 세션별 팩토리(createEditors) + 활성 세션 전달 shim. monaco 훅 슬롯(applyExternalEdit·disposeModels)은 세션 공용 모듈 슬롯 — 훅은 UI 능력이지 세션 상태가 아니다
+role: 탭·그룹·문서 상태와 열기/저장/충돌 처리. 탭의 카드 묶음(Tab.cards — addCard 참조)은 그룹과 같은 TabHolder 모양이라 탭 순회가 holders() 로 그룹·카드 목록을 함께 돈다. 열 수 없는 파일(크기 초과·이진)도 탭은 열린다 — doc.unopenable 에 사유를 실어 UI 가 편집기 대신 안내 화면을 띄운다 (content 는 '' 고정이라 dirty·저장 경로가 자연히 막힌다). 이미지·PDF 확장자(readsBase64)는 readFile encoding=base64 로 읽어 doc.image 에 싣는다 — UI 가 편집기 대신 이미지·PDF 뷰어를 띄우고(어느 쪽인지는 확장자), content '' 고정은 unopenable 과 같다 (크기 상한 초과는 이미지도 unopenable(large) 안내). 이미지 뷰어의 해상도·배율 상태는 path 키 imageView 맵 (배율은 'fit' 또는 원본 대비 숫자 — 휠 줌) — ImageView 가 세우고 statusbar 가 활성 탭 경로로 읽는다 (rename·삭제·창 이동 정리는 docs·hex·folderView 와 함께 — 경로 키 맵 목록 pathMaps 를 세 함수가 공유). 문서(docs)는 탭과 분리 — 같은 파일을 여러 탭이 공유한다. 그룹 목록(groups)은 flat 이고 화면 배치는 별도의 행/열 중첩 트리(layout)가 담당 — 순회 로직은 flat 목록만 알면 된다. 탭 자리·활성 규칙은 VS Code 기본값 (ticket tab-open-next-mru-close): 자리를 지정하지 않는 열기(openFile·openDiff·openHex·openUrl·openHtmlPreview·openFolderTab·openTerminalTab·acceptTab 의 index 없음)는 활성 탭 바로 오른쪽에 넣고(openPositioning right — preview 교체는 그 자리 유지, index 를 받는 드래그·핸드오프 경로는 그대로), 그룹마다 MRU(EditorGroup.mru, 앞이 최근)를 두어 활성화(activate 헬퍼 — activeTabId 직접 대입은 이 헬퍼로만)마다 앞으로 올리고, 활성 탭을 닫으면(takeTab) 이웃이 아니라 MRU 다음 탭이 활성이 된다(focusRecentEditorAfterClose — MRU 가 비면 종전 이웃 규칙). MRU 는 스냅샷에 실려 창 이동·워크스페이스 복원 뒤에도 유지되고, restore 가 터미널·없는 id 를 걷어낸다. 외부 삭제된 열린 파일은 orphaned 집합으로 표시(탭 유지 — VS Code closeOnFileDelete=false)하고 저장이 부활시킨다. 클라이언트 설정 파일(configfiles 의 superlite:/ 가상 경로)은 문서·탭·dirty·저장 흐름을 그대로 쓰되 IO 만 갈아 끼운다 — readDoc/writeDoc 이 isConfigPath 면 데몬 readFile/writeFile 대신 readConfig/writeConfig(relay HTTP), etag '' 로 충돌 검사 없음, 탭 라벨은 configLabel, 읽기 전용(configReadOnly)이면 Doc.readOnly (ticket config-editors). 세션별 팩토리(createEditors) + 활성 세션 전달 shim. monaco 훅 슬롯(applyExternalEdit·disposeModels)은 세션 공용 모듈 슬롯 — 훅은 UI 능력이지 세션 상태가 아니다
 
 export type FileTab
 export type DiffTab
@@ -276,6 +276,12 @@ export fn closePathTabs(path) {
 }
 export fn imageMime(path) -> mime? {
   role: 이미지 뷰어로 여는 확장자 판별 (확장자 → MIME, 아니면 null) — VS Code 내장 Media Preview 세트(png·jpg·jpeg·gif·webp·bmp·ico·avif). svg 는 VS Code 기본대로 텍스트. 순수 함수, 세션 무관
+}
+export fn isPdf(path) -> Bool {
+  role: PDF 뷰어 대상 확장자(.pdf) 판별 (ticket viewer-pdf) — 순수 함수, 세션 무관
+}
+export fn readsBase64(path) -> Bool {
+  role: readFile encoding=base64 로 읽어 doc.image 에 싣는 뷰어 대상(이미지·PDF) 판별 — ensureDoc·외부 변경 재로드(watch)·reloadDocFromDisk 가 공유. 이진 판별(binary unopenable)을 타지 않고 크기 상한(large)만 공유한다
 }
 export fn isHtml(path) -> Bool {
   role: HTML 프리뷰 대상 확장자(.html·.htm) 판별 — 순수 함수, 세션 무관

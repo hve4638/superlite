@@ -13,7 +13,7 @@ import { reactive } from '@vue/reactivity';
 import type { ConnectStage, FsChange, ThinBackend } from '../backend/types';
 import { ctx, viewOf } from './ctx';
 import { promptDaemonClean } from './daemon';
-import { type createEditors, imageMime } from './editors';
+import { type createEditors, readsBase64 } from './editors';
 import { type createFiles, parentOf } from './files';
 import { notify } from './notifications';
 import { createBus } from './eventBus';
@@ -74,8 +74,8 @@ export function createWatch(
         continue;
       }
       const issuedSaved = doc.savedContent;
-      // 이미지 문서는 base64 로 재로드 — 텍스트로 읽으면 binary unopenable 로 오판된다
-      const opts = imageMime(path) !== null ? { encoding: 'base64' as const } : undefined;
+      // 이미지·PDF 문서는 base64 로 재로드 — 텍스트로 읽으면 binary unopenable 로 오판된다
+      const opts = readsBase64(path) ? { encoding: 'base64' as const } : undefined;
       swallow(backend.readFile(path, opts).then((r) => {
         // 읽혔다 = 디스크에 있다 (삭제 이벤트가 가짜였거나 재생성됨 — VS Code 의 재검증과 동일)
         setOrphaned(path, false);

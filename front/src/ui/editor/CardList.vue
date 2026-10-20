@@ -419,7 +419,7 @@ function onListMenu(e: MouseEvent): void {
   if ((e.target as HTMLElement).closest('[data-card],[data-head]')) return;
   e.preventDefault();
   openContextMenu(e.clientX, e.clientY, [
-    { label: 'New Terminal Card', run: () => void scope.ctx.terminals.createTerminal({ groupId: props.groupId, host: props.tab.id }) },
+    { label: 'New Terminal Card', keybinding: 'Alt+N', run: () => void scope.ctx.terminals.createTerminal({ groupId: props.groupId, host: props.tab.id }) },
   ]);
 }
 

@@ -341,7 +341,7 @@ export interface Doc {
   /** 열 수 없는 사유(크기 초과·이진) — 있으면 편집기 대신 안내 화면이 뜨고 content 는 '' 다.
    *  '' === '' 라 dirty 가 될 수 없어 저장 경로는 자연히 막힌다 */
   unopenable?: Unopenable;
-  /** 이미지 문서의 base64 데이터 — 있으면 편집기 대신 이미지 뷰어가 뜬다.
+  /** 이미지·PDF 문서의 base64 데이터 — 있으면 편집기 대신 이미지·PDF 뷰어가 뜬다 (어느 쪽인지는 확장자).
    *  content 는 unopenable 과 같은 '' 고정이라 dirty·저장 경로가 자연히 막힌다 */
   image?: string;
   /** 읽기 전용 — 편집기가 readOnly 로 열어 dirty 가 생기지 않는다 (내장 default tmux 프로필, configfiles) */
@@ -437,6 +437,16 @@ export function imageMime(path: string): string | null {
   // dot<=0 제외 — 확장자 없는 파일·dotfile(.png 같은 이름)은 이미지가 아니다
   if (dot <= 0) return null;
   return IMAGE_MIMES[name.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+/** PDF 뷰어 대상 판별 (ticket viewer-pdf) — 순수 함수, 세션 무관 */
+export function isPdf(path: string): boolean {
+  return /\.pdf$/i.test(path);
+}
+
+/** base64 로 읽어 doc.image 에 담는 뷰어 대상 (이미지·PDF) — 이진 판별(binary unopenable)을 타지 않는다 */
+export function readsBase64(path: string): boolean {
+  return imageMime(path) !== null || isPdf(path);
 }
 
 /** HTML 프리뷰 대상 판별 — 순수 함수, 세션 무관 */
@@ -1225,9 +1235,9 @@ export function createEditors(backend: ThinBackend) {
   async function ensureDoc(path: string): Promise<Doc> {
     let doc = editors.docs.get(path);
     if (!doc) {
-      // 이미지 확장자는 base64 로 읽는다 — 이진 판별(binary unopenable)을 타지 않고
+      // 이미지·PDF 확장자는 base64 로 읽는다 — 이진 판별(binary unopenable)을 타지 않고
       // 크기 상한(large)만 공유한다
-      const image = imageMime(path) !== null;
+      const image = readsBase64(path);
       const r = await readDoc(path, image ? { encoding: 'base64' } : undefined);
       doc = r.unopenable !== undefined
         ? { content: '', savedContent: '', etag: r.etag, unopenable: r.unopenable }
@@ -2137,9 +2147,9 @@ export function createEditors(backend: ThinBackend) {
     // 외부 변경으로 열 수 없게(텍스트→이진·크기 초과) 되거나 반대로 돌아올 수 있다 —
     // 사유를 최신화하고, unopenable 쪽 내용은 '' 로 수렴시킨다 (안내 화면이 대신 뜬다)
     doc.unopenable = r.unopenable;
-    // 이미지 문서 — content 는 '' 고정이라 base64 만 갱신하면 뷰어가 반응한다
-    // (watch 가 이미지 경로를 encoding=base64 로 읽어 왔다는 전제. large 전이 시 비운다)
-    if (imageMime(path) !== null) {
+    // 이미지·PDF 문서 — content 는 '' 고정이라 base64 만 갱신하면 뷰어가 반응한다
+    // (watch 가 이 경로를 encoding=base64 로 읽어 왔다는 전제. large 전이 시 비운다)
+    if (readsBase64(path)) {
       doc.image = r.unopenable !== undefined ? undefined : r.content;
       return;
     }

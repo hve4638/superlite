@@ -47,3 +47,25 @@ build.
   https://github.com/markdown-it/uc.micro/blob/master/LICENSE.txt
 - entities — BSD 2-Clause License. Copyright (c) Felix Böhm.
   https://github.com/fb55/entities/blob/main/LICENSE
+
+## PDF.js (npm `pdfjs-dist`, bundled into the front build)
+
+The PDF viewer (`front/src/ui/editor/PdfJsView.vue`) renders with pdfjs-dist 6
+(the library, its worker and the `web/pdf_viewer` components and stylesheet),
+which are bundled into the front build as a separate chunk.
+
+- PDF.js — Apache License 2.0. Copyright Mozilla Foundation.
+  https://github.com/mozilla/pdf.js/blob/master/LICENSE
+
+The viewer also bundles these pdfjs-dist resources, fetched only when a document
+needs them (license texts ship in the pdfjs-dist package next to each file):
+
+- Adobe CMaps (`cmaps/*.bcmap`, for fonts not embedded in the PDF) — BSD
+  3-Clause License. Copyright 1990-2009 Adobe Systems Incorporated.
+- OpenJPEG (`wasm/openjpeg*`, JPEG 2000 images) — BSD 2-Clause License.
+  Copyright (c) 2002-2014 Universite catholique de Louvain (UCL), Belgium and
+  other contributors; pdf.js glue Copyright (c) 2024 Mozilla Foundation.
+- PDFium JBIG2 decoder (`wasm/jbig2*`, JBIG2 images) — BSD 3-Clause License.
+  Copyright 2014 The PDFium Authors; pdf.js glue Apache License 2.0.
+- qcms (`wasm/qcms_bg.wasm`, ICC color profiles) — MIT License. Copyright (C)
+  2009-2024 Mozilla Corporation, Copyright (C) 1998-2007 Marti Maria.

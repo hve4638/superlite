@@ -2,7 +2,7 @@
 import { ref, watch } from 'vue';
 import type { DirEntry } from '../../backend/types';
 import { fmtMB } from './folderFmt';
-import { imageMime } from '../../model/editors';
+import { imageMime, isPdf } from '../../model/editors';
 import { useSessionScope } from './sessionScope';
 import FolderColumn from './FolderColumn.vue';
 import HexView from './HexView.vue';
@@ -40,7 +40,8 @@ watch(
       preview.value = null;
       return;
     }
-    const doc = editors.docs.get(path);
+    // PDF 는 미리보기 대상이 아니다 — 열린 PDF 문서의 doc.image(base64)를 이미지로 그리지 않고 읽기 경로(이진 → hex)로 보낸다
+    const doc = isPdf(path) ? undefined : editors.docs.get(path);
     if (doc?.image !== undefined) {
       preview.value = { kind: 'image', data: doc.image };
       return;

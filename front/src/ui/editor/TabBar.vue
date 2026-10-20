@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { cardBarShown, cardsOf, isHtml, isMarkdown, reloadPreview, tabTitle } from '../../model/editors';
+import { cardBarShown, cardsOf, isHtml, isMarkdown, isPdf, reloadPreview, tabTitle } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
 import { DND_EDITOR, deferOpenUntilMirror, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
@@ -60,6 +60,11 @@ const htmlActive = computed(() => {
 const previewActive = computed(() => {
   const t = activeOf();
   return t && t.kind === 'preview' ? t : null;
+});
+// PDF 뷰어 탭이면 수동 Reload (ticket viewer-pdf — 자동 갱신이 기본 off 라 반드시 함께 둔다)
+const pdfActive = computed(() => {
+  const t = activeOf();
+  return t && t.kind === 'file' && isPdf(t.path) ? t : null;
 });
 // 비교 탭(두 파일 diff)이면 좌우 바꾸기 아이콘 (ticket explorer-compare-selected)
 const compareActive = computed(() => {
@@ -177,7 +182,7 @@ function onTabContextMenu(e: MouseEvent, tab: Tab): void {
     { separator: true },
     { label: 'Rename', enabled: fixed(tab) === false, run: () => { renaming.value = tab.id; } },
     { separator: true },
-    { label: 'New Terminal Card', enabled: fixed(tab) === false, run: () => void createTerminal({ groupId: props.group.id, host: tab.id }) },
+    { label: 'New Terminal Card', keybinding: 'Alt+N', enabled: fixed(tab) === false, run: () => void createTerminal({ groupId: props.group.id, host: tab.id }) },
     { label: cardBarShown(tab) ? 'Hide Card Bar' : 'Show Card Bar', keybinding: 'Alt+C', enabled: fixed(tab) === false, run: () => toggleCardBar(props.group.id, tab.id) },
   ]);
 }
@@ -420,6 +425,9 @@ function onForeignDrop(e: DragEvent) {
       </span>
       <span v-if="htmlActive" class="group-action" title="Open Preview (Ctrl+Shift+V)" @click="toggleHtmlPreview(group.id, htmlActive)">
         <span class="codicon codicon-open-preview" />
+      </span>
+      <span v-if="pdfActive" class="group-action" title="Reload" @click="reloadPreview(pdfActive.path)">
+        <span class="codicon codicon-refresh" />
       </span>
       <template v-if="previewActive">
         <span class="group-action" title="Reload Preview" @click="reloadPreview(previewActive.path)">

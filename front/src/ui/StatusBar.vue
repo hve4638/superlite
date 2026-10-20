@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, activeLeaf, base64Bytes, changeEol, editorView, editors, eolOf, indentOf, sessionEol, setEditorZoom, isHtml, toggleViewerAutoReload, viewerAutoReload, type Eol } from '../model/editors';
+import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, activeLeaf, base64Bytes, changeEol, editorView, editors, eolOf, indentOf, sessionEol, setEditorZoom, isHtml, isPdf, toggleViewerAutoReload, viewerAutoReload, type Eol } from '../model/editors';
 import { languageLabel } from '../model/languages';
 import { activeRepo } from '../model/scm';
 import { transfer } from '../model/transfer';
@@ -107,7 +107,7 @@ const image = computed(() => {
   if (!t || viewerTab.value) return null;
   const data = editors.docs.get(t.path)?.image;
   if (data === undefined) return null;
-  return { view: editors.imageView.get(t.path), size: base64Bytes(data) };
+  return { view: editors.imageView.get(t.path), size: base64Bytes(data), pdf: isPdf(t.path) };
 });
 // hex 탭은 바이트 수만 — 로드 전이면 null (텍스트 항목도 이미지 항목도 아니다)
 const hexSize = computed(() => {
@@ -272,7 +272,19 @@ function fmtSize(bytes: number): string {
       </div>
     </div>
     <div class="statusbar-right">
-      <template v-if="fileTab && image">
+      <!-- PDF 뷰어 탭 — 크기와 자동 갱신 토글 (ticket viewer-pdf, 기본 off). 페이지·배율은 뷰어 툴바 몫 -->
+      <template v-if="fileTab && image?.pdf">
+        <div class="statusbar-item"><span>{{ fmtSize(image.size) }}</span></div>
+        <div
+          class="statusbar-item"
+          :title="viewerAutoReload.pdf ? 'Auto Reload is on — click to turn off' : 'Auto Reload is off — click to turn on'"
+          @click="toggleViewerAutoReload('pdf')"
+        >
+          <span class="codicon" :class="viewerAutoReload.pdf ? 'codicon-sync' : 'codicon-sync-ignored'" />
+          <span>Auto Reload: {{ viewerAutoReload.pdf ? 'On' : 'Off' }}</span>
+        </div>
+      </template>
+      <template v-else-if="fileTab && image">
         <div v-if="image.view" class="statusbar-item">
           <span>{{ image.view.w }}x{{ image.view.h }}</span>
         </div>
