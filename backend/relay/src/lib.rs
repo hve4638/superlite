@@ -49,6 +49,8 @@ mod remote;
 mod rplugins;
 // 플러그인 main 런타임의 node 설치 (/runtime/node, ticket plugin-main-renderer 2단계)
 mod noderun;
+// LLM 모델 연결 (/llm/key·/llm/chat) — 키는 이 머신의 OS 자격 증명 저장소(없으면 메모리), 요청도 relay 가 보낸다 (ticket llm-model-config)
+mod llm;
 
 #[cfg(unix)]
 type DaemonStream = tokio::net::UnixStream;
@@ -168,6 +170,8 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/version", get(version_handler))
         .route("/github/oauth", axum::routing::post(github_oauth_handler))
         .route("/git/credentials", get(git_credentials_get).post(git_credentials_post))
+        .route("/llm/key", get(llm_key_get).post(llm_key_post))
+        .route("/llm/chat", axum::routing::post(llm_chat_post))
         .route("/nvim", get(nvim::nvim_handler))
         // 위 라우트 전부에 건다 (dist 정적 서빙은 밖) — 새 라우트도 이 줄 위에 두면 자동으로 든다
         .route_layer(axum::middleware::from_fn_with_state(state.clone(), cookie_origin_guard));
@@ -1397,6 +1401,55 @@ async fn git_credentials_post(
     cors(match result {
         Ok(v) => Json(v).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    })
+}
+
+/// GET /llm/key — 키 저장 상태 {keychain, stored} (원문 없음)
+async fn llm_key_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    cors(Json(llm::status().await).into_response())
+}
+
+/// POST /llm/key?action=set (본문 = 키, text/plain — preflight 없음) / ?action=delete. set 응답 {stored}
+async fn llm_key_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let result = match query.get("action").map(String::as_str) {
+        Some("set") => llm::set_key(body).await,
+        Some("delete") => llm::delete_key().await.map(|_| json!(null)),
+        _ => return cors((StatusCode::BAD_REQUEST, "action 은 set 또는 delete").into_response()),
+    };
+    cors(match result {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    })
+}
+
+/// POST /llm/chat (본문 = {messages} JSON 을 text/plain 으로 — preflight 없음) → 공급자 응답 JSON. 주소·모델은 settings.json
+async fn llm_chat_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    cors(match llm::chat(&body).await {
+        Ok(v) => Json(v).into_response(),
+        Err((code, e)) => (StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY), e).into_response(),
     })
 }
 

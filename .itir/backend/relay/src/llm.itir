@@ -1,0 +1,19 @@
+import { read_settings } from './conf'
+
+role: LLM 모델 연결 (ticket llm-model-config, 사용자 확정 2026-10-19) — 사용자가 정한 OpenAI 호환 Chat Completions 끝점 하나에 이 relay 가 요청한다. 주소·모델 이름은 settings.json 의 llm 칸(비밀 아님), API 키는 이 머신(relay 가 도는 사용자 PC, 웹 모드는 superlite 서버)의 OS 자격 증명 저장소(keyring, service <SLUG>-llm)에. 저장소가 없으면 파일에 쓰지 않고 이 프로세스 메모리에만 둔다 — relay 가 다시 뜨면 지워진다 (사용자 결정: 평문 파일 금지, gitcred 의 파일 강등과 다르다). 키는 어느 응답에도 실리지 않고, 요청 주소도 요청자가 아니라 settings.json 에서 읽는다. 원격 세션도 이 relay 가 보내므로 키가 원격 머신에 가지 않는다. 스트리밍 없음. ponytail: 설정 하나
+
+fn status() -> Value {
+  role: 저장 상태 — keychain(저장소 사용 가능)·stored(keychain·memory·null), 키 원문 없음
+}
+fn set_key(secret) -> Value {
+  role: 키체인에 먼저, 실패하면 메모리에. 빈 값(공백 제거 후)은 지우기. 반환 {stored}
+}
+fn delete_key() {
+  role: 메모리·키체인 둘 다 지운다
+}
+fn target(settings) -> target {
+  role: settings.json 원문의 llm.url·llm.model — 빈 값은 사유 문장으로 거부, 주소 끝이 /chat/completions 가 아니면 붙인다
+}
+fn chat(body) -> Value {
+  role: 본문의 messages(배열 필수)와 설정의 model 로 POST, 키가 있으면 Bearer (없으면 그대로 — 인증 없는 로컬 서버). 접속 30초·전체 300초. 실패는 (상태, 사유): 본문 오류 400, 설정 빈 값 400, 접속 실패·공급자 비 2xx(상태 + 본문 앞 500자)·JSON 아님 502. 성공은 공급자 응답 JSON 그대로
+}

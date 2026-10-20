@@ -14,7 +14,7 @@
  * 모듈 최상위 부작용 없음 — initPluginRenderer 는 host.ts 끝에서 부른다 (메모 plugin-module-cycle-tdz)
  */
 import { toRaw, watch } from '@vue/reactivity';
-import type { PluginApi, PluginFolder, PluginViewCtx, PluginViewDef, SidebarItem } from '../../../plugin-api';
+import type { LlmChatOptions, PluginApi, PluginFolder, PluginViewCtx, PluginViewDef, SidebarItem } from '../../../plugin-api';
 import type { ThinBackend } from '../backend/types';
 import { PluginFrame } from './pluginFrame';
 import { createApi, dropRegistrations, fileText, instanceKey, plugins, recordOf, sessionFor, type PluginRecord } from './plugin';
@@ -23,6 +23,7 @@ import { notifyFromPlugin, viewRegistry } from './pluginViews';
 import { CODE_KEYS, keybindingChords, registerCommand, runKeybinding } from './commands';
 import { errText, notify } from './notifications';
 import { tauri } from './tauri';
+import { chat } from './llm';
 
 type Fn = (...args: unknown[]) => unknown;
 type Hear = (message: unknown, from?: unknown) => unknown;
@@ -40,6 +41,8 @@ interface Instance {
   /** renderer 의 views.onMessage */
   hears: Set<Hear>;
   views: Set<ViewSlot>;
+  /** createApi(rec) — 화면 ctx 의 storage·settings·views.open·verbs.run·events 도 이것 (renderer 와 같다) */
+  api: PluginApi;
 }
 
 /** 인스턴스 키 → 켜진 renderer·화면 */
@@ -83,18 +86,30 @@ function mainCall(rec: PluginRecord, iface: unknown, method: unknown, args: unkn
   return be.mainCall(rec.id, String(iface), String(method), args);
 }
 
-function rendererCalls(rec: PluginRecord, inst: Instance, api: PluginApi): Map<string, Fn> {
-  const m = new Map<string, Fn>();
+/** storage·settings·views.open·verbs.run·events — renderer 와 화면이 같은 것을 받는다. storage·settings 값은 그 머신 (mainData) */
+function sharedCalls(m: Map<string, Fn>, rec: PluginRecord, api: PluginApi): void {
   const data = (area: 'storage' | 'settings', op: 'get' | 'set', key: unknown, value?: unknown): Promise<unknown> => {
     const be = backendOf(rec);
     if (!be.mainData) throw new Error('this session cannot reach plugin data');
     return be.mainData(rec.id, area, op, String(key), value);
   };
+  put(m, 'events', api.events, ['on']);
+  put(m, 'views', api.views, ['open']);
+  m.set('settings.get', async (key) => (await data('settings', 'get', key)) ?? undefined);
+  m.set('settings.onChange', (fn) => onMainSettingChange(rec.key, fn as (key: string, value: unknown) => void));
+  m.set('storage.get', async (key) => (await data('storage', 'get', key)) ?? undefined);
+  m.set('storage.set', async (key, value) => void (await data('storage', 'set', key, value ?? null)));
+  put(m, 'verbs', api.verbs, ['run']);
+}
+
+function rendererCalls(rec: PluginRecord, inst: Instance): Map<string, Fn> {
+  const m = new Map<string, Fn>();
+  const api = inst.api;
+  sharedCalls(m, rec, api);
   m.set('notify', loose(api.notify));
   put(m, 'fs', api.fs, ['read', 'write', 'stat', 'readDir', 'search']);
   put(m, 'editor', api.editor, ['open', 'active', 'text']);
-  put(m, 'events', api.events, ['on']);
-  put(m, 'views', api.views, ['open', 'openFor']);
+  put(m, 'views', api.views, ['openFor', 'active']);
   m.set('views.post', (message, tabId) => {
     // 내려가는 중인 화면에 보낸 것은 거부된다 — 버린다
     for (const v of inst.views) if (tabId === undefined || tabId === null || v.tabId === tabId) for (const h of v.hears) void Promise.resolve(h(message)).catch(() => {});
@@ -109,11 +124,6 @@ function rendererCalls(rec: PluginRecord, inst: Instance, api: PluginApi): Map<s
     api.sidebar.register(String(id), item as SidebarItem);
   });
   put(m, 'sidebar', api.sidebar, ['setBadge']);
-  m.set('settings.get', async (key) => (await data('settings', 'get', key)) ?? undefined);
-  m.set('settings.onChange', (fn) => onMainSettingChange(rec.key, fn as (key: string, value: unknown) => void));
-  m.set('storage.get', async (key) => (await data('storage', 'get', key)) ?? undefined);
-  m.set('storage.set', async (key, value) => void (await data('storage', 'set', key, value ?? null)));
-  put(m, 'verbs', api.verbs, ['run']);
   put(m, 'apps', api.apps, ['start', 'stop', 'list', 'connect']);
   put(m, 'services', api.services, ['start', 'stop', 'list', 'send', 'connect', 'open', 'onMessage']);
   put(m, 'proc', api.proc, ['run']);
@@ -122,6 +132,7 @@ function rendererCalls(rec: PluginRecord, inst: Instance, api: PluginApi): Map<s
   m.set('platform', loose(api.platform));
   m.set('expose', loose(api.expose));
   m.set('main.call', (iface, method, ...args) => mainCall(rec, iface, method, args));
+  m.set('llm.experiment.chat', loose(api.llm.experiment.chat));
   return m;
 }
 
@@ -161,10 +172,10 @@ function failed(rec: PluginRecord, e: unknown): void {
 }
 
 async function start(rec: PluginRecord): Promise<void> {
-  const inst: Instance = { rec, frame: null, hears: new Set(), views: new Set() };
-  instances.set(rec.key, inst);
   // createApi 는 레코드를 남긴다 — 화면 ctx(viewSessionApi)가 그것으로 세션을 고른다
   const api = createApi(rec);
+  const inst: Instance = { rec, frame: null, hears: new Set(), views: new Set(), api };
+  instances.set(rec.key, inst);
   rec.rendererError = undefined;
   const reg = new Map<string, PluginViewDef>();
   for (const v of rec.manifest.views ?? []) {
@@ -189,7 +200,7 @@ async function start(rec: PluginRecord): Promise<void> {
   }
   if (instances.get(rec.key) !== inst) return;
   const frame = new PluginFrame({
-    kind: 'renderer', entry, code, calls: rendererCalls(rec, inst, api), values: () => ({ folder: { path: api.folder.path } }),
+    kind: 'renderer', entry, code, calls: rendererCalls(rec, inst), values: () => ({ folder: { path: api.folder.path } }),
     chords: keybindingChords(), codeKeys: CODE_KEYS,
   }, hiddenHost());
   inst.frame = frame;
@@ -257,6 +268,7 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
   const code = await entryText(rec, entry);
   const slot: ViewSlot = { tabId: ctx.tabId, viewId, hears: new Set() };
   const m = new Map<string, Fn>();
+  sharedCalls(m, rec, inst.api);
   put(m, 'fs', ctx.fs, ['read', 'write', 'stat', 'readDir', 'search']);
   put(m, 'proc', ctx.proc, ['run']);
   put(m, 'services', ctx.services, ['start', 'stop', 'list', 'send', 'connect', 'open', 'onMessage']);
@@ -266,6 +278,7 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
   if (ctx.shared !== null) put(m, 'shared', ctx.shared, ['get', 'all', 'set', 'on']);
   m.set('notify', (severity, message, action, opts) => notifyFromPlugin(rec.id, severity as never, String(message), action as never, opts as never));
   m.set('main.call', (iface, method, ...args) => mainCall(rec, iface, method, args));
+  m.set('llm.experiment.chat', (input, opts) => chat(input as string, opts as LlmChatOptions | undefined));
   m.set('post', (message) => {
     for (const h of inst.hears) void Promise.resolve(h(message, { tabId: ctx.tabId, viewId, slot: ctx.slot })).catch(() => {});
   });

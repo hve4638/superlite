@@ -1,0 +1,8 @@
+{
+  "id": "llm-hello-v2",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "views": [{ "id": "chat", "entry": "chat.js", "title": "LLM Hello v2", "icon": "sparkle" }]
+}

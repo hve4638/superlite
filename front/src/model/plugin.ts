@@ -31,6 +31,7 @@ import { subWindow } from './window';
 import { backendApiUrl } from './host';
 import { dismissNotification, errText, notify, notifyWithId } from './notifications';
 import { settings } from './settings';
+import { chat } from './llm';
 
 export type PluginStatus = 'active' | 'waiting' | 'disabled' | 'error';
 /** 플러그인 유형 (매니페스트 type) — ui 는 이 PC 에 설치하고 모든 세션, workspace 는 세션 머신에 설치하고 그 머신의 세션에서만 */
@@ -808,6 +809,7 @@ export function createApi(rec: PluginRecord): PluginApi {
     apps: createAppsApi(rec),
     commands: createCommandsApi(rec),
     expose: createExpose(rec),
+    llm: { experiment: { chat } },
   };
 }
 

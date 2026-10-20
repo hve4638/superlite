@@ -436,6 +436,19 @@ export function createViewsApi(rec: PluginRecord): PluginViews {
       openView(rec.id, id, state, opts, at, others);
     },
     openFor: openViewFor,
+    active() {
+      const at = activeCtx.value;
+      if (at === null || !inScope(rec.key, at)) return null;
+      const { groups, activeGroupId } = at.editors.editors;
+      const g = groups.find((x) => x.id === activeGroupId);
+      let t: Tab | undefined = g?.tabs.find((x) => x.id === g.activeTabId);
+      if (t?.kind === 'deck') {
+        const cards = t.cards;
+        t = cards.tabs.find((x) => x.id === cards.activeTabId);
+      }
+      if (t?.kind !== 'plugin' || t.pluginId !== rec.id) return null;
+      return { tabId: t.id, viewId: t.viewId, card: at.decks.sidOf(t) ?? t.id, state: t.state };
+    },
   };
 }
 

@@ -9,6 +9,8 @@ import { inApp } from '../../model/window';
 import { loadPlugins, pluginsEnabled } from '../../model/plugin';
 import { pluginSettingValue, setEntrySetting, visibleSettingsSections, type PluginSettingsEntry } from '../../model/pluginViews';
 import type { SettingItem } from '../../../../plugin-api';
+import { llmKey, refreshLlmKey, setLlmKey } from '../../model/llm';
+import { errText, notify } from '../../model/notifications';
 
 const enabled = settingsEnabled();
 
@@ -56,6 +58,26 @@ function setDevFolders(e: Event): void {
   settings.plugins.devFolders = (e.target as HTMLTextAreaElement).value.split('\n').map((l) => l.trim()).filter((l) => l !== '');
   void saveSettings().then(loadPlugins);
 }
+
+// LLM 모델 (ticket llm-model-config) — 주소·모델은 settings.json, 키는 relay 의 OS 자격 증명 저장소(없으면 relay 메모리). 키 칸은
+// 쓰기 전용 — 저장한 키를 다시 보여 주지 않고 저장 자리만 알린다
+if (enabled) void refreshLlmKey().catch(() => {});
+function setLlm(key: 'url' | 'model', e: Event): void {
+  settings.llm[key] = (e.target as HTMLInputElement).value.trim();
+  void saveSettings();
+}
+async function saveLlmKey(e: Event): Promise<void> {
+  const el = e.target as HTMLInputElement;
+  try {
+    await setLlmKey(el.value);
+    el.value = '';
+  } catch (err) {
+    notify('error', `Failed to save the API key: ${errText(err)}`);
+  }
+}
+const llmKeyText = computed(() => llmKey.stored === 'keychain' ? 'Stored in the OS credential store.'
+  : llmKey.stored === 'memory' ? 'Stored in memory only: this machine has no OS credential store, so enter the key again after superlite restarts.'
+  : 'Not set.');
 
 // 플러그인 설정 절 (api.settings.register, ticket plugin-views) — 항목 type 별 입력, 값은 plugin-storage 의 $settings
 function pluginValue(entry: PluginSettingsEntry, it: SettingItem): string | number | boolean {
@@ -142,6 +164,34 @@ function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): 
         <label v-for="l in languages" :key="l.id">
           <input type="checkbox" :checked="settings.wordWrap[l.id] === true" @change="setWrap(l.id, $event)">
           <span>{{ l.label }}</span>
+        </label>
+      </div>
+    </section>
+
+    <section v-if="enabled">
+      <h2>AI Model</h2>
+      <p class="desc">
+        An OpenAI-compatible Chat Completions endpoint that plugins can ask (experimental). Requests are sent from this
+        machine, also for remote sessions, and the API key never leaves it.
+      </p>
+      <div class="plugin-items">
+        <label class="plugin-item">
+          <span class="plugin-item-label">URL</span>
+          <input class="text" type="text" :value="settings.llm.url" spellcheck="false" placeholder="https://api.openai.com/v1" @change="setLlm('url', $event)">
+          <span class="hint">/chat/completions is added unless the URL already ends with it.</span>
+        </label>
+        <label class="plugin-item">
+          <span class="plugin-item-label">Model</span>
+          <input class="text" type="text" :value="settings.llm.model" spellcheck="false" placeholder="gpt-4o-mini" @change="setLlm('model', $event)">
+        </label>
+        <label class="plugin-item">
+          <span class="plugin-item-label">API Key</span>
+          <input class="text" type="password" autocomplete="off" spellcheck="false" :placeholder="llmKey.stored ? 'Enter a new key to replace it' : ''" @change="saveLlmKey($event)">
+          <span class="hint">
+            {{ llmKeyText }}
+            <a v-if="llmKey.stored" class="link" @click="setLlmKey('').catch((err) => notify('error', `Failed to clear the API key: ${errText(err)}`))">Clear</a>
+          </span>
+          <span v-if="llmKey.loaded && !llmKey.keychain && !llmKey.stored" class="hint">This machine has no OS credential store, so a key is kept in memory only.</span>
         </label>
       </div>
     </section>

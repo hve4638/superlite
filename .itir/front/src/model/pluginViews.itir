@@ -74,7 +74,7 @@ export fn notifyFromPlugin(pluginId, severity, message, action?, opts?) {
   role: api.notify — opts.card 가 살아 있는 탭·카드면 그 알림 센터에 항목으로(제목 pluginId, action 은 primary 버튼), 아니면 토스트
 }
 export fn createViewsApi(rec) -> PluginViews {
-  role: api.views — register(id 형식 검사, 같은 id 는 교체 — 인스턴스 키 아래)·open(대상 세션은 위 규칙)·openFor
+  role: api.views — register(id 형식 검사, 같은 id 는 교체 — 인스턴스 키 아래)·open(대상 세션은 위 규칙)·openFor·active(활성 세션의 활성 그룹에 보이는 이 플러그인의 탭·카드, 덱이면 보이는 카드)
 }
 fn sessionWithOpener(ref) -> SessionCtx? {
   role: 이 창에서 그 요청자(tmux 터미널 또는 플러그인 탭·카드)가 든 세션 (views.open 의 opener·near)

@@ -10,6 +10,8 @@ superlite 플러그인 API 의 타입 선언. 런타임 코드는 없고 npm 에
 
 새 방식의 창 쪽 코드는 격리된 iframe(`sandbox="allow-scripts"`)에서 돈다. `renderer` 는 창마다 하나 돌며 명령·사이드바·인터페이스 공개를 맡고(`RendererApi`), 화면은 `views` 에 뷰마다 진입 파일을 적어 그 파일의 `mount(el, ctx)` 가 카드·탭·사이드바마다 따로 돈다(`ViewCtx`). 둘은 변수를 함께 쓰지 못해 `views.post`·`ctx.post` 로 주고받고, 짝 main 은 `main.call` 로 부른다. api 의 함수는 모두 Promise 를 돌려준다. 진입 파일은 번들된 ESM 한 파일이어야 한다(상대 import 와 `vue` import map 은 없다). form 제출, alert, 새 창, `navigator.clipboard`, localStorage 는 iframe 안에서 동작하지 않는다. 화면 안에 넣은 서비스 웹(`webUrl()`)도 같은 제약을 받는다(목록과 대신 쓸 것은 `index.d.ts` 의 새 방식 절). `template/main-hello/` 의 `renderer.js`·`card.js` 가 예시다.
 
+`api.llm.experiment.chat(input, { past })` 는 설정 › AI Model 에 적은 OpenAI 호환 모델에 묻는다. 실험 API 라 언제든 바뀐다. 돌려받은 결과를 `past` 로 다시 넣으면 대화가 이어진다. main 에는 없다. `template/llm-hello/`(기존 방식)와 `template/llm-hello-v2/`(새 방식 화면)가 예시다.
+
 타입을 쓰려면 플러그인의 package.json 에 이 폴더를 건다.
 
 ```json

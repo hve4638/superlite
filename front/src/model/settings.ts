@@ -30,6 +30,9 @@ export interface Settings {
   /** 메인 창 (ticket plugin-main-renderer) — 입력(키·포인터)이 afkMinutes 분 동안 없으면 이 창은 AFK 다. 데몬은 셸 동사·git 인증을
    *  받을 창을 고를 때 AFK 창을 맨 뒤로 미룬다 (고정·마지막 포커스인 창은 그대로) */
   mainWindow: { afkMinutes: number };
+  /** LLM 모델 (ticket llm-model-config) — OpenAI 호환 Chat Completions 주소(끝의 /chat/completions 는 relay 가 붙인다)와 모델 이름.
+   *  API 키는 여기 없다 — relay 가 OS 자격 증명 저장소에 둔다 (model/llm). relay 가 요청 때 이 파일에서 직접 읽는다 */
+  llm: { url: string; model: string };
 }
 export type RestoreWindows = 'none' | 'one' | 'all';
 export type HtmlOpen = 'preview' | 'source';
@@ -42,6 +45,7 @@ export const DEFAULTS: Settings = {
   plugins: { disabled: [], devFolders: [], viaThisPc: [] },
   gitAuth: { terminal: true },
   mainWindow: { afkMinutes: 30 },
+  llm: { url: '', model: '' },
 };
 
 function cloneDefaults(): Settings {
@@ -87,6 +91,8 @@ export function applySettingsText(text: string): void {
   settings.gitAuth = { terminal: typeof ga?.terminal === 'boolean' ? ga.terminal : d.gitAuth.terminal };
   const mw = (raw as { mainWindow?: { afkMinutes?: unknown } }).mainWindow?.afkMinutes;
   settings.mainWindow = { afkMinutes: typeof mw === 'number' && mw > 0 ? mw : d.mainWindow.afkMinutes };
+  const lm = (raw as { llm?: { url?: unknown; model?: unknown } }).llm;
+  settings.llm = { url: typeof lm?.url === 'string' ? lm.url : d.llm.url, model: typeof lm?.model === 'string' ? lm.model : d.llm.model };
 }
 
 /** 기본값과 다른 항목만 담은 JSON 원문 — 저장 형태 */

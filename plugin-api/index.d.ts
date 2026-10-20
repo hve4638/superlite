@@ -401,6 +401,17 @@ export interface PluginViews {
   /** files glob 이 path 에 맞는 뷰(어느 플러그인이든, 등록 순)를 탭으로 연다 — state {path}, key path. 대기(waiting) 플러그인 중
    *  activate 에 `file:<glob>` 이 맞는 것은 깨운 뒤 다시 찾는다. 맞는 뷰가 없으면 false */
   openFor(path: string): Promise<boolean>;
+  /** 이 창의 활성 그룹에 지금 보이는 이 플러그인의 탭·카드 — 활성 그룹의 활성 탭(덱이면 그 덱의 보이는 카드)이 이 플러그인의 뷰가
+   *  아니면 null. 세션은 활성 세션이다 (ticket plugin-v2-slcode-api (c) — "지금 보는 카드" 에 대한 명령) */
+  active(): ActiveView | null;
+}
+
+/** PluginViews.active — tabId·card·state 는 그 자리 PluginViewCtx 의 같은 이름과 같은 값 */
+export interface ActiveView {
+  tabId: string;
+  viewId: string;
+  card: string;
+  state: unknown;
 }
 
 export interface SidebarItem {
@@ -597,6 +608,34 @@ export interface PluginEvents {
   on<K extends Exclude<PluginEventKind, 'file.changed'>>(filter: PluginEventFilter<K> & { debounce?: undefined }, handler: (ev: PluginEventOf<K>) => void): () => void;
 }
 
+// ---- LLM (ticket llm-model-config, 사용자 확정 2026-10-19) — 실험 API. 정식이 아니라 다음 판에서 이름·꼴이 예고 없이 바뀔 수 있다.
+//      사용자가 설정(AI Model)에 적은 OpenAI 호환 Chat Completions 끝점 하나에 묻는다. 요청은 이 PC 의 superlite 가 보내고 API 키는
+//      플러그인에 보이지 않는다(주소도 플러그인이 정하지 않는다). 스트리밍 없음 — 답이 다 오면 돌려준다. 사용자 확인 없이 불린다
+
+export interface LlmMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+}
+/** chat 결과 — messages 는 이번 답까지 담은 대화 전체(JSON 값)라 다음 chat 의 past 로 넣으면 이어진다. 저장했다가 넣어도 된다 */
+export interface LlmChatResult {
+  /** 모델의 답 (choices[0].message.content) */
+  text: string;
+  messages: LlmMessage[];
+}
+export interface LlmChatOptions {
+  /** 이어 갈 대화 — 지난 chat 의 결과 (messages 를 가진 객체면 된다) */
+  past?: { messages: LlmMessage[] } | null;
+  /** 새 대화의 system 메시지 — past 가 있으면 무시한다 (past 에 이미 들어 있다) */
+  system?: string;
+}
+/** api.llm — experiment 아래가 전부 실험 API 다 */
+export interface PluginLlm {
+  experiment: {
+    /** input 을 user 메시지로 묻는다. 설정이 비었거나 공급자가 오류를 주면 거부(reject) — 사유는 사람이 읽는 문장 */
+    chat(input: string, opts?: LlmChatOptions): Promise<LlmChatResult>;
+  };
+}
+
 /** activate 가 받는 api. 플러그인은 설치된 머신마다 따로 로드되고 api 도 그 인스턴스의 것이다 (ticket plugin-placement-local-remote).
  *  workspace 플러그인의 세션 멤버(fs·proc·services·folder.deploy·platform)와 views.open 은 활성 세션이 그 플러그인의 머신이면 활성
  *  세션, 아니면 이 창에 있는 그 머신의 세션으로 간다 (views.open 의 near 가 있으면 그 터미널의 세션). ui 플러그인은 활성 세션이다 */
@@ -632,6 +671,8 @@ export interface PluginApi {
    *  플러그인의 창 쪽 코드와 짝 main). 프로세스를 넘는 호출이라 인자와 반환값은 JSON 값이어야 한다. 반환은 거두기 함수이고, 플러그인이
    *  내려가면 함께 거둔다 */
   expose(name: string, impl: Record<string, (...args: never[]) => unknown>, opts?: { scope?: 'all' | 'own' }): () => void;
+  /** 실험 API — 사용자가 설정한 LLM 에 묻는다 (언제든 바뀔 수 있다) */
+  llm: PluginLlm;
 }
 
 /** main.js 의 계약 — activate 는 필수, 반환값은 plugins.get 으로 다른 플러그인에 노출된다.
@@ -751,7 +792,8 @@ type Async<T> = {
 };
 
 /** renderer 가 받는 api — ui 플러그인 api 와 같은 이름이되 모두 비동기. 없는 것: plugins.get(다른 플러그인 코드의 메모리 — 공개
- *  인터페이스로 주고받는다), views.register(매니페스트 views), verbs.register(매니페스트 verbs — main 이 처리), settings.register(매니페스트
+ *  인터페이스로 주고받는다. 다른 플러그인에 내놓을 함수는 main 의 activate 반환값에 두고(같은 머신 main 의 plugins.get), 창에서 할 일은
+ *  main 이 window.main()·all 로 이 renderer 의 expose 를 부른다 — ticket plugin-v2-slcode-api (f)), views.register(매니페스트 views), verbs.register(매니페스트 verbs — main 이 처리), settings.register(매니페스트
  *  settings). storage·settings 값은 세션 머신에 있다 (main 과 같은 값). folder 의 경로 인자는 플러그인 폴더 안만 */
 export interface RendererApi {
   storage: Async<PluginStorage>;
@@ -766,6 +808,7 @@ export interface RendererApi {
     post(message: unknown, tabId?: string): Promise<void>;
     /** 화면이 보낸 메시지 (ViewCtx.post) — from 은 보낸 화면 */
     onMessage(cb: (message: unknown, from: { tabId: string | null; viewId: string; slot: ViewSlot }) => void): () => void;
+    active(): Promise<ActiveView | null>;
   };
   /** item.view 는 매니페스트 views 의 id */
   sidebar: Async<PluginSidebar>;
@@ -781,6 +824,8 @@ export interface RendererApi {
   expose(name: string, impl: Record<string, (...args: never[]) => unknown>, opts?: { scope?: 'all' | 'own' }): () => void;
   /** 짝 main 이 api.expose(name, …) 한 함수를 부른다. main 이 activate 필터로 기다리고 있으면 이때 켜진다 */
   main: { call<T = unknown>(name: string, method: string, ...args: unknown[]): Promise<T> };
+  /** 실험 API — PluginApi.llm 과 같다 */
+  llm: PluginLlm;
 }
 
 /** renderer 진입 파일의 계약 — deactivate 는 renderer 가 내려갈 때 (다시 로드·끄기) */
@@ -790,8 +835,14 @@ export interface RendererModule {
 }
 
 /** 화면이 받는 ctx — PluginViewCtx 와 같은 멤버(그 자리의 세션에 묶인 fs·proc·services·folder·platform, set*, shared)를 비동기로, 그리고
- *  알림·짝 main 호출·renderer 와의 메시지 */
+ *  알림·짝 main 호출·renderer 와의 메시지. storage·settings·views.open·verbs.run·events 는 RendererApi 의 같은 이름과 같다 — 세션에
+ *  묶이지 않는다 (ticket plugin-v2-slcode-api (a), renderer 를 거치지 않고 카드 화면이 바로 쓴다) */
 export interface ViewCtx {
+  storage: Async<PluginStorage>;
+  settings: RendererApi['settings'];
+  views: { open: RendererApi['views']['open'] };
+  verbs: RendererApi['verbs'];
+  events: PluginEvents;
   fs: Async<PluginFs>;
   proc: PluginProc;
   services: Async<PluginServices>;
@@ -812,6 +863,8 @@ export interface ViewCtx {
   post(message: unknown): Promise<void>;
   /** renderer 가 views.post 로 보낸 메시지 */
   onMessage(cb: (message: unknown) => void): () => void;
+  /** 실험 API — PluginApi.llm 과 같다 */
+  llm: PluginLlm;
 }
 
 /** 화면 진입 파일의 계약 — el 은 iframe 문서의 빈 요소 (높이 100%). unmount 는 다시 로드로 바뀔 때 불린다 — 자리가 사라질 때는 iframe 이
