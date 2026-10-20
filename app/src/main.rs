@@ -919,6 +919,14 @@ fn ime_diag_append(app: tauri::AppHandle, text: String) -> Result<String, String
     Ok(p.to_string_lossy().into_owned())
 }
 
+/// 화면 진단 한 줄을 app.log 로 (ticket app-ws-reconnect-blip) — 릴리스 Windows 앱의 stderr 가 app.log 라 relay 의 "프론트 쪽이 먼저
+/// 끊김" 줄 옆에 같은 시각 형식으로 찍힌다. 화면이 받은 /ws close code·reason·wasClean 과 WebView 의 네트워크 변경 알림을 남겨 끊김의
+/// 원인을 가른다
+#[tauri::command]
+fn app_log(window: tauri::WebviewWindow, line: String) {
+    eprintln!("front[{}]: {line}", window.label());
+}
+
 /// (ticket term-ime-window-topright) 창 활성화 때 native 로 WebView2 에 MoveFocus 를 다시 주는 수정의 스위치.
 /// 팔레트 'Developer: Toggle IME MoveFocus Fix' 가 부른다. 프로세스 전역(창 공통). enabled 가 None 이면 조회만.
 /// 기본 켬 (2026-10-02 실기 확인). 445c4cc 빌드에서는 Focused 안의 동기 호출이 모나코 포커스 깜빡임·제목줄 드래그
@@ -2828,6 +2836,7 @@ fn main() {
             set_ime_refocus,
             ime_probe,
             ime_diag_append,
+            app_log,
             clear_webview_cache,
             get_workspace_state,
             set_workspace_state,

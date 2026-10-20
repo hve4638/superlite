@@ -9,7 +9,12 @@
 //! 토큰: POST /svc/open(authed)이 서비스+owner 좌표에 무작위 토큰을 발급하고 iframe 은 /svc/<토큰>/… 로 연다. 경로의 토큰이
 //! 자격이다 (Bearer·?tkn= 과 같은 명시 자격 — 앱 모드는 iframe(127.0.0.1)과 webview 가 다른 사이트라 SameSite 쿠키가 실리지
 //! 않는다, master 승인 2026-10-04). 폐기: 프론트 연결 close(/svc/close — card 제거·detach), 서비스 stopped, 세션의 마지막 /ws
-//! 종료. 폐기된 토큰은 다시 발급되지 않는다 (매번 새 무작위). 응답에는 Referrer-Policy: no-referrer, 로그에 토큰을 찍지 않는다
+//! 종료 뒤 LINGER 동안 다시 붙지 않음. 폐기된 토큰은 다시 발급되지 않는다 (매번 새 무작위). 응답에는 Referrer-Policy: no-referrer,
+//! 로그에 토큰을 찍지 않는다
+//!
+//! 짧은 끊김 (ticket app-ws-reconnect-blip, 사용자 결정 2026-10-18): 앱 화면의 loopback /ws 가 몇 시간에 한 번 1초쯤 끊기는데, 그때
+//! 토큰을 바로 거두면 카드가 새 주소로 iframe 을 다시 열어 화면이 새로고침됐다. 세션의 마지막 /ws 가 끊겨도 LINGER 동안은 토큰을
+//! 남기고, 다시 붙은 프론트가 /svc/open 의 reuse 로 그 토큰을 넘기면 같은 세션·같은 좌표일 때만 그대로 돌려준다
 //!
 //! 키 전달 (ticket plugin-focus-shortcuts-lost, 사용자 결정 2026-10-16): iframe 안의 키는 앱 창에 오지 않는다. 토큰에 우선 키
 //! 목록(/svc/open 의 keys)이 있으면 문서 항해의 HTML 응답에 전달 스크립트를 넣는다 (inject_keys). 형식은 ws
@@ -28,6 +33,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot};
+
+/// 세션의 마지막 /ws 가 끊긴 뒤 토큰을 남겨 두는 시간 — 프론트 services.ts 의 LINGER_MS 와 같다
+const LINGER: Duration = Duration::from_secs(30);
 
 /// relay 요청의 응답 대기 상한 — serviceConnect 의 준비 대기(10초)보다 조금 길게
 const CALL_TIMEOUT: Duration = Duration::from_secs(15);
@@ -54,6 +62,8 @@ pub(crate) struct Link {
 pub(crate) struct Svc {
     links: Mutex<HashMap<String, Vec<Arc<Link>>>>,
     tokens: Mutex<HashMap<String, Tok>>,
+    /// Link 가 하나도 없는 세션 → 그때의 번호. LINGER 뒤에도 같은 번호면(그사이 다시 붙지 않았다) 토큰을 거둔다
+    orphans: Mutex<HashMap<String, u64>>,
 }
 
 /// Svc::enter 의 가드 — drop 이 이 Link 를 빼고, 세션의 마지막 Link 면 그 세션의 토큰을 전부 폐기한다
@@ -75,7 +85,16 @@ impl Drop for Enter {
         };
         if last {
             links.remove(&self.session);
-            self.svc.tokens.lock().unwrap().retain(|_, t| t.session != self.session);
+            let n = NEXT.fetch_add(1, Ordering::Relaxed);
+            self.svc.orphans.lock().unwrap().insert(self.session.clone(), n);
+            let (svc, session) = (self.svc.clone(), self.session.clone());
+            match tokio::runtime::Handle::try_current() {
+                Ok(rt) => drop(rt.spawn(async move {
+                    tokio::time::sleep(LINGER).await;
+                    svc.reap(&session, n);
+                })),
+                Err(_) => self.svc.reap(&self.session, n),
+            }
         }
         // 이 연결로 연 conn 은 데몬 쪽 연결과 함께 끝났다 — 기다리는 쪽을 깨운다 (송신자 drop = EOF)
         self.link.conns.lock().unwrap().clear();
@@ -89,11 +108,28 @@ impl Svc {
         let (tx, rx) = mpsc::unbounded_channel();
         let link = Arc::new(Link { inject: tx, pending: Mutex::default(), conns: Mutex::default() });
         self.links.lock().unwrap().entry(session.to_string()).or_default().push(link.clone());
+        self.orphans.lock().unwrap().remove(session);
         (Enter { svc: self.clone(), session: session.to_string(), link: link.clone() }, link, rx)
     }
 
-    /// 토큰 발급 — 매번 새 무작위 (재사용 없음)
-    pub(crate) fn open(&self, session: &str, svc: Value, keys: Option<String>) -> Result<String, String> {
+    /// 끊긴 세션의 토큰 거두기 — n 이 끊긴 때의 번호 그대로일 때만 (다시 붙었거나 다시 끊겼으면 그쪽 몫)
+    fn reap(&self, session: &str, n: u64) {
+        let mut orphans = self.orphans.lock().unwrap();
+        if orphans.get(session) != Some(&n) {
+            return;
+        }
+        orphans.remove(session);
+        self.tokens.lock().unwrap().retain(|_, t| t.session != session);
+    }
+
+    /// 토큰 발급 — 매번 새 무작위. reuse 가 살아 있는 같은 세션·같은 좌표의 토큰이면 그것을 돌려준다 (짧은 끊김 뒤 같은 iframe 주소)
+    pub(crate) fn open(&self, session: &str, svc: Value, keys: Option<String>, reuse: Option<&str>) -> Result<String, String> {
+        if let Some(r) = reuse {
+            if let Some(t) = self.tokens.lock().unwrap().get_mut(r).filter(|t| t.session == session && t.svc == svc) {
+                t.keys = keys;
+                return Ok(r.to_string());
+            }
+        }
         let mut b = [0u8; 24];
         getrandom::fill(&mut b).map_err(|e| e.to_string())?;
         let t: String = b.iter().map(|x| format!("{x:02x}")).collect();
@@ -397,6 +433,28 @@ mod tests {
         assert_eq!(res.status(), StatusCode::NOT_FOUND);
         assert_eq!(res.headers()["content-type"], "text/plain; charset=utf-8");
         assert_eq!(res.headers()["access-control-allow-origin"], "*");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn tokens_linger_after_last_link() {
+        let svc = Arc::new(Svc::default());
+        let at = json!({"plugin": "p", "service": "s"});
+        let (g, _, _) = svc.enter("a");
+        let t = svc.open("a", at.clone(), None, None).unwrap();
+        // 같은 세션·같은 좌표만 다시 내준다
+        assert_eq!(svc.open("a", at.clone(), None, Some(&t)).unwrap(), t);
+        assert_ne!(svc.open("b", at.clone(), None, Some(&t)).unwrap(), t);
+        assert_ne!(svc.open("a", json!({"plugin": "p", "service": "x"}), None, Some(&t)).unwrap(), t);
+        // 끊긴 뒤 LINGER 안에 다시 붙으면 남는다
+        drop(g);
+        tokio::time::sleep(LINGER / 2).await;
+        let (g, _, _) = svc.enter("a");
+        tokio::time::sleep(LINGER).await;
+        assert_eq!(svc.open("a", at.clone(), None, Some(&t)).unwrap(), t);
+        // 다시 붙지 않으면 거둔다
+        drop(g);
+        tokio::time::sleep(LINGER + Duration::from_secs(1)).await;
+        assert_ne!(svc.open("a", at, None, Some(&t)).unwrap(), t);
     }
 
     #[test]

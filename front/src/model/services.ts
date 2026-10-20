@@ -146,10 +146,11 @@ export interface ServiceConnection {
 /** relay /svc 입구 (ticket plugin-service-web) — 이 세션·서비스 좌표의 토큰을 받아 iframe 주소로. 앱은 relay 오리진을 붙이고
  *  ?tkn= 은 떼어 낸다 (backendApiUrl 이 붙이는 비밀이 iframe 주소에 남지 않게). keys 는 relay 가 그 문서에 넣는 키 전달 스크립트의
  *  우선 키 (ticket plugin-focus-shortcuts-lost) */
-async function openWeb(session: string, ref: ServiceRef): Promise<{ url: string; token: string }> {
+async function openWeb(session: string, ref: ServiceRef, reuse?: string): Promise<{ url: string; token: string }> {
   const keys = JSON.stringify({ chords: priorityChords(), codeKeys: CODE_KEYS });
   const q: Record<string, string> = { session, plugin: ref.plugin, service: ref.service, unit: ref.unit ?? 'workspace', keys };
   if (ref.owner !== undefined) q.owner = ref.owner;
+  if (reuse !== undefined) q.reuse = reuse;
   const api = backendApiUrl('/svc/open', q);
   if (api === null) throw new Error('relay is not reachable');
   const res = await fetch(api, { method: 'POST' });
@@ -163,6 +164,35 @@ async function openWeb(session: string, ref: ServiceRef): Promise<{ url: string;
 function closeWeb(token: string): void {
   const api = backendApiUrl('/svc/close', { token });
   if (api !== null) void fetch(api, { method: 'POST' }).catch(() => {});
+}
+
+/** 짧은 끊김 뒤 같은 iframe 주소 (ticket app-ws-reconnect-blip, 사용자 결정 2026-10-18 — 30초, 서비스 웹 카드 전부). 스스로 닫지 않은
+ *  연결(백엔드 끊김·서비스 쪽 닫힘)의 웹 토큰은 바로 폐기하지 않고 좌표별로 LINGER_MS 동안 남긴다. 같은 좌표의 다음 연결이 webUrl 에서
+ *  relay 에 reuse 로 넘기고, relay 는 살아 있는 같은 세션·좌표의 토큰이면 그대로 돌려준다 — 주소가 같으면 카드가 iframe 을 다시 만들지
+ *  않는다. 서비스가 stopped 됐거나 relay 가 다시 떴으면 새 토큰이 온다. relay 도 같은 시간 동안 세션 토큰을 거두지 않는다 (svc.rs LINGER) */
+const LINGER_MS = 30_000;
+const lingering = new Map<string, string[]>();
+const lingerKey = (session: string, ref: ServiceRef): string => [session, ref.plugin, ref.service, ref.unit ?? 'workspace', ref.owner ?? ''].join('\n');
+
+function linger(key: string, token: string): void {
+  let list = lingering.get(key);
+  if (!list) lingering.set(key, (list = []));
+  list.push(token);
+  setTimeout(() => {
+    const l = lingering.get(key);
+    const i = l?.indexOf(token) ?? -1;
+    if (i < 0) return; // 다음 연결이 가져갔다
+    l!.splice(i, 1);
+    if (l!.length === 0) lingering.delete(key);
+    closeWeb(token);
+  }, LINGER_MS);
+}
+
+function takeLingering(key: string): string | undefined {
+  const list = lingering.get(key);
+  const t = list?.shift();
+  if (list?.length === 0) lingering.delete(key);
+  return t;
 }
 
 /** 준비될 때까지 기다려 붙는다 (stdio 는 헬퍼 링크, 소켓은 접속 성공 — timeoutMs 기본 10초). s 의 백엔드 (기본 활성 세션) */
@@ -180,15 +210,17 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number, s: Ses
   let closed = false;
   let map = connHandlers.get(backend);
   if (!map) connHandlers.set(backend, (map = new Map()));
-  // 웹 입구 토큰 — 이 연결 하나에 하나, 연결이 끝나면 폐기 (relay 도 서비스 stopped·세션 /ws 종료에 거둔다)
+  // 웹 입구 토큰 — 이 연결 하나에 하나. close() 면 바로 폐기, 그 밖의 끝은 다음 연결에 넘기려고 남긴다 (linger — relay 도 서비스
+  // stopped·세션 /ws 종료 뒤 유예에 거둔다)
   let web: Promise<{ url: string; token: string }> | null = null;
-  const finish = (error: string | null) => {
+  const lk = lingerKey(session, ref);
+  const finish = (error: string | null, own: boolean) => {
     if (closed) return;
     closed = true;
-    if (web) void web.then((w) => closeWeb(w.token), () => {});
+    if (web) void web.then((w) => (own ? closeWeb(w.token) : linger(lk, w.token)), () => {});
     for (const cb of closers) cb(error);
   };
-  map.set(conn, { data: (d) => data.forEach((cb) => cb(d)), closed: finish });
+  map.set(conn, { data: (d) => data.forEach((cb) => cb(d)), closed: (e) => finish(e, false) });
   const key = keyOf(ref.plugin, ref.service);
   return {
     channel,
@@ -210,12 +242,12 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number, s: Ses
     async close() {
       if (closed) return;
       connHandlers.get(backend)?.delete(conn);
-      finish(null);
+      finish(null, true);
       await be.serviceDisconnect(conn);
     },
     async webUrl() {
       if (closed) throw new Error('service connection is closed');
-      web ??= openWeb(session, ref);
+      web ??= openWeb(session, ref, takeLingering(lk));
       try {
         return (await web).url;
       } catch (e) {

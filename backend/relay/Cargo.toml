@@ -22,3 +22,7 @@ keyring = { version = "3", default-features = false, features = ["apple-native",
 # zip 압축 해제 — 외부 도구 없이. nvim-win64.zip(nvim.rs ensure_nvim, Windows)·플러그인 받기(fetch.rs, 전 플랫폼).
 # deflate 만, zlib-rs(순수 rust) 백엔드
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+# 테스트의 가상 시계 (start_paused) — svc 토큰 유예
+tokio = { version = "1", features = ["test-util"] }

@@ -118,6 +118,8 @@ export class WsBackend implements ThinBackend {
   private retryDelay = RECONNECT_BASE_MS;
   /** 예약된 재연결 타이머 — reconnect()(사용자 Retry)가 대기를 건너뛰고 즉시 붙을 때 취소한다 */
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+  /** 열려 있던 소켓의 close 진단 (ticket app-ws-reconnect-blip) — 앱이 app.log 에 남긴다 */
+  private closeDiagHandler: ((code: number, reason: string, wasClean: boolean) => void) | null = null;
 
   /** session: 재접속 시 데몬이 같은 세션(터미널)을 이어 붙이는 키 — 앱은 native 레지스트리가,
    *  웹은 sessions.genSessionId 가 발급한다 (페이지 수명 단위 — 새로고침은 새 세션) */
@@ -346,6 +348,7 @@ export class WsBackend implements ThinBackend {
     };
     this.ws.onclose = (ev) => {
       if (this.disposed) return; // 의도적 종료 — 실패 통보·재연결 모두 없음 (dispose 가 정리했다)
+      if (this.opened) this.closeDiagHandler?.(ev.code, ev.reason, ev.wasClean); // 재시도 실패(열리기 전 close)는 빼고
       // relay 의 close 4403 = 미등록 세션. 레지스트리에서 빠진 세션은 재연결해도 다시
       // 거부되므로 재시도를 영구히 멈춘다 (종전에는 1초 간격 무한 재연결에 빠졌다).
       // 연결 표시는 끊김으로 남긴다 — 앱이라면 곧 reconcile 이 이 백엔드째로 dispose 한다.
@@ -481,6 +484,11 @@ export class WsBackend implements ThinBackend {
     this.retryDelay = RECONNECT_BASE_MS;
     this.retrying = true;
     this.connect();
+  }
+
+  /** 열려 있던 소켓이 닫힐 때 (dispose 제외) — 브라우저가 준 close code·reason·wasClean */
+  onCloseDiag(cb: (code: number, reason: string, wasClean: boolean) => void): void {
+    this.closeDiagHandler = cb;
   }
 
   /** 세션 탭 닫기 등 의도적 종료 — 재연결을 멈추고 연결·대기 요청을 정리한다 */

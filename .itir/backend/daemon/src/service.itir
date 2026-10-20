@@ -77,8 +77,11 @@ fn link_host(rec, host, sessions) -> bool {
 export fn adopt_all(sessions) {
   role: 데몬 기동 때 한 번 — 원장의 서비스에 붙고, transient 는 유예 판정 (앞 데몬이 내려간 사이 연결이 사라졌다)
 }
+fn user_env() -> env_pairs {
+  role: 사용자 셸 env (VS Code 방식, ticket service-card-shell-env — 사용자 결정 2026-10-18). 처음 쓸 때 한 번(OnceLock) `$SHELL -ilc` 로 마커 사이에 `env -0` 을 찍게 해 읽고(stdin null, 읽는 셸도 TMUX·하네스 표식 제거, 10초 상한), PWD·SHLVL·TMUX·PS1 류·하네스 표식을 버린 뒤 데몬 env 와 다른 것만 기억한다 — `-lc` 는 Debian 기본 .bashrc 의 `[ -z "$PS1" ] && return` 에 걸려 fnm·nvm PATH 가 빠진다. 실패·타임아웃이면 빈 목록(종전 동작)과 daemon.log 한 줄. Windows 는 빈 목록. 헬퍼(host_main)는 데몬이 세션 환경(-e)으로 넘긴 것을 쓰고 다시 읽지 않는다
+}
 export fn shell(command) -> Command {
-  role: 로그인 셸(`$SHELL -lc`, Windows `cmd /C`) 명령 — ENV_CMD·ENV_SVC_HOST·TMUX·TMUX_PANE·하네스 표식을 빼고, unix 는 자기 프로세스 그룹의 리더로 (종료를 그룹 전체에 보내 셸 아래의 손자까지 끝내려고 — 셸만 죽이면 `tsx` → `node` 가 남아 소켓을 쥔다, 스파이크 core 실측)
+  role: 로그인 셸(`$SHELL -lc`, Windows `cmd /C`) 명령 — user_env 를 먼저 얹고(호출자 env 가 덮는다), ENV_CMD·ENV_SVC_HOST·TMUX·TMUX_PANE·하네스 표식을 빼고, unix 는 자기 프로세스 그룹의 리더로 (종료를 그룹 전체에 보내 셸 아래의 손자까지 끝내려고 — 셸만 죽이면 `tsx` → `node` 가 남아 소켓을 쥔다, 스파이크 core 실측)
 }
 fn terminate(child) {
   role: 서비스 종료 — unix 는 그룹 전체에 SIGTERM, KILL_GRACE 뒤 SIGKILL (이미 끝났으면 무동작). Windows 는 자식만 kill

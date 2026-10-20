@@ -517,6 +517,11 @@ async fn start(p: &Value, root: &Path, sessions: &Sessions) -> Result<Value, Str
         env.push((ENV_SVC_HOST, host.to_string_lossy().into_owned()));
         let exe = std::env::current_exe().map_err(err)?;
         let program: Vec<OsString> = vec![exe.into_os_string(), "--service-host".into()];
+        // 헬퍼는 사용자 셸 env 를 다시 읽지 않는다 — 데몬이 읽은 것을 세션 환경으로 물려준다 (서비스 고유 값이 이긴다)
+        let mut all: Vec<(&str, String)> =
+            user_env().iter().filter(|(k, _)| !env.iter().any(|(e, _)| e == k)).map(|(k, v)| (k.as_str(), v.clone())).collect();
+        all.extend(env);
+        let env = all;
         let (bin_c, id_c) = (bin.clone(), id.clone());
         let (sid, name) = tokio::task::spawn_blocking(move || {
             tmux::new_session_with(&bin_c, &cwd, &env, Some(&program), &|n| tmux::app_session_name(prefix, &id_c, n))
@@ -871,14 +876,119 @@ pub(crate) fn adopt_all(sessions: Sessions) {
 
 // ---------------------------------------------------------------- 서비스 프로세스 (헬퍼·폴백 공용)
 
-/// 로그인 셸 명령 — 터미널과 같은 PATH (ssh 로 뜬 원격 데몬의 환경은 최소라 그대로 물려주면 node 를 못 찾는다).
+/// 사용자 셸 env (VS Code 방식, ticket service-card-shell-env — 사용자 결정 2026-10-18). `$SHELL -lc` 만으로는 Debian 기본
+/// .bashrc 첫머리의 `[ -z "$PS1" ] && return` 에 걸려 그 아래의 fnm·nvm PATH 가 빠진다 — 처음 쓸 때 한 번 `$SHELL -ilc` 로
+/// env 를 읽어 데몬 env 와 다른 것만 기억한다. .bashrc 를 바꾸면 데몬 재시작 전까지 반영되지 않는다. 실패·타임아웃이면 빈
+/// 목록(종전 동작). 헬퍼(host_main)는 데몬이 읽은 것을 세션 환경으로 받으므로 다시 읽지 않는다
+static USER_ENV: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+/// 사용자 셸 env 읽기 상한 — .bashrc 가 입력을 기다리거나 tmux attach 를 하면 여기서 끊고 폴백
+#[cfg(unix)]
+const USER_ENV_TIMEOUT: Duration = Duration::from_secs(10);
+/// 읽어 온 env 에서 버리는 키 — 셸 자신의 상태와 tmux 좌표 (하네스 표식은 crate::HARNESS_MARKERS 로 따로)
+#[cfg(unix)]
+const USER_ENV_SKIP: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_", "TMUX", "TMUX_PANE", "PS1", "PS2", "PS4", "PROMPT_COMMAND"];
+
+#[cfg(unix)]
+fn login_shell() -> String {
+    std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into())
+}
+
+pub(crate) fn user_env() -> &'static [(String, String)] {
+    USER_ENV.get_or_init(|| tokio::task::block_in_place(read_user_env))
+}
+
+#[cfg(windows)]
+fn read_user_env() -> Vec<(String, String)> {
+    Vec::new()
+}
+
+/// `$SHELL -ilc` 로 env 를 마커 사이에 찍게 해 읽는다 — .bashrc 의 출력·"no job control" 경고는 마커 밖이라 버려진다.
+/// 읽는 셸도 TMUX·하네스 표식을 뺀 채 띄운다 (.bashrc 의 tmux 자동 attach 류가 반응하지 않게). 회수는 별 스레드
+#[cfg(unix)]
+fn read_user_env() -> Vec<(String, String)> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let sh = login_shell();
+    let mark = format!("_SUPERLITE_ENV_{}_", std::process::id());
+    let mut c = std::process::Command::new(&sh);
+    c.arg("-ilc").arg(format!("printf %s {mark}; env -0; printf %s {mark}"));
+    c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::null());
+    c.process_group(0).env_remove("TMUX").env_remove("TMUX_PANE");
+    for k in crate::HARNESS_MARKERS {
+        c.env_remove(k);
+    }
+    let mut child = match c.spawn() {
+        Ok(ch) => ch,
+        Err(e) => {
+            eprintln!("superlite-daemon: 사용자 셸 env 읽기 실패 ({sh} -ilc): {e} — 로그인 셸 env 만 쓴다");
+            return Vec::new();
+        }
+    };
+    let group = -(child.id() as i32);
+    let Some(mut out) = child.stdout.take() else { return Vec::new() };
+    let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    // EOF 를 기다리지 않는다 — .bashrc 가 띄운 백그라운드 프로세스가 stdout 을 쥐고 남을 수 있다
+    std::thread::spawn(move || {
+        let mut chunk = [0u8; 8192];
+        while let Ok(n) = out.read(&mut chunk) {
+            if n == 0 || tx.send(chunk[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let until = Instant::now() + USER_ENV_TIMEOUT;
+    let mut buf = Vec::new();
+    let parsed = loop {
+        if let Some(env) = parse_user_env(&buf, mark.as_bytes()) {
+            break Ok(env);
+        }
+        match rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+            Ok(b) => buf.extend(b),
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => break Err(format!("{}초 안에 끝나지 않음", USER_ENV_TIMEOUT.as_secs())),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break Err("출력에 마커 없음".to_string()),
+        }
+    };
+    if parsed.is_err() {
+        // SAFETY: 음수 pid 는 process_group(0) 으로 만든 읽기 셸의 그룹이다
+        unsafe { libc::kill(group, libc::SIGKILL) };
+    }
+    std::thread::spawn(move || child.wait());
+    match parsed {
+        Ok(env) => {
+            let env: Vec<_> = env.into_iter().filter(|(k, v)| std::env::var(k).ok().as_deref() != Some(v.as_str())).collect();
+            eprintln!("superlite-daemon: 사용자 셸 env ({sh} -ilc) — 데몬과 다른 {}개를 서비스에 얹는다", env.len());
+            env
+        }
+        Err(why) => {
+            eprintln!("superlite-daemon: 사용자 셸 env 읽기 실패 ({sh} -ilc): {why} — 로그인 셸 env 만 쓴다");
+            Vec::new()
+        }
+    }
+}
+
+/// 두 마커 사이의 `env -0` 출력 → (키, 값). 마커가 둘 다 오기 전이면 None. UTF-8 이 아닌 항목·버리는 키는 뺀다
+#[cfg(unix)]
+fn parse_user_env(out: &[u8], mark: &[u8]) -> Option<Vec<(String, String)>> {
+    let find = |hay: &[u8]| hay.windows(mark.len()).position(|w| w == mark);
+    let start = find(out)? + mark.len();
+    let body = &out[start..start + find(&out[start..])?];
+    Some(
+        body.split(|b| *b == 0)
+            .filter_map(|kv| std::str::from_utf8(kv).ok()?.split_once('='))
+            .filter(|(k, _)| !k.is_empty() && !USER_ENV_SKIP.contains(k) && !crate::HARNESS_MARKERS.contains(k))
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+    )
+}
+
+/// 로그인 셸 명령 — 터미널과 같은 PATH (ssh 로 뜬 원격 데몬의 환경은 최소라 그대로 물려주면 node 를 못 찾는다). 사용자 셸
+/// env(user_env)를 먼저 얹고 호출자의 env 가 그 위를 덮는다.
 /// unix 는 자기 프로세스 그룹의 리더로 띄운다 — 종료(terminate)를 그룹 전체에 보내야 셸 아래의 손자(`tsx` → `node` 등)까지
 /// 끝난다 (셸만 죽이면 손자가 남아 소켓을 계속 쥔다 — 스파이크 core 실측)
 pub(crate) fn shell(command: &str) -> tokio::process::Command {
     #[cfg(unix)]
     let mut c = {
-        let sh = std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into());
-        let mut c = tokio::process::Command::new(sh);
+        let mut c = tokio::process::Command::new(login_shell());
         c.arg("-lc").arg(command);
         c
     };
@@ -890,6 +1000,7 @@ pub(crate) fn shell(command: &str) -> tokio::process::Command {
     };
     #[cfg(unix)]
     c.process_group(0);
+    c.envs(user_env().iter().map(|(k, v)| (k, v)));
     c.env_remove(ENV_CMD).env_remove(ENV_SVC_HOST).env_remove("TMUX").env_remove("TMUX_PANE");
     for k in crate::HARNESS_MARKERS {
         c.env_remove(k);
@@ -987,6 +1098,8 @@ fn spawn_fallback(rec: &Rec, command: &str, cwd: &Path, env: &[(&str, String)], 
 /// SIGHUP·SIGTERM(tmux kill-session)도 자식을 죽인다. 자식이 끝나면 {"exit"} 를 보내고 그 코드로 나간다
 #[cfg(unix)]
 pub(crate) async fn host_main() -> i32 {
+    // 사용자 셸 env 는 데몬이 읽어 세션 환경(-e)으로 이미 넣어 줬다
+    let _ = USER_ENV.set(Vec::new());
     let id = std::env::var(ENV_APP).unwrap_or_default();
     let cmd = std::env::var(ENV_CMD).unwrap_or_default();
     let host = std::env::var(ENV_SVC_HOST).unwrap_or_default();
@@ -1118,6 +1231,17 @@ fn push_backlog(backlog: &mut VecDeque<String>, line: String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn parse_user_env_between_marks() {
+        let out = b"bash: no job control in this shell\nhello from bashrc\nMKPATH=/a:/b\0MULTI=x\ny\0PWD=/tmp\0CLAUDECODE=1\0BAD\0MK";
+        let env = parse_user_env(out, b"MK").unwrap();
+        assert_eq!(env, vec![("PATH".into(), "/a:/b".into()), ("MULTI".into(), "x\ny".into())]);
+        // 끝 마커가 오기 전이면 아직
+        assert_eq!(parse_user_env(b"MKPATH=/a\0", b"MK"), None);
+        assert_eq!(parse_user_env(b"no marks", b"MK"), None);
+    }
 
     #[test]
     fn service_id_validates_both_parts() {

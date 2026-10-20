@@ -853,8 +853,9 @@ async fn forward_close_post(
     cors(StatusCode::NO_CONTENT.into_response())
 }
 
-/// POST /svc/open?session=&plugin=&service=&unit=&owner=&keys= → {"path": "/svc/<토큰>/"} (ticket plugin-service-web). 그 세션의 서비스
-/// 웹 입구 토큰을 새로 발급한다 (매번 새 무작위 — 재사용 없음). 인증·CORS 는 /forward 와 같다. 토큰은 로그에 찍지 않는다.
+/// POST /svc/open?session=&plugin=&service=&unit=&owner=&keys=&reuse= → {"path": "/svc/<토큰>/"} (ticket plugin-service-web). 그 세션의
+/// 서비스 웹 입구 토큰을 새로 발급한다 (매번 새 무작위). reuse 는 직전 토큰 — 살아 있고 같은 세션·같은 좌표면 그것을 돌려준다
+/// (ticket app-ws-reconnect-blip). 인증·CORS 는 /forward 와 같다. 토큰은 로그에 찍지 않는다.
 /// keys 는 우선 키 {chords, codeKeys} JSON — 있으면 그 토큰의 문서에 키 전달 스크립트를 넣는다 (ticket plugin-focus-shortcuts-lost)
 async fn svc_open_post(
     State(app): State<App>,
@@ -875,7 +876,7 @@ async fn svc_open_post(
         }
     }
     let keys = arg("keys").and_then(|k| serde_json::from_str::<serde_json::Value>(k).ok()).filter(|v| v.is_object()).map(|v| v.to_string());
-    cors(match app.svc.open(session, coords, keys) {
+    cors(match app.svc.open(session, coords, keys, arg("reuse").map(String::as_str)) {
         Ok(t) => Json(json!({ "path": format!("/svc/{t}/") })).into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     })

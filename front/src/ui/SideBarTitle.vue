@@ -63,6 +63,13 @@ function onDblClick(e: MouseEvent): void {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* WHY: 기본 flex-shrink 1 이면 아이콘 묶음이 줄면서 줄바꿈된다 — 한 줄로 고정하고 폭은 제목 말줄임이 양보한다.
+ *      최소 폭(Workbench SIDEBAR_MIN 170)에서도 최대 6개(120px)+패딩이 들어간다 (ticket sidebar-title-actions-wrap) */
+.title-actions {
+  display: flex;
+  align-items: center;
+  flex: none;
+}
 .title-actions .codicon {
   font-size: 16px;
   padding: 2px;

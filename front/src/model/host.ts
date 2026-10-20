@@ -69,6 +69,9 @@ function webWsUrl(folder: string): string {
   return `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws${qs ? `?${qs}` : ''}`;
 }
 
+/** app.log 에 한 줄 (앱만, ticket app-ws-reconnect-blip) — native app_log 가 창 label 을 붙여 stderr 로 */
+const appLog = (line: string): void => void tauri?.core.invoke('app_log', { line }).catch(() => {});
+
 // 빈 세션(root null)은 연결을 열지 않는다 — 앱·웹 공통 (레지스트리에 root 가 없어
 // relay 도 거부한다. 폴더를 열면 세션째로 교체되므로 재연결이 아니라 새 연결이다)
 // 웹 세션 연결. 인증 거부(close 4401 — 쿠키 만료·비밀번호 변경)면 재연결을 멈추고 로그인 화면을 다시
@@ -84,8 +87,19 @@ const backendOf = (t: { id: string; root: string | null }): ThinBackend => {
 if (injected) {
   // 서브 창은 미러 세션 id 로 붙는다 (데몬은 같은 id 의 두 연결을 허용하지 않는다). 미러가 아직 없는
   // 세션은 무연결 자리표시 — 탭이 오면 native ensure_mirror 로 미러가 생기고 컨텍스트가 교체된다
-  const appBackendOf = (t: { id: string; root: string | null; mirror?: string }): ThinBackend =>
-    t.root === null || (subWindow && !t.mirror) ? new EmptyBackend() : new WsBackend(injected, t.mirror ?? t.id);
+  const appBackendOf = (t: { id: string; root: string | null; mirror?: string }): ThinBackend => {
+    if (t.root === null || (subWindow && !t.mirror)) return new EmptyBackend();
+    const ws = new WsBackend(injected, t.mirror ?? t.id);
+    ws.onCloseDiag((code, reason, clean) =>
+      appLog(`ws close (${t.root}) code=${code} reason=${JSON.stringify(reason)} wasClean=${clean} online=${navigator.onLine} visibility=${document.visibilityState}`),
+    );
+    return ws;
+  };
+  // 끊김 원인 진단 (ticket app-ws-reconnect-blip) — WebView 가 받은 네트워크 변경 알림을 같은 app.log 에. 같은 시각에 ws close 가
+  // 찍히면 WebView2 가 네트워크 변경에 소켓을 닫은 것이다 (가설 1)
+  for (const e of ['online', 'offline']) window.addEventListener(e, () => appLog(`network ${e}`));
+  const conn = (navigator as { connection?: EventTarget & { type?: string; effectiveType?: string } }).connection;
+  conn?.addEventListener('change', () => appLog(`network change type=${conn.type} effectiveType=${conn.effectiveType}`));
   configureSessions({ kind: 'app', backendFor: appBackendOf, onRequest: handleRequest });
   // 임베드 nvim (편집기 vim 모드) — relay 의 /nvim, /ws 와 같은 주소·토큰
   configureNvim(injected.replace(/\/ws(\?|$)/, '/nvim$1'));
