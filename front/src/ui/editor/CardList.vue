@@ -390,8 +390,8 @@ function onCardMenu(e: MouseEvent, card: Tab): void {
     { separator: true },
     gitAuthItem('allow', 'Allow'), gitAuthItem('deny', 'Deny'), gitAuthItem('ask', 'Ask'),
     { separator: true },
-    // 메인 창 고정 (ticket plugin-main-renderer) — 표시는 상태 표시줄
-    ...pinMenuItems(scope.ctx.mainWindow, tmux),
+    // 메인 창 고정 (ticket plugin-main-renderer) — 표시는 상태 표시줄. 서비스 카드도 그 서비스의 tmux 세션으로 (와이어 v48)
+    ...pinMenuItems(scope.ctx.mainWindow, scope.ctx.mainWindow.unitOf(card)),
     { separator: true },
     { label: 'Kill Terminal', enabled: term !== null, run: () => term !== null && requestKillTerminal(term) },
     { label: 'Kill Deck', enabled: deck !== null && deckSize() > 1, run: () => deck !== null && void killDeckListed(deck).catch(onGroupError) },

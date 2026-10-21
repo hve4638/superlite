@@ -797,8 +797,8 @@ export class WsBackend implements ThinBackend {
   async serviceSend(ref: ServiceRef, message: unknown): Promise<void> {
     await this.call('serviceSend', { ...ref, message });
   }
-  async serviceConnect(ref: ServiceRef, timeoutMs?: number): Promise<{ conn: number; channel: ServiceChannel }> {
-    const r = await this.call<{ conn: number; channel: ServiceChannel }>('serviceConnect', { ...ref, timeout: timeoutMs });
+  async serviceConnect(ref: ServiceRef, timeoutMs?: number): Promise<{ conn: number; channel: ServiceChannel; tmux?: string | null }> {
+    const r = await this.call<{ conn: number; channel: ServiceChannel; tmux?: string | null }>('serviceConnect', { ...ref, timeout: timeoutMs });
     this.serviceConns.add(r.conn);
     return r;
   }

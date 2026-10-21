@@ -417,7 +417,7 @@ pub(crate) fn handle_term(
 
 /// 셸 심 폴더 — SUPERLITE_CLI_DIR 우회, 아니면 데몬 실행 파일 옆 `cli/` (superlite + sl 링크).
 /// 데몬 폴더 자체를 PATH 에 넣지 않는다 — 거기 있는 동봉 tmux 가 사용자의 tmux 를 가린다
-fn cli_dir() -> Option<PathBuf> {
+pub(crate) fn cli_dir() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SUPERLITE_CLI_DIR") {
         return Some(PathBuf::from(p));
     }

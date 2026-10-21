@@ -87,7 +87,7 @@ export function createSessionCtx(
   let workspaceLoaded = false;
   const watch = createWatch(backend, editors, files, scm, search, () => mode !== 'lazy' || workspaceLoaded, isActive);
   const linked = createLinked(backend, ident.root, watch, mode === 'full');
-  const mainWindow = createMainWindow(backend, editors, terminals.terminals, isActive);
+  const mainWindow = createMainWindow(backend, editors, terminals.terminals, decks, isActive);
   // 탐색기 autoReveal 대상 — 이 창의 활성 편집기 파일. 경로 없는 탭(터미널 등)은 대상을 바꾸지 않는다
   watchRx(() => editors.activeLeaf()?.path ?? null, (p) => {
     if (p) files.files.follow = p;

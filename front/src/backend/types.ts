@@ -390,7 +390,7 @@ export interface QuickOpenResult {
   limitHit: boolean;
 }
 
-/** 메인 창 표시 한 건 (와이어 v42 mainWindow, ticket plugin-main-renderer) — tmux 세션 단위 */
+/** 메인 창 표시 한 건 (와이어 v42 mainWindow, ticket plugin-main-renderer) — tmux 세션 단위 (터미널 카드, 와이어 v48 부터 서비스 카드도) */
 export interface MainWindowInfo {
   tmux: string;
   windows: number;
@@ -569,8 +569,9 @@ export interface ThinBackend {
   /** stdio 서비스 stdin 에 JSON 한 줄 */
   serviceSend?(ref: ServiceRef, message: unknown): Promise<void>;
   /** 연결 (detach 가능한 붙기) — 준비될 때까지 기다린다: stdio 는 헬퍼 링크, 소켓은 접속 성공. timeoutMs 기본 10초, 그 전에
-   *  서비스가 사라지면 에러. 소켓 연결의 바이트는 data 이벤트로 온다 */
-  serviceConnect?(ref: ServiceRef, timeoutMs?: number): Promise<{ conn: number; channel: ServiceChannel }>;
+   *  서비스가 사라지면 에러. 소켓 연결의 바이트는 data 이벤트로 온다. tmux(와이어 v48)는 서비스의 tmux 세션 id — 그 서비스 카드의
+   *  메인 창 단위 (winFocus·winPin·mainWindow). 폴백 서비스·옛 데몬이면 없다 */
+  serviceConnect?(ref: ServiceRef, timeoutMs?: number): Promise<{ conn: number; channel: ServiceChannel; tmux?: string | null }>;
   /** 소켓 연결에 바이트 쓰기 */
   serviceWrite?(conn: number, data: Uint8Array): Promise<void>;
   /** 연결 닫기 (detach — 서비스는 산다. transient 면 마지막 연결 뒤 유예 판정) */
@@ -617,16 +618,16 @@ export interface ThinBackend {
   /** 에이전트 상태 변경 구독 (와이어 v24 termAgent, 옵셔널 — WsBackend 만). 데몬이 attach 된 모든 세션에 방송하므로
    *  이 세션이 열지 않은 tmux 세션의 것도 온다 — 구독자가 tmux 세션 id 로 탭·카드·사이드바 행에 사영한다 */
   onTermAgent?(cb: (tmuxId: string, status: AgentStatus) => void): void;
-  /** 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42, 옵셔널 — WsBackend 만). 데몬은 셸 동사·git 인증 요청을 그 터미널을 연 창
+  /** 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42, 옵셔널 — WsBackend 만). 데몬은 셸 동사·git 인증 요청을 그 카드를 연 창
    *  가운데 메인 창(고정 > 그 카드의 마지막 포커스 > 남은 창, AFK 는 맨 뒤)으로 보낸다. winBind 는 이 연결이 속한 창 id(페이지마다
    *  하나), winAfk 는 이 창의 입력 없음 상태 — 둘 다 데몬이 연결마다 잊으므로 WsBackend 가 기억해 재접속(attach 응답)마다 다시
-   *  보낸다. winFocus 는 창이 포커스를 되찾거나 포커스 상태에서 카드를 앞으로 꺼냈을 때 그 카드(터미널이면 tmux 세션 id, 아니면 null).
-   *  winPin 은 그 터미널의 고정을 이 창으로(on) / 이 창의 고정을 푼다(off). 응답 없는 알림이다 */
+   *  보낸다. winFocus 는 창이 포커스를 되찾거나 포커스 상태에서 카드를 앞으로 꺼냈을 때 그 카드의 tmux 세션 id(터미널은
+   *  그 터미널의 것, 서비스 카드는 그 서비스의 것 — 와이어 v48, 없으면 null). winPin 은 그 카드의 고정을 이 창으로(on) / 이 창의 고정을 푼다(off). 응답 없는 알림이다 */
   winBind?(window: string): void;
   winAfk?(afk: boolean): void;
   winFocus?(tmux: string | null): void;
   winPin?(tmux: string, on: boolean): void;
-  /** 메인 창 표시 구독 (와이어 v42 mainWindow) — 이 세션이 연 터미널 카드마다 바뀔 때: windows 는 그 카드를 연 창 수(가려진 카드
+  /** 메인 창 표시 구독 (와이어 v42 mainWindow) — 이 세션이 연 터미널 카드와 서비스 카드(와이어 v48)마다 바뀔 때: windows 는 그 카드를 연 창 수(가려진 카드
    *  포함), main 은 이 창이 메인인가, pinned 는 이 창에 고정됐는가 */
   onMainWindow?(cb: (info: MainWindowInfo) => void): void;
   /** 플러그인 main 런타임 (ticket plugin-main-renderer 2단계, 와이어 v43, 옵셔널 — WsBackend 만). 이 세션 데몬의 머신 단위다.

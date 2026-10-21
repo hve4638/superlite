@@ -1,5 +1,7 @@
 // crate::err·sock·broadcast·broadcast_root·Sessions·HARNESS_MARKERS(main.rs) 참조 — crate:: 는 크레이트 루트 좌표 '.'
 import { err, sock, broadcast, broadcast_root, Sessions, HARNESS_MARKERS } from '.'
+import { cli_dir } from './term'
+import { poke } from './mainwin'
 import { service_message } from './pluginhost'
 import { mode, Mode, new_session_with, app_session_name, list_apps, kill, ENV_APP, ENV_APP_URL, ENV_ROOT, ENV_SVC_UNIT, ENV_SVC_OWNER, ENV_SVC_LIFETIME, ENV_SVC_CHANNEL, ENV_SVC_ADDRESS, ENV_SVC_HOST, ENV_SVC_KIND } from './tmux'
 
@@ -65,6 +67,12 @@ fn drop_conn(conn, sessions, notify) {
 export fn drop_conns_of(tx, sessions) {
   role: 프론트 연결 소실(main ConnCleanup drop) — 그 연결이 주인인 서비스 연결 전부 detach
 }
+export fn tmux_conns(owner) -> tmux_and_at[] {
+  role: 그 프론트 연결(주인 tx)이 연 서비스들의 tmux 세션 id 와 연결 시각 (와이어 v48) — mainwin views 가 창이 보고 있는 단위로 센다. 폴백(pid:) 서비스는 빼고, 같은 서비스에 여럿 붙었으면 가장 늦은 시각 하나. Conn 은 연결 때 서비스의 sid 와 시각을 기록하고, 연결이 생기거나 없어질 때마다 mainwin::poke
+}
+export fn is_service_tmux(tmux_id) -> bool {
+  role: 그 tmux 세션 id 가 연결된 서비스의 것인가 — main frontRequest 가 서비스 카드 안 git 의 credential 요청을 창에 보내지 않으려고 (카드 모드 판정이 서비스 카드를 다루기 전엔 창의 저장 자격을 주는 길을 열지 않는다)
+}
 fn close_conns_of(key) {
   role: 서비스 종료 — 그 서비스의 연결을 전부 지우고 주인들에게 serviceClosed
 }
@@ -82,6 +90,12 @@ fn user_env() -> env_pairs {
 }
 export fn shell(command) -> Command {
   role: 로그인 셸(`$SHELL -lc`, Windows `cmd /C`) 명령 — user_env 를 먼저 얹고(호출자 env 가 덮는다), ENV_CMD·ENV_SVC_HOST·TMUX·TMUX_PANE·하네스 표식을 빼고, unix 는 자기 프로세스 그룹의 리더로 (종료를 그룹 전체에 보내 셸 아래의 손자까지 끝내려고 — 셸만 죽이면 `tsx` → `node` 가 남아 소켓을 쥔다, 스파이크 core 실측)
+}
+fn with_cli_path(command) -> str {
+  role: 서비스 명령 앞에 셸 심 폴더(term::cli_dir)를 PATH 로 — 카드 안 에이전트도 `superlite` 를 찾게. env 가 아니라 명령 문자열 안의 export 라 로그인 셸의 /etc/profile·rc 가 PATH 를 다시 정한 뒤에도 남는다 (host_main·spawn_fallback 이 shell 에 넘기기 전에)
+}
+fn path_prefixed(dir?, shell, command) -> str {
+  role: with_cli_path 본체 — `export PATH='<dir>':"$PATH"; <command>`. unix 이고 로그인 셸이 sh 계열(sh·bash·zsh·dash·ksh·mksh·ash)이나 fish 일 때만 — 다른 셸(nushell·elvish·tcsh)에서는 이 문법이 서비스 기동을 막는다. 작은따옴표가 든 경로·폴더 없음도 명령 그대로
 }
 fn terminate(child) {
   role: 서비스 종료 — unix 는 그룹 전체에 SIGTERM, KILL_GRACE 뒤 SIGKILL (이미 끝났으면 무동작). Windows 는 자식만 kill

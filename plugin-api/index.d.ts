@@ -693,7 +693,8 @@ export interface WindowRef {
 
 /** api.window — 창 고르기. main 은 메인 창(그 단위에서 사용자가 쓰고 있는 창: 고정 > 마지막 포커스 > 남은 창, 입력 없는 창은 맨 뒤) */
 export interface MainWindows {
-  /** 메인 창 — unit.tmux 가 있으면 그 터미널(tmux 세션 id — 동사의 ctx.tmux)을 연 창 가운데, 없으면 이 머신에 붙은 창 전부 가운데.
+  /** 메인 창 — unit.tmux 가 있으면 그 터미널(tmux 세션 id — 동사의 ctx.tmux)이나 그 서비스 카드(서비스의 tmux 세션 id)를 연 창 가운데,
+   *  없으면 이 머신에 붙은 창 전부 가운데.
    *  창이 없으면 null */
   main(unit?: { tmux?: string }): Promise<WindowRef | null>;
   /** 그 인터페이스를 공개한 창 전부 (방송) */

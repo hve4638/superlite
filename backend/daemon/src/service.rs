@@ -284,6 +284,9 @@ struct Conn {
     reader: Option<tokio::task::AbortHandle>,
     /// transient 판정과 청중 계산용 — 연결 당시의 서비스
     lifetime: Lifetime,
+    /// 서비스의 tmux 세션 id(폴백은 "pid:N")와 연결 시각 — 메인 창 규칙의 단위 (mainwin views)
+    sid: String,
+    at: Instant,
 }
 
 static HOSTS: Mutex<Option<HashMap<String, Host>>> = Mutex::new(None);
@@ -630,9 +633,10 @@ fn arm_transient(k: String, delay: Duration, sessions: Sessions) {
 
 // ---------------------------------------------------------------- 연결 (connect)
 
-/// serviceConnect{plugin, service, unit?, owner?, timeout?(ms), web?} → {conn, channel}. 준비될 때까지 기다린다: stdio 는 링크,
+/// serviceConnect{plugin, service, unit?, owner?, timeout?(ms), web?} → {conn, channel, tmux}. 준비될 때까지 기다린다: stdio 는 링크,
 /// 소켓은 접속 성공. 상한 안에 서비스가 사라지면(원장에서 빠짐 — 1초마다 확인) 바로 에러. web(와이어 v37)이면 기본 통로 대신
-/// 웹 소켓에 붙는다 (relay /svc 입구)
+/// 웹 소켓에 붙는다 (relay /svc 입구). tmux(와이어 v48)는 서비스의 tmux 세션 id(폴백 서비스면 null) — 창이 그 카드의 포커스·고정을
+/// 이 id 로 알린다 (mainwin)
 async fn connect(p: &Value, root: &Path, sessions: &Sessions, tx: &UnboundedSender<String>) -> Result<Value, String> {
     let (id, _, _, k) = target(p, root)?;
     let web = p["web"].as_bool() == Some(true);
@@ -647,19 +651,20 @@ async fn connect(p: &Value, root: &Path, sessions: &Sessions, tx: &UnboundedSend
         }
         let Some(r) = &rec else { return Err(format!("실행 중이 아니다: {id}")) };
         let conn = NEXT.fetch_add(1, Ordering::Relaxed);
+        let tmux = (!r.sid.is_empty() && !r.sid.starts_with("pid:")).then(|| r.sid.clone());
         let ch = if web { r.web.as_ref().ok_or_else(|| format!("웹 소켓이 없는 서비스: {id}"))? } else { &r.channel };
         match ch {
             Channel::Stdio => {
                 if linked(&k) || ensure_link(r, sessions).await {
-                    add_conn(conn, Conn { key: k.clone(), owner: tx.clone(), write: None, reader: None, lifetime: r.lifetime });
-                    return Ok(json!({"conn": conn, "channel": "stdio"}));
+                    add_conn(conn, Conn { key: k.clone(), owner: tx.clone(), write: None, reader: None, lifetime: r.lifetime, sid: r.sid.clone(), at: Instant::now() });
+                    return Ok(json!({"conn": conn, "channel": "stdio", "tmux": tmux}));
                 }
             }
             #[cfg(unix)]
             Channel::Uds(path) => {
                 if let Ok(s) = tokio::net::UnixStream::connect(path).await {
                     pump(conn, s, r, tx);
-                    return Ok(json!({"conn": conn, "channel": "uds"}));
+                    return Ok(json!({"conn": conn, "channel": "uds", "tmux": tmux}));
                 }
             }
             #[cfg(not(unix))]
@@ -667,7 +672,7 @@ async fn connect(p: &Value, root: &Path, sessions: &Sessions, tx: &UnboundedSend
             Channel::Tcp(addr) => {
                 if let Ok(s) = tokio::net::TcpStream::connect(addr.as_str()).await {
                     pump(conn, s, r, tx);
-                    return Ok(json!({"conn": conn, "channel": "tcp"}));
+                    return Ok(json!({"conn": conn, "channel": "tcp", "tmux": tmux}));
                 }
             }
         }
@@ -680,6 +685,7 @@ async fn connect(p: &Value, root: &Path, sessions: &Sessions, tx: &UnboundedSend
 
 fn add_conn(id: u64, c: Conn) {
     lock(&CONNS).get_or_insert_with(HashMap::new).insert(id, c);
+    crate::mainwin::poke();
 }
 
 /// 소켓 연결 중계 — 읽은 바이트는 이 연결의 주인에게 serviceData(base64), serviceWrite 는 소켓에. 어느 쪽이든 끝나면
@@ -707,6 +713,7 @@ where
         };
         // 서비스 쪽이 닫았다 — 주인에게 알리고 연결을 지운다 (이미 지워졌으면 disconnect·stop 이 먼저다)
         if lock(&CONNS).as_mut().and_then(|m| m.remove(&conn)).is_some() {
+            crate::mainwin::poke();
             let _ = owner.send(json!({"event": "serviceClosed", "conn": conn, "error": error}).to_string());
         }
     });
@@ -718,12 +725,21 @@ where
         }
         let _ = wr.shutdown().await;
     });
-    add_conn(conn, Conn { key: r.key.clone(), owner: tx.clone(), write: Some(wtx), reader: Some(reader.abort_handle()), lifetime: r.lifetime });
+    add_conn(conn, Conn {
+        key: r.key.clone(),
+        owner: tx.clone(),
+        write: Some(wtx),
+        reader: Some(reader.abort_handle()),
+        lifetime: r.lifetime,
+        sid: r.sid.clone(),
+        at: Instant::now(),
+    });
 }
 
 /// 연결 하나 닫기 (detach — 서비스는 산다). notify 면 주인에게 serviceClosed. transient 면 마지막 연결일 때 유예 판정
 fn drop_conn(conn: u64, sessions: &Sessions, notify: bool) {
     let Some(c) = lock(&CONNS).as_mut().and_then(|m| m.remove(&conn)) else { return };
+    crate::mainwin::poke();
     if let Some(a) = &c.reader {
         a.abort();
     }
@@ -743,6 +759,27 @@ pub(crate) fn drop_conns_of(tx: &UnboundedSender<String>, sessions: &Sessions) {
     }
 }
 
+/// 이 프론트 연결이 연 서비스들의 tmux 세션 id와 연결 시각 — 창이 보고 있는 단위 (mainwin views). 폴백(pid:) 서비스는 빼고,
+/// 같은 서비스에 여럿 붙었으면 가장 늦은 것 하나
+pub(crate) fn tmux_conns(owner: &UnboundedSender<String>) -> Vec<(String, Instant)> {
+    let mut out: Vec<(String, Instant)> = Vec::new();
+    for c in lock(&CONNS).as_ref().into_iter().flat_map(|m| m.values()) {
+        if !c.owner.same_channel(owner) || c.sid.is_empty() || c.sid.starts_with("pid:") {
+            continue;
+        }
+        match out.iter_mut().find(|(t, _)| *t == c.sid) {
+            Some(e) => e.1 = e.1.max(c.at),
+            None => out.push((c.sid.clone(), c.at)),
+        }
+    }
+    out
+}
+
+/// 그 tmux 세션 id 가 연결된 서비스의 것인가 — 요청자 해석이 서비스 카드에서 온 git 인증을 거른다 (main.rs frontRequest)
+pub(crate) fn is_service_tmux(tmux_id: &str) -> bool {
+    lock(&CONNS).as_ref().is_some_and(|m| m.values().any(|c| c.sid == tmux_id))
+}
+
 /// 서비스가 끝났다 — 그 서비스의 연결을 전부 닫고 주인들에게 알린다
 fn close_conns_of(k: &str) {
     let gone: Vec<(u64, Conn)> = {
@@ -751,6 +788,7 @@ fn close_conns_of(k: &str) {
         let ids: Vec<u64> = m.iter().filter(|(_, c)| c.key == k).map(|(i, _)| *i).collect();
         ids.into_iter().filter_map(|i| m.remove(&i).map(|c| (i, c))).collect()
     };
+    crate::mainwin::poke();
     for (id, c) in gone {
         if let Some(a) = &c.reader {
             a.abort();
@@ -1008,6 +1046,24 @@ pub(crate) fn shell(command: &str) -> tokio::process::Command {
     c
 }
 
+/// 서비스 명령 앞에 셸 심 폴더를 PATH 로 — 카드 안 에이전트도 `superlite` 를 찾게 (터미널은 term::program 이 env 로 넣는다).
+/// env 가 아니라 명령 문자열 안에서 export 한다: 로그인 셸의 /etc/profile·rc 가 PATH 를 다시 정해도 그 뒤에 붙는다.
+/// sh 계열·fish(3+) 만 같은 문법으로 읽는다 — 다른 셸(nushell·elvish·tcsh 등)에서는 서비스가 아예 뜨지 않으므로 붙이지 않는다.
+/// ponytail: 작은따옴표가 든 경로는 인용이 셸마다 달라 건너뛴다
+fn with_cli_path(command: &str) -> String {
+    let dir = crate::term::cli_dir().map(|d| d.to_string_lossy().into_owned());
+    path_prefixed(dir.as_deref(), &login_shell(), command)
+}
+
+fn path_prefixed(dir: Option<&str>, shell: &str, command: &str) -> String {
+    let name = Path::new(shell).file_name().and_then(|n| n.to_str()).unwrap_or("");
+    let posixish = matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash" | "fish");
+    match dir {
+        Some(d) if cfg!(unix) && posixish && !d.contains('\'') => format!("export PATH='{d}':\"$PATH\"; {command}"),
+        _ => command.to_string(),
+    }
+}
+
 /// 서비스 종료 — unix 는 그룹 전체에 SIGTERM, KILL_GRACE 뒤에도 남으면 SIGKILL. Windows 는 자식만 kill
 fn terminate(child: &mut tokio::process::Child) {
     #[cfg(unix)]
@@ -1033,7 +1089,7 @@ fn json_line(line: &str) -> Option<Value> {
 /// 폴백 — 헬퍼 없이 데몬이 서비스를 자식으로. stdio 통로면 파이프, 아니면 출력은 daemon.log. 링크는 곧바로 붙은 것으로
 /// 원장에 넣는다. 반환 (pid, 이름)
 fn spawn_fallback(rec: &Rec, command: &str, cwd: &Path, env: &[(&str, String)], sessions: &Sessions) -> Result<(u32, String), String> {
-    let mut c = shell(command);
+    let mut c = shell(&with_cli_path(command));
     c.current_dir(cwd).kill_on_drop(true);
     for (k, v) in env {
         if *k != ENV_CMD {
@@ -1116,7 +1172,7 @@ pub(crate) async fn host_main() -> i32 {
             return 1;
         }
     };
-    let mut c = shell(&cmd);
+    let mut c = shell(&with_cli_path(&cmd));
     if stdio {
         c.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped());
     } else {
@@ -1241,6 +1297,51 @@ mod tests {
         // 끝 마커가 오기 전이면 아직
         assert_eq!(parse_user_env(b"MKPATH=/a\0", b"MK"), None);
         assert_eq!(parse_user_env(b"no marks", b"MK"), None);
+    }
+
+    /// 창이 보고 있는 서비스 단위 — 그 주인의 연결만, 폴백 서비스는 빼고, 같은 서비스는 가장 늦은 연결 시각 하나
+    #[test]
+    fn tmux_conns_of_owner() {
+        let (mine, _r1) = unbounded_channel::<String>();
+        let (other, _r2) = unbounded_channel::<String>();
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_secs(1);
+        let conn = |owner: &UnboundedSender<String>, sid: &str, at: Instant| Conn {
+            key: format!("k{sid}"),
+            owner: owner.clone(),
+            write: None,
+            reader: None,
+            lifetime: Lifetime::Owned,
+            sid: sid.into(),
+            at,
+        };
+        let ids: Vec<u64> = (0..4).map(|_| NEXT.fetch_add(1, Ordering::Relaxed)).collect();
+        add_conn(ids[0], conn(&mine, "$t-a", t0));
+        add_conn(ids[1], conn(&mine, "$t-a", t1));
+        add_conn(ids[2], conn(&mine, "pid:4242", t0));
+        add_conn(ids[3], conn(&other, "$t-b", t0));
+        assert_eq!(tmux_conns(&mine), vec![("$t-a".to_string(), t1)]);
+        assert!(is_service_tmux("$t-b"));
+        if let Some(m) = lock(&CONNS).as_mut() {
+            for i in &ids {
+                m.remove(i);
+            }
+        }
+        assert!(tmux_conns(&mine).is_empty());
+    }
+
+    /// 셸 심 폴더는 로그인 셸이 PATH 를 다시 정한 뒤에도 앞에 남는다 — 명령 문자열 안의 export 라서
+    #[cfg(unix)]
+    #[test]
+    fn cli_path_survives_profile_reset() {
+        let cmd = path_prefixed(Some("/opt/sl cli"), "/bin/sh", "printf %s \"$PATH\"");
+        // /etc/profile 이 PATH 를 통째로 덮는 상황 — 그 뒤에 명령 문자열이 돈다
+        let out = std::process::Command::new("sh").arg("-c").arg(format!("PATH=/reset; {cmd}")).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/opt/sl cli:/reset");
+        assert_eq!(path_prefixed(Some("/a'b"), "/bin/sh", "x"), "x", "작은따옴표 경로는 건너뛴다");
+        assert_eq!(path_prefixed(None, "/bin/sh", "x"), "x");
+        assert_eq!(path_prefixed(Some("/a"), "/usr/bin/nu", "x"), "x", "sh 계열·fish 가 아닌 셸은 건너뛴다");
+        assert_eq!(path_prefixed(Some("/a"), "/usr/bin/fish", "x"), "export PATH='/a':\"$PATH\"; x");
     }
 
     #[test]

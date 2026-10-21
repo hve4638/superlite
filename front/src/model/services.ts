@@ -5,7 +5,7 @@
 // 이벤트: 백엔드의 onServiceEvent 는 단일 슬롯이라 이 모듈이 백엔드마다 한 번 받아(watchServiceEvents) 나눠 준다 — 상태는
 // onServiceState 구독자에게, stdio 메시지는 `<plugin>/<service>` 키 구독자에게, 소켓 data·closed 는 그 연결(connectService)에게.
 // 이 모듈은 최상위 부작용이 없다 — host.ts 가 부팅 끝에 initServices 를 부른다 (pluginApps 와 같은 순환 TDZ 규칙)
-import { reactive, watch } from '@vue/reactivity';
+import { reactive, shallowReactive, watch } from '@vue/reactivity';
 import type { ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, TerminalInfo, ThinBackend } from '../backend/types';
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
@@ -88,6 +88,15 @@ type MessageEvent = Extract<ServiceEvent, { kind: 'message' }>;
 const stateListeners = new Set<(ev: StateEvent, backend: ThinBackend) => void>();
 const messageListeners = new Set<(ev: MessageEvent, backend: ThinBackend) => void>();
 /** 소켓·stdio 연결 — 백엔드별 conn → 핸들러 */
+/** 이 페이지가 연 카드 서비스 연결 — 카드(owner)가 보여 주는 서비스의 tmux 세션 id (와이어 v48). 메인 창 단위 (model/mainWindow) */
+const cardConns = shallowReactive(new Set<{ backend: ThinBackend; owner: string; tmux: string }>());
+
+/** 그 카드가 연 서비스의 tmux 세션 id — 연결이 없거나 tmux 가 아닌 서비스면 null */
+export function serviceTmuxOf(backend: ThinBackend, owner: string): string | null {
+  for (const c of cardConns) if (c.backend === backend && c.owner === owner) return c.tmux;
+  return null;
+}
+
 const connHandlers = new WeakMap<ThinBackend, Map<number, { data(d: Uint8Array): void; closed(error: string | null): void }>>();
 
 /** 서비스 상태 변화 구독 (started·connected·disconnected·stopped) — 해제 함수 반환 */
@@ -204,7 +213,9 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number, s: Ses
   // 붙어라"(relay /svc 용)라서, 카드 연결이 서비스 웹 서버의 빈 HTTP 연결이 되어 서버의 요청 타임아웃(Node 60~90초)마다 끊겼다
   // (ticket slcode-card-periodic-reload)
   const at: ServiceRef = { plugin: ref.plugin, service: ref.service, unit: ref.unit, owner: ref.owner };
-  const { conn, channel } = await be.serviceConnect(at, timeoutMs);
+  const { conn, channel, tmux } = await be.serviceConnect(at, timeoutMs);
+  const card = tmux && ref.owner ? { backend, owner: ref.owner, tmux } : null;
+  if (card) cardConns.add(card);
   const data = new Set<(d: Uint8Array) => void>();
   const closers = new Set<(e: string | null) => void>();
   let closed = false;
@@ -217,6 +228,7 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number, s: Ses
   const finish = (error: string | null, own: boolean) => {
     if (closed) return;
     closed = true;
+    if (card) cardConns.delete(card);
     if (web) void web.then((w) => (own ? closeWeb(w.token) : linger(lk, w.token)), () => {});
     for (const cb of closers) cb(error);
   };

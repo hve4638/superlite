@@ -1,17 +1,20 @@
 /**
  * 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42) — 이 창(페이지)의 id·포커스·AFK 를 세션마다 데몬에 알리고, 데몬이
- * 미는 터미널 카드의 메인 창 표시를 받는다. 데몬은 셸 동사·git 인증 요청을 그 터미널을 연 창 가운데 메인 창(고정 > 그 카드의
- * 마지막 포커스 > 남은 창, AFK 는 맨 뒤)으로 보낸다 (backend/daemon/src/mainwin.rs).
+ * 미는 카드의 메인 창 표시를 받는다. 데몬은 셸 동사·git 인증 요청을 그 카드를 연 창 가운데 메인 창(고정 > 그 카드의
+ * 마지막 포커스 > 남은 창, AFK 는 맨 뒤)으로 보낸다 (backend/daemon/src/mainwin.rs). 카드의 단위는 tmux 세션 id 다 — 터미널
+ * 카드는 그 터미널의 것, 서비스 카드(플러그인 카드가 연 card 서비스)는 그 서비스의 것 (와이어 v48).
  *
  * 포커스는 두 때에 알린다 (ticket 결정): 창이 포커스를 되찾았을 때, 창이 포커스를 가진 상태에서 카드를 앞으로 꺼냈을 때 —
- * 활성 세션의 활성 그룹 카드(터미널이면 tmux 세션 id, 아니면 null). AFK 는 키·포인터 입력이 settings.mainWindow.afkMinutes
+ * 활성 세션의 활성 그룹 카드(그 카드의 tmux 세션 id, 없으면 null). AFK 는 키·포인터 입력이 settings.mainWindow.afkMinutes
  * 동안 없을 때 켜지고 입력이 생기면 바로 꺼진다. iframe(URL 탭·플러그인 뷰) 안의 입력은 이 문서에 오지 않아서, iframe 에
  * 포커스가 있는 동안은 입력이 있는 것으로 본다.
  */
 import { reactive, ref, watch } from '@vue/reactivity';
 import type { MainWindowInfo, ThinBackend } from '../backend/types';
 import { ctx, viewOf } from './ctx';
-import type { createEditors } from './editors';
+import type { createEditors, Tab } from './editors';
+import type { createDecks } from './decks';
+import { serviceTmuxOf } from './services';
 import type { TerminalInstance } from './terminal';
 import { settings } from './settings';
 
@@ -55,21 +58,26 @@ export function createMainWindow(
   backend: ThinBackend,
   editorsM: ReturnType<typeof createEditors>,
   terminals: { list: TerminalInstance[] },
+  decks: Pick<ReturnType<typeof createDecks>, 'sidOf'>,
   isActive: () => boolean,
 ) {
   const info = reactive(new Map<string, MainWindowInfo>());
-  if (!backend.winBind) return { info, pin: (_tmux: string, _on: boolean) => {} };
+  /** 카드의 단위 — 터미널은 그 tmux 세션, 플러그인 카드는 그 카드(ctx.card 와 같은 id)가 연 서비스의 tmux 세션 */
+  function unitOf(t: Tab | null | undefined): string | null {
+    if (t?.kind === 'terminal') return terminals.list.find((i) => i.id === t.term)?.tmux?.id ?? null;
+    if (t?.kind === 'plugin') return serviceTmuxOf(backend, decks.sidOf(t) ?? t.id);
+    return null;
+  }
+  if (!backend.winBind) return { info, unitOf, pin: (_tmux: string, _on: boolean) => {} };
   trackInput();
   backend.winBind(windowId);
   backend.onMainWindow?.((i) => info.set(i.tmux, i));
   if (afk.value) backend.winAfk?.(true);
   watch(afk, (v) => backend.winAfk?.(v));
 
-  /** 활성 그룹의 앞 카드 — 터미널이면 tmux 세션 id */
+  /** 활성 그룹의 앞 카드의 단위 */
   function front(): string | null {
-    const leaf = editorsM.activeLeaf();
-    if (leaf?.kind !== 'terminal') return null;
-    return terminals.list.find((t) => t.id === leaf.term)?.tmux?.id ?? null;
+    return unitOf(editorsM.activeLeaf());
   }
   function report(): void {
     if (isActive() && document.hasFocus()) backend.winFocus?.(front());
@@ -82,7 +90,8 @@ export function createMainWindow(
 
   return {
     info,
-    /** 그 터미널의 고정을 이 창으로 옮긴다(on) / 이 창의 고정을 푼다(off) */
+    unitOf,
+    /** 그 카드(tmux 세션)의 고정을 이 창으로 옮긴다(on) / 이 창의 고정을 푼다(off) */
     pin: (tmux: string, on: boolean) => backend.winPin?.(tmux, on),
   };
 }
@@ -92,7 +101,7 @@ export type MainWindow = ReturnType<typeof createMainWindow>;
 /** 활성 세션의 메인 창 모듈 (상태 표시줄) */
 export const mainWindow = viewOf(() => ctx().mainWindow);
 
-/** 터미널 카드 메뉴의 고정 항목 둘 — 상태 표시줄 클릭 메뉴와 카드 우클릭 메뉴가 같이 쓴다. tmux 가 없으면(plain) 비활성 */
+/** 카드 메뉴의 고정 항목 둘 — 상태 표시줄 클릭 메뉴와 카드 우클릭 메뉴가 같이 쓴다. tmux 가 없으면(plain) 비활성 */
 export function pinMenuItems(mw: MainWindow, tmux: string | null): { label: string; enabled: boolean; run: () => void }[] {
   const pinned = tmux !== null && mw.info.get(tmux)?.pinned === true;
   return [

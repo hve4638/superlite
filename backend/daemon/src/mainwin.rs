@@ -1,9 +1,9 @@
 //! 메인 창 (ticket plugin-main-renderer 1단계, 와이어 v42) — 이 데몬에 붙은 창(프런트 페이지) 가운데 요청을 받을 창을 고른다.
 //! 창은 프런트가 접속마다 winBind 로 알리는 창 id 로 묶는다 (한 창의 세션 탭 여럿이 같은 데몬에 붙을 수 있다).
-//! 단위는 tmux 세션과 데몬 전체다 (데몬 전체는 2단계 main 이 창을 부를 때 — main_window. 서비스 인스턴스 단위는 쓰는 곳과 함께). 우선순위는 고정 > 그 단위의 마지막 포커스 > 남은 창이고, 남은 창은 이 데몬에서 무엇이든
+//! 단위는 tmux 세션(터미널 카드, 그리고 창이 연결한 서비스 카드)과 데몬 전체다 (데몬 전체는 2단계 main 이 창을 부를 때 — main_window. 서비스 인스턴스 단위는 쓰는 곳과 함께). 우선순위는 고정 > 그 단위의 마지막 포커스 > 남은 창이고, 남은 창은 이 데몬에서 무엇이든
 //! 가장 최근에 포커스한 창, 기록이 없으면 가장 최근에 연결한 창이다. AFK 창은 남은 창 가운데 맨 뒤다 (고정·마지막 포커스의
 //! 자리는 풀지 않는다). 셸 동사·git 인증(frontRequest)이 이 규칙으로 간다 (main.rs resolve_requester).
-//! 터미널 카드의 표시(이 카드를 연 창의 수·이 창이 메인인가·고정인가)는 상태가 바뀔 때 mainWindow 이벤트로 민다.
+//! 카드의 표시(이 카드를 연 창의 수·이 창이 메인인가·고정인가)는 상태가 바뀔 때 mainWindow 이벤트로 민다.
 //! 창 id 를 보내지 않는 프런트(옛 빌드)의 연결은 그 세션 혼자 창 하나로 본다
 
 use std::collections::{HashMap, HashSet};
@@ -70,7 +70,7 @@ pub(crate) fn init(sessions: Sessions) {
     });
 }
 
-/// attach 된 세션 하나의 모습 — 창 키와 붙어 있는 tmux 세션들
+/// attach 된 세션 하나의 모습 — 창 키와 그 세션이 보고 있는 tmux 세션들 (터미널 카드와 서비스 카드의 연결)
 struct View {
     s: Arc<Session>,
     win: String,
@@ -81,11 +81,15 @@ struct View {
 fn views(sessions: &Sessions) -> Vec<View> {
     let all: Vec<Arc<Session>> = sessions.lock().unwrap_or_else(|e| e.into_inner()).values().cloned().collect();
     all.into_iter()
-        .filter(|s| matches!(&*s.sink.lock().unwrap_or_else(|e| e.into_inner()), SinkState::Attached(_)))
-        .map(|s| {
+        .filter_map(|s| {
+            let tx = match &*s.sink.lock().unwrap_or_else(|e| e.into_inner()) {
+                SinkState::Attached(tx) => tx.clone(),
+                _ => return None,
+            };
             let win = win_key(&s);
-            let tmux = term::tmux_terms(&s.terms);
-            View { s, win, tmux }
+            let mut tmux = term::tmux_terms(&s.terms);
+            tmux.extend(crate::service::tmux_conns(&tx));
+            Some(View { s, win, tmux })
         })
         .collect()
 }
@@ -204,7 +208,7 @@ fn window_of(s: &Arc<Session>) -> Option<String> {
 }
 
 /// winFocus — 이 창이 이 세션의 무언가를 포커스했다 (창이 포커스를 되찾음, 또는 포커스 상태에서 카드를 앞으로 꺼냄).
-/// tmux 가 있으면 그 터미널 카드
+/// tmux 가 있으면 그 카드(터미널, 또는 서비스 카드면 그 서비스)의 tmux 세션
 pub(crate) fn focus(s: &Arc<Session>, tmux: Option<&str>) {
     let Some(win) = window_of(s) else { return };
     {
@@ -230,7 +234,7 @@ pub(crate) fn afk(s: &Arc<Session>, on: bool) {
     poke();
 }
 
-/// winPin — 그 터미널의 고정을 이 창으로 옮긴다(on) / 이 창의 고정을 푼다(off — 다른 창의 고정은 건드리지 않는다)
+/// winPin — 그 카드(tmux 세션)의 고정을 이 창으로 옮긴다(on) / 이 창의 고정을 푼다(off — 다른 창의 고정은 건드리지 않는다)
 pub(crate) fn pin(s: &Arc<Session>, tmux: &str, on: bool) {
     let Some(win) = window_of(s) else { return };
     {

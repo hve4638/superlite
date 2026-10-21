@@ -71,19 +71,24 @@ function eolMenu(e: MouseEvent): void {
   const item = (eol: Eol) => ({ label: EOL_LABEL[eol], checked: editors.eol === eol, run: () => changeEol(t.path, eol) });
   openContextMenu(rect.left, rect.top - 4, [item('\n'), item('\r\n')]);
 }
-// 활성 터미널 카드의 메인 창 표시 (ticket plugin-main-renderer, 사용자 결정 2026-10-16: 상태 표시줄, 그 카드를 연 창이 둘 이상일 때만).
-// 데몬이 민 값(mainWindow 이벤트) — 셸 동사·git 인증 요청이 메인 창으로 간다. 클릭 메뉴는 고정·해제
+// 활성 카드의 메인 창 표시 (ticket plugin-main-renderer, 사용자 결정 2026-10-16: 상태 표시줄, 그 카드를 연 창이 둘 이상일 때만).
+// 데몬이 민 값(mainWindow 이벤트) — 셸 동사·git 인증 요청이 메인 창으로 간다. 클릭 메뉴는 고정·해제. 터미널 카드와 서비스 카드
+// (플러그인 카드가 연 서비스의 tmux 세션, 와이어 v48)
 const mainCard = computed(() => {
-  const card = gitAuthCard.value;
-  const info = card ? mainWindow.info.get(card.id) : undefined;
-  return card && info && info.windows >= 2 ? { ...info, name: card.name } : null;
+  const t = fileTab.value;
+  const unit = mainWindow.unitOf(t);
+  const info = unit ? mainWindow.info.get(unit) : undefined;
+  if (!t || !info || info.windows < 2) return null;
+  const name = t.kind === 'terminal' ? (gitAuthCard.value?.name ?? t.name) : t.name;
+  return { ...info, name, terminal: t.kind === 'terminal' };
 });
 const mainTitle = computed(() => {
   const m = mainCard.value;
   if (!m) return '';
   const who = m.main ? `This window is the main connection${m.pinned ? ' (pinned)' : ''}` : 'Another window is the main connection';
   const away = afk.value ? ' This window is away (no input for a while), so it is picked last among the remaining windows.' : '';
-  return `${m.windows} windows have terminal '${m.name}' open. ${who}: shell commands and git credential prompts from it go there.${away} Click to pin or unpin`;
+  const what = m.terminal ? 'shell commands and git credential prompts' : 'superlite commands';
+  return `${m.windows} windows have ${m.terminal ? 'terminal' : 'card'} '${m.name}' open. ${who}: ${what} from it go there.${away} Click to pin or unpin`;
 });
 function mainMenu(e: MouseEvent): void {
   const m = mainCard.value;

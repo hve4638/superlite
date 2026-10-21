@@ -974,6 +974,8 @@ async fn handle_conn(
                         .await
                         .ok()
                         .flatten();
+                    // 서비스 카드 안 git 의 인증은 창에 보내지 않는다 — 카드 모드 판정이 서비스 카드를 다루기 전엔 창의 저장 자격을 주는 길을 열지 않는다
+                    let target = target.filter(|(_, t)| !(verb == "credential" && t.as_deref().is_some_and(service::is_service_tmux)));
                     match target {
                         Some((s, tmux)) => {
                             let mut params = p["params"].clone();
