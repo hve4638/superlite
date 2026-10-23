@@ -1,0 +1,14 @@
+role: 플러그인 화면 안 srcdoc iframe 의 우선 키 전달 (ticket plugin-srcdoc-frame-keys, 사용자 결정 2026-10-23 — 우선 키 목록과 전달 약속은 플러그인이 모른다, 형식 ws docs/decision/key-forwarding.md). 플러그인이 만든 주소 없는 iframe(srcdoc — slcode 0.2.0 의 토큰 없는 카드 등)은 relay /svc 를 거치지 않아 전달 스크립트가 없다. 플러그인이 그 iframe 에 srcdoc 을 넣는 순간 앱이 그 html 앞에 스크립트를 끼운다 — 기존 방식은 PluginView 가 플러그인에 건넨 요소에서(guardFrameKeys), 새 방식은 sandbox 부트가 자기 문서의 srcdoc setter·setAttribute 에서(FRAME_KEYS_BOOT). 둘 다 iframe 이 로드되기 전에 바꿔 한 번만 로드된다 (이미 붙은 iframe 의 srcdoc 을 바꾸면 Chrome 에서 두 번 로드되고 뒤 문서가 그려지지 않았다 — MutationObserver 안은 버렸다). 대상 밖: 주소(src) iframe(/svc 는 relay 가 넣는다), 기존 방식에서 이미 붙은 요소 아래에 나중에 넣는 iframe, 두 겹 이상 중첩
+
+// 넣는 스크립트 — relay svc.rs KEYS_SCRIPT 와 같은 일(capture 단계 keydown, 우선 키면 막고 parent 에 {t:'key', …})에, 부모가 {t:'keys', chords, codeKeys} 를 보내면 목록을 바꾸는 것을 더했다 (보내는 쪽은 아직 없다)
+export val FRAME_KEYS_SCRIPT
+// {chords, codeKeys} — 목록은 data-superlite-keys 속성으로 넘겨 스크립트 내용은 고정
+export type FrameKeys
+export fn injectFrameKeys(html, keys) -> String {
+  role: html 에 전달 스크립트를 넣는다 — 자리는 relay inject_keys 와 같다 (<head> 뒤, 없으면 <html> 뒤, 없으면 doctype 뒤, 없으면 맨 앞 — doctype 앞이면 quirks 모드)
+}
+export fn guardFrameKeys(el, keys) {
+  role: 기존 방식 화면 — 플러그인 코드가 앱 창에서 돌아 srcdoc setter 를 전역으로 바꿀 수 없다(앱 자신의 iframe 에도 걸린다). 플러그인에 건네는 el 의 appendChild·insertBefore·append·prepend·replaceChildren 만 이 인스턴스에서 감싸, 붙는 노드와 그 하위 iframe 의 srcdoc 을 붙기 전에 바꾼다
+}
+// sandbox 부트(pluginFrame BOOT)에 넣는 같은 일의 JS 문자열 — hookFrameKeys(() => keys) 가 HTMLIFrameElement.srcdoc setter 와 setAttribute('srcdoc') 를 감싼다 (sandbox 문서 안 iframe 은 모두 플러그인 것)
+export val FRAME_KEYS_BOOT

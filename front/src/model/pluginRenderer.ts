@@ -20,7 +20,7 @@ import { PluginFrame } from './pluginFrame';
 import { createApi, dropRegistrations, fileText, instanceKey, plugins, recordOf, sessionFor, type PluginRecord } from './plugin';
 import { mainStates, onMainSettingChange } from './pluginMain';
 import { notifyFromPlugin, viewRegistry } from './pluginViews';
-import { CODE_KEYS, keybindingChords, registerCommand, runKeybinding } from './commands';
+import { CODE_KEYS, keybindingChords, priorityChords, registerCommand, runKeybinding } from './commands';
 import { errText, notify } from './notifications';
 import { tauri } from './tauri';
 import { chat } from './llm';
@@ -290,7 +290,7 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
     kind: 'view', entry, code, calls: m,
     // state 는 탭의 반응형 값이라 그대로는 복제되지 않는다 — JSON 값이 계약이다
     values: () => ({ slot: ctx.slot, tabId: ctx.tabId, card: ctx.card, state: JSON.parse(JSON.stringify(state() ?? null)) as unknown, shared: ctx.shared === null ? null : {}, folder: { path: ctx.folder.path } }),
-    chords: keybindingChords(), codeKeys: CODE_KEYS,
+    chords: keybindingChords(), priority: priorityChords(), codeKeys: CODE_KEYS,
     onKey: (k) => runKeybinding(k),
     onFocus,
   }, host);

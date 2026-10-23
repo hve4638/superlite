@@ -7,7 +7,8 @@ import { frameEntry, openFrameView } from '../../model/pluginRenderer';
 import type { PluginFrame } from '../../model/pluginFrame';
 import { activeMachine, copyToRemote, machineOf, viewSessionApi } from '../../model/plugin';
 import { errText, notify } from '../../model/notifications';
-import { runKeybinding } from '../../model/commands';
+import { CODE_KEYS, priorityChords, runKeybinding } from '../../model/commands';
+import { guardFrameKeys } from '../../model/frameKeys';
 import CardNotices from './CardNotices.vue';
 import { maybeSessionScope } from './sessionScope';
 
@@ -113,6 +114,8 @@ async function mountView(): Promise<void> {
   style.textContent = BASE_STYLE;
   const el = document.createElement('div');
   el.style.height = '100%';
+  // 플러그인이 넣는 srcdoc iframe(slcode 카드 화면 등)에 우선 키 전달 스크립트를 넣는다 (frameKeys.ts)
+  guardFrameKeys(el, () => ({ chords: priorityChords(), codeKeys: CODE_KEYS }));
   shadow.append(style, el);
   mounted = { def: d, el };
   try {

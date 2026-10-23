@@ -4,7 +4,7 @@
  * relay·Tauri 에 닿지 못하고, 창과는 MessagePort 하나로만 주고받는다. 창은 메시지마다 검사한다 — 부를 수 있는 것은 FrameSpec.calls 에
  * 적은 경로와 이 iframe 에 돌려준 handle 의 메서드뿐이다.
  *
- * 순서: iframe 이 부트 스크립트(BOOT)를 실행하면 창이 load 때 init{kind, entry, code, paths, values, css, chords, codeKeys}와 포트를
+ * 순서: iframe 이 부트 스크립트(BOOT)를 실행하면 창이 load 때 init{kind, entry, code, paths, values, css, chords, priority, codeKeys}와 포트를
  * 넘긴다. iframe 은 DOM 에서 옮겨지면 다시 로드된다(탭 순서 바꾸기 등) — 화면은 새 문서에 다시 잇고(mount 를 다시), renderer 는 숨은
  * 자리에서 옮겨지지 않으므로 다시 로드되면(플러그인이 스스로 옮김) 끝낸다. 부트는 code(창이 플러그인 폴더에서 대신 읽은 진입 파일 — 번들된 ESM 한 파일)를 blob URL 로 import 해 renderer 는
  * activate(api), 화면은 mount(root, ctx) 를 부르고 ready·fail 로 답한다. api·ctx 는 paths 의 함수(부르면 call{p, a} — 늘 Promise)와
@@ -16,14 +16,17 @@
  *
  * iframe 이 사라지면(stop·이동·창이 자리를 지움) 그 iframe 에 준 해제 함수(구독)를 부르고 연결(connect·open)을 닫는다.
  *
- * 키: 부트가 keydown 을 버블 단계에서 보고, 플러그인이 preventDefault 하지 않은 키가 창의 단축키(chords)면 iframe 안 기본 동작을 막고
- * key{key, code, ctrlKey, shiftKey, altKey, metaKey}(KeyboardEvent 와 같은 이름)를 보낸다. 안에 든 iframe(서비스 웹)이 parent 로 보낸
+ * 키: 우선 키(priority)는 부트가 window 의 capture 단계에서 플러그인보다 먼저 받아 iframe 안 기본 동작과 전파를 막고
+ * key{key, code, ctrlKey, shiftKey, altKey, metaKey}(KeyboardEvent 와 같은 이름)를 보낸다 (ticket plugin-sandbox-priority-keys). 나머지 창의
+ * 단축키(chords)는 버블 단계에서 보고, 플러그인이 preventDefault 하지 않았을 때만 같은 꼴로 보낸다. 안에 든 iframe(서비스 웹)이 parent 로 보낸
  * 같은 꼴의 key 메시지({t: 'key', …})도 이 문서의 자손에서 온 것이면 같은 규칙으로 넘긴다 — 중첩 문서는 늘 parent 로 보내면 된다
- * (maintain ticket plugin-focus-shortcuts-lost 의 /svc 주입 스크립트와 같은 형식). 무조건 우선 키 목록은 아직 없다 (maintain
- * ticket plugin-focus-shortcuts-lost 가 정한다). 포커스: iframe 창이 focus 를 얻으면 focus.
+ * (maintain ticket plugin-focus-shortcuts-lost 의 /svc 주입 스크립트와 같은 형식). init 에 우선 키(priority)가 오면 플러그인이 만드는
+ * srcdoc iframe 에 전달 스크립트를 넣는다 (frameKeys.ts, ticket plugin-srcdoc-frame-keys). 포커스: iframe 창이 focus 를 얻으면 focus.
  * 테마: 만들 때 창의 CSS 사용자 변수(--vscode-* 등)를 :root 로, 본문 글꼴을 body 로 넘긴다 — 앱에 실행 중 테마 바꾸기가 없어 다시
  * 넘기지 않는다.
  */
+
+import { FRAME_KEYS_BOOT } from './frameKeys';
 
 /** 창이 받는 키 — 이름은 KeyboardEvent 와 같다 */
 export interface FrameKey {
@@ -47,6 +50,8 @@ export interface FrameSpec {
   /** 그대로 넘기는 값 — api·ctx 의 함수가 아닌 멤버. 문서를 이을 때마다 다시 읽는다 (다시 로드된 화면은 그때의 state) */
   values: () => Record<string, unknown>;
   chords: string[];
+  /** 우선 키 — 플러그인보다 먼저 창으로 넘기고, 이 문서 안 srcdoc iframe 에도 전달 스크립트로 넣는다 (frameKeys.ts). 없으면 둘 다 하지 않는다 */
+  priority?: string[];
   codeKeys: Record<string, string>;
   onKey?(k: FrameKey): void;
   onFocus?(): void;
@@ -55,9 +60,10 @@ export interface FrameSpec {
 // 부트 — iframe 안에서 돈다. 번들러가 손대지 않게 문자열로 둔다 (함수의 toString 은 개발 서버의 import 변환이 섞일 수 있다)
 const BOOT = String.raw`
 (() => {
-  let port = null, kind = '', mod = null, seq = 0, fseq = 0, chords = new Set(), codeKeys = {};
+  let port = null, kind = '', mod = null, seq = 0, fseq = 0, chords = new Set(), priority = new Set(), codeKeys = {};
   const waits = new Map(), fns = new Map();
   const root = document.getElementById('root');
+${FRAME_KEYS_BOOT}
   const errText = (e) => (e instanceof Error ? e.message : String(e));
   const enc = (v, d) => {
     if (typeof v === 'function') { fns.set(++fseq, v); return { $f: fseq }; }
@@ -111,10 +117,18 @@ const BOOT = String.raw`
     if (!['control', 'shift', 'alt', 'meta'].includes(key)) parts.push(key);
     return parts.join('+');
   };
+  const sendKey = (e) => port.postMessage({ t: 'key', key: e.key, code: e.code, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey });
+  // 우선 키는 플러그인보다 먼저 — window 의 capture 리스너 중 부트 것이 가장 먼저 붙어(플러그인 코드는 init 뒤에 돈다) 맨 앞에서 받는다
+  addEventListener('keydown', (e) => {
+    if (port === null || !priority.has(chordOf(e))) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    sendKey(e);
+  }, true);
   addEventListener('keydown', (e) => {
     if (port === null || e.defaultPrevented || !chords.has(chordOf(e))) return;
     e.preventDefault();
-    port.postMessage({ t: 'key', key: e.key, code: e.code, ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey });
+    sendKey(e);
   });
   // 안에 든 iframe(서비스 웹 등)이 parent 로 보낸 키도 같은 규칙으로 넘긴다 — 이 문서의 자손에서 온 것만
   addEventListener('message', (ev) => {
@@ -160,7 +174,10 @@ const BOOT = String.raw`
     port.onmessage = (e) => { onMsg(e.data); };
     kind = d.kind;
     chords = new Set(d.chords);
+    priority = new Set(Array.isArray(d.priority) ? d.priority : []);
     codeKeys = d.codeKeys;
+    // 플러그인이 만드는 srcdoc iframe 에 우선 키 전달 스크립트를 넣는다 — mount 전에 지켜보기 시작한다
+    if (Array.isArray(d.priority)) { const fk = { chords: d.priority, codeKeys: d.codeKeys }; hookFrameKeys(() => fk); }
     document.getElementById('theme').textContent = d.css;
     try {
       mod = await import(URL.createObjectURL(new Blob([d.code], { type: 'text/javascript' })));
@@ -183,6 +200,7 @@ body{color:var(--vscode-editor-foreground);background:transparent}
 </style><style id="theme"></style></head><body><div id="root"></div><script>${BOOT}</script></body></html>`;
 
 let themeCache: string | null = null;
+let themeScheme = 'normal';
 /** 창의 CSS 사용자 변수 (계산값 — var() 는 풀려 있다)와 color-scheme(다르면 Chrome 이 다른 출처 iframe 을 불투명 배경으로 칠한다), 본문
  *  글꼴 (앱은 글꼴을 변수가 아니라 body 에 둔다) */
 function themeCss(): string {
@@ -194,7 +212,8 @@ function themeCss(): string {
     if (n.startsWith('--')) parts.push(`${n}:${cs.getPropertyValue(n)}`);
   }
   const body = getComputedStyle(document.body);
-  themeCache = `:root{color-scheme:${cs.colorScheme || 'normal'};${parts.join(';')}}body{font-family:${body.fontFamily};font-size:${body.fontSize}}`;
+  themeScheme = cs.colorScheme || 'normal';
+  themeCache = `:root{color-scheme:${themeScheme};${parts.join(';')}}body{font-family:${body.fontFamily};font-size:${body.fontSize}}`;
   return themeCache;
 }
 
@@ -273,8 +292,12 @@ export class PluginFrame {
     const gen = this.gen;
     this.port = port;
     port.onmessage = (ev: MessageEvent) => void this.onMessage(ev.data as Record<string, unknown>, gen, port);
-    const { kind, entry, code, calls, values, chords, codeKeys } = this.spec;
-    this.el.contentWindow?.postMessage({ t: 'init', kind, entry, code, paths: [...calls.keys()], values: values(), css: themeCss(), chords, codeKeys }, '*', [ch.port2]);
+    const { kind, entry, code, calls, values, chords, priority, codeKeys } = this.spec;
+    const css = themeCss();
+    // iframe 요소의 color-scheme 도 넘긴 값으로 고정한다 — 창의 값이 나중에 바뀌면(늦게 들어온 CSS 의 :root color-scheme 등) 요소는 그것을
+    // 물려받아 문서와 어긋나고, Chrome 이 그 iframe 을 불투명 배경으로 칠한다 (다크 모드에서 흰 화면)
+    this.el.style.colorScheme = themeScheme;
+    this.el.contentWindow?.postMessage({ t: 'init', kind, entry, code, paths: [...calls.keys()], values: values(), css, chords, priority, codeKeys }, '*', [ch.port2]);
   }
 
   private post(m: Record<string, unknown>, port: MessagePort | null = this.port): void {
