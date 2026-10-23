@@ -204,6 +204,10 @@ fn name_ok(name: &str) -> bool {
         && name.split('.').all(|seg| !seg.is_empty() && seg.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
 }
 
+fn env_name_ok(n: &str) -> bool {
+    n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 fn id_ok(id: &str) -> bool {
     id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
@@ -243,6 +247,12 @@ fn check(m: &Value) -> Option<Result<(), String>> {
                 return Err(format!("verb \"{name}\" is declared twice"));
             }
             seen.push(name);
+        }
+        // 정확한 이름만 — 창이 선언만 보고 Install 때 경고하므로 와일드카드를 받지 않는다 (와이어 v49, ticket plugin-verb-env)
+        match &m["env"] {
+            Value::Null => {}
+            Value::Array(a) if a.iter().all(|n| n.as_str().is_some_and(env_name_ok)) => {}
+            _ => return Err("plugin.json: \"env\" must be an array of environment variable names (letters, digits, '_'; no wildcards)".into()),
         }
         Ok(())
     })())
@@ -790,6 +800,8 @@ pub(crate) struct Route {
     id: String,
     name: String,
     argv: Vec<String>,
+    /// 그 플러그인의 manifest env — 동사 ctx.env 로 갈 이름 (와이어 v49, ticket plugin-verb-env)
+    env: Vec<String>,
 }
 
 /// frontRequest 의 method·args 가 이 머신에서 켜진 main 의 선언 동사인가 — `method.args[0]` 우선, 아니면 method (창의 resolve 와 같다).
@@ -801,16 +813,24 @@ pub(crate) fn route(method: &str, argv: &[String]) -> Option<Route> {
     for (cand, rest) in [(argv.first().map(|a| format!("{method}.{a}")), 1), (Some(method.to_string()), 0)] {
         let Some(cand) = cand else { continue };
         if let Some(p) = st.plugs.iter().find(|p| runnable(p) && declared(p, &cand)) {
-            return Some(Route { id: p.id.clone(), name: cand, argv: argv[rest..].to_vec() });
+            let env = p.manifest["env"].as_array().map(|a| a.iter().filter_map(|n| n.as_str().map(str::to_string)).collect()).unwrap_or_default();
+            return Some(Route { id: p.id.clone(), name: cand, argv: argv[rest..].to_vec(), env });
         }
     }
     None
 }
 
-/// 동사 한 건 — 결과는 셸 심의 응답 그대로 (result 문자열이면 stdout)
-pub(crate) async fn run_verb(r: Route, cwd: &str, tmux: Option<String>) -> Result<Value, String> {
+/// 동사 한 건 — 결과는 셸 심의 응답 그대로 (result 문자열이면 stdout). shell_env 는 셸 심이 실은 셸 env 전부이고, ctx.env 에는 그 플러그인이
+/// plugin.json env 에 선언한 이름만 간다 (와이어 v49, ticket plugin-verb-env, 사용자 확정 2026-10-22). 값은 위조할 수 있어 정보일 뿐이다
+pub(crate) async fn run_verb(r: Route, cwd: &str, tmux: Option<String>, shell_env: &Value) -> Result<Value, String> {
     ensure().await;
-    ask_host(json!({"op": "verb", "id": r.id, "name": r.name, "argv": r.argv, "cwd": cwd, "tmux": tmux})).await
+    let env = pick_env(&r.env, shell_env);
+    ask_host(json!({"op": "verb", "id": r.id, "name": r.name, "argv": r.argv, "cwd": cwd, "tmux": tmux, "env": env})).await
+}
+
+/// 선언한 이름 가운데 셸에 있는 것만 — 없는 이름은 키도 넣지 않는다
+fn pick_env(declared: &[String], shell_env: &Value) -> Value {
+    Value::Object(declared.iter().filter_map(|n| Some((n.clone(), json!(shell_env.get(n)?.as_str()?)))).collect())
 }
 
 // ---------------------------------------------------------------- 호스트의 api 호출
@@ -1237,6 +1257,19 @@ mod tests {
         assert!(v(json!([{"name": "a", "visibility": "secret"}])).is_err());
         assert!(v(json!([{"name": "a"}, {"name": "a"}])).is_err());
         assert!(v(json!([{"name": "agents.md"}])).unwrap_err().contains("built-in"), "심의 agents.md 를 가리지 않는다");
+    }
+
+    #[test]
+    fn env_declaration() {
+        let e = |env: Value| check(&json!({"id": "a", "apiVersion": 2, "main": "m.js", "env": env})).unwrap();
+        assert!(e(json!(["SLCODE_SESSION_ID", "_X", "a1"])).is_ok());
+        for bad in [json!("SLCODE_SESSION_ID"), json!(["SLCODE_*"]), json!(["1X"]), json!([""]), json!(["A-B"]), json!([1])] {
+            assert!(e(bad.clone()).is_err(), "{bad}");
+        }
+        let shell = json!({"SLCODE_SESSION_ID": "s1", "GITHUB_TOKEN": "t", "HOME": "/h"});
+        let picked = pick_env(&["SLCODE_SESSION_ID".into(), "CODEX_THREAD_ID".into()], &shell);
+        assert_eq!(picked, json!({"SLCODE_SESSION_ID": "s1"}), "선언한 이름만, 셸에 없는 이름은 키도 없다");
+        assert_eq!(pick_env(&["HOME".into()], &Value::Null), json!({}), "옛 심(env 없음)");
     }
 
     #[test]

@@ -69,9 +69,13 @@ fn main() {
     let cwd = std::env::current_dir()
         .map(|p| p.to_string_lossy().into_owned())
         .unwrap_or_default();
+    // 셸 env 는 params 밖에 싣는다 — 데몬이 main 동사의 플러그인이 선언한 이름만 골라 넘기고, 창으로 가는 요청에는 싣지 않는다
+    // (와이어 v49, ticket plugin-verb-env). 심은 동사가 어느 플러그인 것인지 모른다
+    let env: serde_json::Map<String, serde_json::Value> =
+        if verb == "help" { Default::default() } else { std::env::vars().map(|(k, v)| (k, v.into())).collect() };
     let req = serde_json::json!({
         "id": 1, "method": "frontRequest",
-        "params": {"session": session, "tty": tty, "method": verb, "params": {"args": rest, "cwd": cwd}},
+        "params": {"session": session, "tty": tty, "method": verb, "params": {"args": rest, "cwd": cwd}, "env": env},
     });
     let line = match roundtrip(&sock, &format!("{req}\n")) {
         Ok(l) => l,

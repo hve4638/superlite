@@ -962,7 +962,8 @@ async fn handle_conn(
                         .await
                         .ok()
                         .flatten();
-                        let msg = match pluginhost::run_verb(r, p["params"]["cwd"].as_str().unwrap_or(""), tmux).await {
+                        // 셸 env(params 밖 — 창으로 가는 request 에는 실리지 않는다)는 run_verb 가 그 플러그인의 선언 이름만 고른다 (와이어 v49, ticket plugin-verb-env)
+                        let msg = match pluginhost::run_verb(r, p["params"]["cwd"].as_str().unwrap_or(""), tmux, &p["env"]).await {
                             Ok(v) => json!({"id": id, "result": v}),
                             Err(e) => json!({"id": id, "error": e}),
                         };

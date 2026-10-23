@@ -15,6 +15,8 @@ import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
 import { activeMachine, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, typeOf, type BundledRecord, type PluginRecord, type PluginType } from './plugin';
 import { readNdjson } from './pluginApps';
+import { confirmPluginEnv, declaredEnv } from './pluginEnv';
+import { setMainEnabled } from './pluginMain';
 import { remoteHost, sessions } from './sessions';
 import { versionStep, type VersionStep } from './pluginVersion';
 import { showViewlet } from './workbench';
@@ -46,6 +48,8 @@ export interface SourceItem {
   revision: string;
   /** 플러그인 유형 (plugin.json type, 없으면 apps·services 로) — 설치 머신을 가른다 */
   type: PluginType;
+  /** 동사가 읽을 셸 env 이름 (pluginEnv.declaredEnv) — Install 을 누르면 묻는다 (ticket plugin-verb-env) */
+  env: string[];
 }
 
 interface OpResult {
@@ -146,6 +150,7 @@ function relaySource(d: {
       const m = JSON.parse(f.manifest) as Partial<PluginManifest>;
       return {
         type: typeOf(m as PluginManifest), // 설치 머신을 가른다 — 잘못된 값은 설치 뒤 로더가 오류로 보인다
+        env: declaredEnv(m),
         source: d.id,
         id: String(m.id),
         version: typeof m.version === 'string' ? m.version : '',
@@ -268,6 +273,7 @@ async function runOp(key: string, fn: (progress: (text: string) => void) => Prom
 
 /** 이 PC 의 설치본을 원격에 복사한다 (Install on <원격>, plugin.copyToRemote) — 행의 진행 문장은 sourceOp 로. 실패는 copyToRemote 가 알린다 */
 export async function installOnRemote(rec: PluginRecord, host: string): Promise<void> {
+  if (!(await confirmPluginEnv(rec.id, declaredEnv(rec.manifest)))) return;
   await runOp(opKey(folderName(rec), host), async (p) => {
     await copyToRemote([rec], host, p);
     return { id: rec.id, resolved: '' };
@@ -278,6 +284,7 @@ export async function installOnRemote(rec: PluginRecord, host: string): Promise<
 export async function installItem(item: SourceItem, host = installHostOf(item)): Promise<void> {
   const src = sourceById(item.source);
   if (src === null) throw new Error(`unknown plugin source: ${item.source}`);
+  if (!(await confirmPluginEnv(item.id, item.env))) return; // 동사가 읽을 셸 env — 거절이면 받지 않는다 (ticket plugin-verb-env)
   const r = await runOp(opKey(item.id, host), (p) => src.install(item, host, p));
   await reloadAt(host);
   notify('info', `Installed ${r.id} (${r.resolved})${host !== '' ? ` on ${host}` : ''}.`);
@@ -289,6 +296,9 @@ export async function switchVersion(rec: PluginRecord, item: SourceItem): Promis
   const src = sourceById(item.source);
   if (src === null) throw new Error(`unknown plugin source: ${item.source}`);
   const name = folderName(rec);
+  // 그 버전이 새로 선언한 env 이름이 있을 때만 묻는다 — 지금 설치본이 이미 읽던 이름은 Install 때 보였다
+  const had = declaredEnv(rec.manifest);
+  if (item.env.some((n) => !had.includes(n)) && !(await confirmPluginEnv(item.id, item.env))) return;
   const r = await runOp(opKey(name, rec.machine), (p) => src.install(item, rec.machine, p));
   await reloadAt(rec.machine);
   notify('info', `${name} is now ${item.version} (${r.resolved}).`);
@@ -305,8 +315,24 @@ export async function updatePlugin(rec: PluginRecord): Promise<void> {
     notify('info', `${name} is up to date (${r.resolved}).`);
     return;
   }
+  const had = declaredEnv(rec.manifest);
+  const wasOn = rec.status !== 'disabled';
   await reloadAt(rec.machine);
   notify('info', `Updated ${name} to ${r.resolved}.`);
+  await askNewEnv(name, rec.machine, had, wasOn);
+}
+
+/** Update 뒤 — 새 판이 늘린 env 이름이 있으면 그 main 을 먼저 끄고 묻는다 (사용자 결정 2026-10-23). 받기 전에는 새 매니페스트를 모른다.
+ *  Continue 면 업데이트 전 켜짐 상태로 되돌리고, Cancel 이면 꺼 둔다 */
+async function askNewEnv(name: string, machine: string, had: string[], wasOn: boolean): Promise<void> {
+  const now = plugins.list.find((x) => x.machine === machine && folderName(x) === name);
+  if (now === undefined) return;
+  const names = declaredEnv(now.manifest);
+  if (!names.some((n) => !had.includes(n))) return;
+  if (wasOn) await setMainEnabled(now, false);
+  if (await confirmPluginEnv(now.id, names)) {
+    if (wasOn) await setMainEnabled(now, true);
+  } else if (wasOn) notify('info', `${now.id} was disabled.`);
 }
 
 /** 새 버전 확인. only 가 있으면 그 설치본만 바로 묻고(사용자 요청) 결과를 알린다. 없으면 출처 설치본 전부(이 PC·로드한 원격, machine 이

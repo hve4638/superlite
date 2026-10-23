@@ -1,0 +1,13 @@
+{
+  "id": "env-hello",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "env": ["SLCODE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"],
+  "verbs": [
+    {
+      "name": "env-hello",
+      "help": "Tell which agent session ran this command (reads only the env names in plugin.json)"
+    }
+  ]
+}

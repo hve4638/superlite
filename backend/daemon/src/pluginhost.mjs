@@ -128,14 +128,15 @@ function findVerb(name, argv) {
   return null;
 }
 
-async function runVerb(p, def, argv, cwd, tmux) {
+// env 는 데몬이 고른 그 플러그인의 선언 이름만 (와이어 v49, ticket plugin-verb-env). verbs.run 으로 이어 부르면 넘기지 않는다 — 선언하지 않은 플러그인에 값이 가지 않게
+async function runVerb(p, def, argv, cwd, tmux, env = {}) {
   const dash = argv.indexOf('--');
   if ((dash === -1 ? argv : argv.slice(0, dash)).includes('--help')) return helpOf(def);
   await ensureActive(p);
   if (p.status === 'error') throw new Error(`plugin "${p.id}" failed to start: ${p.error}`);
   const run = p.handlers.get(def.name);
   if (run === undefined) throw new Error(`plugin "${p.id}" did not attach a handler to verb "${def.name}" (api.verbs.handle)`);
-  const r = await run(parseArgs(def, argv), { cwd, tmux });
+  const r = await run(parseArgs(def, argv), { cwd, tmux, env });
   return r === undefined ? null : r;
 }
 
@@ -325,7 +326,7 @@ async function onMessage(m) {
       try {
         const def = p?.manifest.verbs?.find((v) => v.name === m.name);
         if (p === undefined || def === undefined) throw new Error(`unknown verb: ${m.name}`);
-        send({ op: 'reply', rid: m.rid, result: await runVerb(p, def, m.argv ?? [], m.cwd ?? os.homedir(), m.tmux ?? null) });
+        send({ op: 'reply', rid: m.rid, result: await runVerb(p, def, m.argv ?? [], m.cwd ?? os.homedir(), m.tmux ?? null, m.env ?? {}) });
       } catch (e) {
         send({ op: 'reply', rid: m.rid, error: errText(e) });
       }

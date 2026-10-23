@@ -8,6 +8,7 @@ import { matchCount, search, setQuery, toggleCase, toggleFileCollapsed } from '.
 import { ContextMenuItem, openContextMenu, openQuickInput, showViewlet, workbench } from '../../model/workbench'
 import { folderName, loadPlugins, plugins, pluginsEnabled, setBundledInstalled, setPluginEnabled, uninstallPlugin, BundledRecord, PluginRecord } from '../../model/plugin'
 import { openMainLog, restartMain, setMainEnabled } from '../../model/pluginMain'
+import { answerPluginEnv, envAsk } from '../../model/pluginEnv'
 import { checkSourceUpdates, installItem, lookupSources, lookupState, searchHits, sourceById, sourceOf, sourceOp, switchVersion, updatePlugin, SearchHit, SourceItem } from '../../model/pluginSources'
 import { saveSettings } from '../../model/settings'
 import { errText, notify } from '../../model/notifications'

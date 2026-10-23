@@ -36,6 +36,12 @@ export interface PluginManifest {
   /** main 의 셸 동사 (apiVersion 2) — `superlite <이름>` 은 창을 거치지 않고 데몬이 그 머신의 main 으로 보낸다. 처리 함수는 main 이
    *  `api.verbs.handle(name, run)` 으로 붙인다. 내장 동사의 이름(open·card·agent 등)과 겹치면 로드 오류다 */
   verbs?: VerbDecl[];
+  /** 동사가 읽을 셸 환경변수 이름 (apiVersion 2, 와이어 v49, ticket plugin-verb-env). 이 플러그인의 main 동사가 불리면 ctx.env 에 이 이름들의 값만
+   *  온다 — 선언하지 않은 이름은 오지 않고, 셸에 없는 이름은 키가 없다. 정확한 이름만 받는다(와일드카드 없음, 잘못된 이름은 로드 오류).
+   *  Install 을 누르면 superlite 가 이 목록을 보이고 확인을 받는다 — SLCODE_*·SUPERLITE_*·CLAUDE_CODE_SESSION_ID·CODEX_THREAD_ID 만
+   *  있으면 묻지 않고, TOKEN·SECRET·PASS·KEY 처럼 비밀값으로 보이는 이름은 강하게 경고한다.
+   *  예: ["SLCODE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] (어느 에이전트 세션이 불렀는가) */
+  env?: string[];
   /** 설정 절 (apiVersion 2) — 창이 이것으로 설정 탭의 폼을 그린다. 값은 세션 머신에 저장되어 그 머신에 붙은 PC 들이 같은 값을 본다.
    *  main 은 settings.get·onChange 로 읽는다 */
   settings?: SettingsSection;
@@ -478,6 +484,9 @@ export type VerbArgs = Record<string, string | string[] | boolean | undefined>;
 export interface VerbContext {
   cwd: string;
   tmux: string | null;
+  /** 동사를 친 셸의 환경변수 가운데 plugin.json env 에 선언한 것 (새 방식 main 동사만, 와이어 v49, ticket plugin-verb-env). 창에서 도는 동사와
+   *  verbs.run 으로 이어 부른 동사에는 없다. 셸이 값을 마음대로 바꿀 수 있으므로 권한 판단에 쓰지 않고 정보로만 쓴다 */
+  env?: Record<string, string>;
 }
 
 /** 동사 하나 — 이름은 점 구분(`app.start`), 심 argv `app start` 두 토큰도 같은 항목으로 해석된다. 반환값이 문자열이면 심 stdout,

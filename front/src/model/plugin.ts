@@ -255,6 +255,14 @@ function parseManifest(text: string): PluginManifest {
       }
       m.settings = r.settings as PluginManifest['settings'];
     }
+    // 동사 ctx.env 로 갈 셸 env 이름 (ticket plugin-verb-env) — 데몬 pluginhost check 와 같은 규칙. Update·Install on <원격>·버전 바꾸기의 경고가 읽는다
+    if (r.env !== undefined) {
+      const e = strList(r.env);
+      if (e === null || !e.every((n) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(n))) {
+        throw new Error('plugin.json: "env" must be an array of environment variable names (letters, digits, \'_\'; no wildcards)');
+      }
+      m.env = e;
+    }
     // 3단계 — renderer 는 창의 sandbox iframe 하나, 화면은 뷰마다 진입 파일 (model/pluginRenderer)
     if (r.renderer !== undefined) {
       if (typeof r.renderer !== 'string' || r.renderer === '') throw new Error('plugin.json: "renderer" must be a non-empty string');

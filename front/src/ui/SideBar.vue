@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { hideFloatingSideBar, sideBarPinned, workbench } from '../model/workbench';
 import { dialog } from '../model/dialog';
+import { envAsk } from '../model/pluginEnv';
 import { runSearch, clearSearch, collapseAllResults } from '../model/search';
 import { refreshHosts } from '../model/remote';
 import { collapseAll, refreshTree } from '../model/files';
@@ -93,12 +94,12 @@ const split = computed(() => !sideBarPinned() && workbench.activeViewlet === 'ex
 
 // ---- 플로팅 사이드바는 포커스를 쥐고 있고, 포커스가 밖으로 나가거나 Esc 를 받으면 접힌다 (사용자 결정
 // 2026-09-22 — floating-sidebar 의 "포커스 이동만으로는 안 접힘" 을 뒤집는다). 사이드바에서 열린 것(컨텍스트
-// 메뉴·확인 창)은 안으로 친다. 고정 상태는 건드리지 않는다
+// 메뉴·확인 창·Install 의 env 경고)은 안으로 친다. 고정 상태는 건드리지 않는다
 const rootEl = ref<HTMLElement | null>(null);
 
 /** 사이드바가 띄운 오버레이 — 포커스가 여기로 가도 "밖" 이 아니다 (GitAuthDialog 는 뷰 안이라 해당 없음) */
 function spawnedOverlay(): boolean {
-  return workbench.contextMenu.open || dialog.pending !== null;
+  return workbench.contextMenu.open || dialog.pending !== null || envAsk.pending !== null;
 }
 
 /** 사용자가 사이드바 안으로 포커스를 준 적이 있는가 — 잃을 포커스가 있어야 "벗어남" 이 성립한다.

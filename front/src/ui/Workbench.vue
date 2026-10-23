@@ -19,6 +19,8 @@ import QuickInput from './QuickInput.vue';
 import ContextMenu from './ContextMenu.vue';
 import Sash from './widgets/Sash.vue';
 import ConfirmDialog from './widgets/ConfirmDialog.vue';
+import PluginEnvDialog from './views/PluginEnvDialog.vue';
+import { envAsk } from '../model/pluginEnv';
 import LinkedDialog from './widgets/LinkedDialog.vue';
 import GitAuthDialog from './views/GitAuthDialog.vue';
 import AboutDialog from './widgets/AboutDialog.vue';
@@ -140,6 +142,8 @@ const editorAreas = computed(() =>
       @secondary="answerConfirm('secondary')"
       @cancel="answerConfirm('cancel')"
     />
+    <!-- Install 직전 플러그인 env 경고 (ticket plugin-verb-env) — 앱·웹 같은 내장 모달 (OS 다이얼로그에는 스크롤 상자가 없다) -->
+    <PluginEnvDialog v-if="envAsk.pending" />
     <!-- Open Externally 연결 대화상자 (ticket external-shared-link) — 바깥 변경·끊긴 연결 항목을 누르면. 그 상태를 벗어나면 닫힌다 -->
     <LinkedDialog v-if="linkDialog.item && (linkDialog.item.state === 'conflict' || linkDialog.item.state === 'broken')" />
     <!-- git 자격 대화상자 (credential 프롬프트·GitHub device flow·수동 등록) — 사이드바가 아니라 여기서: 플로팅 사이드바 안에서는
