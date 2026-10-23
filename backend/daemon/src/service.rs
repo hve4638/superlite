@@ -926,7 +926,7 @@ const USER_ENV_TIMEOUT: Duration = Duration::from_secs(10);
 #[cfg(unix)]
 const USER_ENV_SKIP: &[&str] = &["PWD", "OLDPWD", "SHLVL", "_", "TMUX", "TMUX_PANE", "PS1", "PS2", "PS4", "PROMPT_COMMAND"];
 
-#[cfg(unix)]
+// cfg 없음 — with_cli_path 가 Windows 에서도 부른다 (거기서는 path_prefixed 가 셸과 무관하게 명령을 그대로 둔다)
 fn login_shell() -> String {
     std::env::var("SHELL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "sh".into())
 }

@@ -1,7 +1,15 @@
 <script lang="ts">
 import * as pdfjsLib from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
-import 'pdfjs-dist/web/pdf_viewer.css';
+import viewerCss from 'pdfjs-dist/web/pdf_viewer.css?inline';
+
+// pdf.js 뷰어 CSS 는 뷰어 뿌리(.pdf-js) 안에만 건다 — 전역으로 넣으면 최상위 `.sidebar` 규칙이 superlite 사이드바에, `:root` 의
+// color-scheme·변수 수십 개가 문서 전체(플러그인 iframe 테마까지)에 걸린다 (ticket pinned-sidebar-pdfjs-css-leak). :root 를 :scope 로
+// 바꿔 변수·light-dark() 가 뿌리에서 계산되게 한다. ponytail: pdf.js 가 documentElement 에 쓰는 --viewer-container-height 는 뿌리의
+// 기본값 0 에 가려진다 — 쓰는 곳은 쪽 단위 스크롤·펼침의 .dummyPage 뿐이라 이 뷰어(연속 스크롤)와 무관
+const viewerStyle = document.createElement('style');
+viewerStyle.textContent = `@scope (.pdf-js) {${viewerCss.replace(/:root\b/g, ':scope')}}`;
+document.head.append(viewerStyle);
 
 // pdf.js 렌더러 — 연속 스크롤(PDFViewer: 보이는 페이지만 canvas 로 그린다)·텍스트 레이어(선택·복사)·문서 안 찾기.
 // 이 블록은 모듈 평가 때 한 번 돈다 (script setup 의 최상위는 인스턴스마다) — PdfView 의 유휴 프리웜이 이 모듈을 불러

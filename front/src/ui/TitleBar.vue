@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue';
-import { openQuickInput, openContextMenu } from '../model/workbench';
+import { openQuickInput, openContextMenu, hideFloatingSideBar } from '../model/workbench';
 import { openFolderTab } from '../model/editors';
 import { createTerminal } from '../model/terminal';
 import { endEditorDrag, startNewTabDrag } from './editor/tabDnd';
@@ -236,11 +236,18 @@ function onNewTabDragStart(e: DragEvent, kind: 'new-folder' | 'new-terminal'): v
   if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
   startNewTabDrag(kind);
 }
+
+// 제목 줄 빈 곳(창 끌기 영역)을 누르면 플로팅 사이드바를 접는다 — 편집기 영역(Workbench 의 .main-slot)과 같은 "사이드바 밖
+// 클릭". WHY mousedown: 앱은 이 자리의 mousedown 에서 창 끌기를 시작해(Tauri drag.js) click 이 오지 않는다 — 창을 끌어도 접힌다.
+// 판정은 drag.js 와 같게 target 자신이 끌기 영역일 때만 (세션 탭·버튼은 제외). 리스너는 요소에 붙어 drag.js(document)보다 먼저 돈다
+function onTitleBarDown(e: MouseEvent): void {
+  if (e.button === 0 && e.target instanceof HTMLElement && e.target.hasAttribute('data-tauri-drag-region')) hideFloatingSideBar();
+}
 </script>
 
 <template>
   <!-- data-tauri-drag-region 은 이벤트 target 에만 적용된다 — 드래그할 빈 영역마다 직접 붙인다 -->
-  <div ref="titlebarEl" class="titlebar" data-tauri-drag-region>
+  <div ref="titlebarEl" class="titlebar" data-tauri-drag-region @mousedown="onTitleBarDown">
     <!-- 좌측정렬 워크스페이스 세션 탭 (decision/workspace-session-tabs.md, Windows Terminal 참조)
          — 탭 밖 여백은 드래그 영역. 웹에서도 그린다 (mock 만 제외) -->
     <div class="titlebar-tabs" data-tauri-drag-region>
