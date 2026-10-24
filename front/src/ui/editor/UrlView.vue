@@ -26,6 +26,7 @@ import { useSessionScope } from './sessionScope';
 import { errText, notify } from '../../model/notifications';
 import { clearWebviewCache, openExternal } from '../../model/window';
 import { closeForward, forwardSupported, forwardTarget, forwardedUrl, openForward } from '../../model/forward';
+import { forwardMarked, forwardPortChanged, markExternalOpen } from '../../model/forwardMark';
 import { canGoBack, canGoForward, goBack, goForward, onFrameGone, onFrameLoad } from './urlNav';
 
 const props = defineProps<{ groupId: number; tabId: string; url: string; proxy?: boolean }>();
@@ -69,11 +70,16 @@ const proxyTitle = computed(() => {
   return props.proxy === true && fwdPort.value !== null ? `${base} — forwarded to http://127.0.0.1:${fwdPort.value}/` : base;
 });
 
+/** 포트가 바뀌면 외부 열기 표시도 맞춘다 (model/forwardMark — 외부로 연 포트가 아니게 되면 끊긴 것) */
+function setFwdPort(port: number | null): void {
+  fwdPort.value = port;
+  forwardPortChanged(props.tabId, port);
+}
 function releaseForward(): void {
   fwdSeq++;
   if (held !== null) closeForward(session.session, held);
   held = null;
-  fwdPort.value = null;
+  setFwdPort(null);
   fwdBusy.value = false;
 }
 /** 새로고침 때 쥔 포워드를 다시 연다 — 새 참조를 받은 뒤 쥐던 참조를 반납해 relay 참조 수는 그대로. 포트가 바뀌었으면
@@ -87,7 +93,7 @@ async function refreshForward(): Promise<void> {
     const port = await openForward(session.session, want);
     closeForward(session.session, want); // 기다리는 사이 반납·교체됐으면 방금 받은 참조, 아니면 쥐던 참조
     if (my !== fwdSeq) return;
-    fwdPort.value = port;
+    setFwdPort(port);
   } catch (e) {
     if (my !== fwdSeq) return;
     releaseForward();
@@ -114,7 +120,7 @@ async function syncForward(): Promise<void> {
     }
     onFrameGone(props.tabId);
     loaded.value = false;
-    fwdPort.value = port;
+    setFwdPort(port);
     diagNav(forwardedUrl(src.value, port));
   } catch (e) {
     if (my !== fwdSeq) return;
@@ -191,9 +197,10 @@ async function reload(hard = false): Promise<void> {
   frameKey.value++;
   if (frameSrc.value !== '') diagNav(frameSrc.value);
 }
-/** 외부 브라우저 — 토글이 작동 중이면 포워드 주소 (원래 주소는 사용자 PC 에서 안 닿는다) */
+/** 외부 브라우저 — 토글이 작동 중이면 포워드 주소 (원래 주소는 사용자 PC 에서 안 닿는다). 포워드 주소로 열었으면 표시를 단다 */
 function external(): void {
   openExternal(frameSrc.value !== '' ? frameSrc.value : props.url);
+  markExternalOpen(props.tabId, proxyOn.value ? fwdPort.value : null);
 }
 function onLoad(): void {
   const el = frame.value;
@@ -299,7 +306,12 @@ onBeforeUnmount(() => {
         :title="proxyTitle"
         @click="setUrlTabProxy(tabId, proxy !== true)"
       />
-      <span class="nav codicon codicon-link-external" :class="{ disabled: url === '' }" title="Open in External Browser" @click="external()" />
+      <span
+        class="nav codicon codicon-link-external"
+        :class="{ disabled: url === '', 'fwd-external': forwardMarked(tabId) }"
+        :title="forwardMarked(tabId) ? 'Open in External Browser — opened through this tab\'s forward; closing the tab disconnects it' : 'Open in External Browser'"
+        @click="external()"
+      />
     </div>
     <div v-if="error !== ''" class="blocked">{{ error }}</div>
     <iframe
@@ -352,6 +364,10 @@ onBeforeUnmount(() => {
 }
 .nav.active {
   color: var(--vscode-textLink-foreground);
+}
+/* 외부 열기 표시 (ticket url-tab-external-forward-mark) — 탭바 지구본과 같은 색 */
+.nav.fwd-external {
+  color: var(--sl-forward-external);
 }
 .addr {
   flex: 1;

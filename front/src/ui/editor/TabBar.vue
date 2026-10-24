@@ -12,6 +12,7 @@ import { DND_CARD, cardDrag, editorDrag, endEditorDrag, isForeignDrag, readForei
 import FileIcon from '../widgets/FileIcon.vue';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import { configTooltip, isConfigPath } from '../../model/configfiles';
+import { forwardMarked } from '../../model/forwardMark';
 import ProgressBar from '../widgets/ProgressBar.vue';
 import StripScroll from '../widgets/StripScroll.vue';
 
@@ -385,7 +386,7 @@ function onForeignDrop(e: DragEvent) {
         <span v-if="iconTab(tab).kind === 'terminal'" class="codicon codicon-terminal tab-icon" />
         <span v-else-if="iconTab(tab).kind === 'deck'" class="codicon codicon-layers tab-icon" />
         <span v-else-if="iconTab(tab).kind === 'folder'" class="codicon codicon-folder tab-icon" />
-        <span v-else-if="iconTab(tab).kind === 'url'" class="codicon codicon-globe tab-icon" />
+        <span v-else-if="iconTab(tab).kind === 'url'" class="codicon codicon-globe tab-icon" :class="{ 'fwd-external': forwardMarked(iconTab(tab).id) }" />
         <span v-else-if="iconTab(tab).kind === 'settings' || isConfigPath(iconTab(tab).path)" class="codicon codicon-settings-gear tab-icon" />
         <span v-else-if="iconTab(tab).kind === 'downloads'" class="codicon codicon-cloud-download tab-icon" />
         <span v-else-if="iconTab(tab).kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).icon ?? 'extensions'}`" />
@@ -532,6 +533,10 @@ function onForeignDrop(e: DragEvent) {
   font-size: 16px;
   margin-right: 6px;
   flex-shrink: 0;
+}
+/* 포워드 주소로 외부 브라우저를 연 URL 탭 (ticket url-tab-external-forward-mark) — 닫으면 외부 브라우저가 끊긴다 */
+.tab-icon.fwd-external {
+  color: var(--sl-forward-external);
 }
 .tab-label {
   font-size: 13px;

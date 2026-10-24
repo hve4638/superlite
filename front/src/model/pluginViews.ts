@@ -73,6 +73,20 @@ function findTab(id: string, groups = editors.groups): TabLoc | null {
   return null;
 }
 
+/** 그 tmux 세션의 서비스를 연 플러그인 탭·카드 — 요청자가 터미널이 아니라 서비스 카드 안의 셸(slcode 카드 등)일 때 (메인 창의
+ *  unitOf 와 같은 대응, 와이어 v48). ticket orchestration-plugin-apply — 워커 카드가 요청자 deck 이 아닌 곳에 열리던 문제 */
+function findServiceCard(tmux: string, at: SessionCtx): TabLoc | null {
+  const own = (t: Tab) => t.kind === 'plugin' && at.mainWindow.unitOf(t) === tmux;
+  for (const g of at.editors.editors.groups) {
+    for (const t of g.tabs) {
+      if (own(t)) return { groupId: g.id, holder: g, tab: t };
+      const c = t.kind === 'deck' ? t.cards.tabs.find(own) : undefined;
+      if (c && t.kind === 'deck') return { groupId: g.id, holder: t.cards, hostTabId: t.id, tab: c };
+    }
+  }
+  return null;
+}
+
 /** 열린 같은 id 의 탭·카드 — sessions 순서로 각 세션의 그룹·카드 목록에서 찾는다 (openView 가 새로 열기 전에). 없으면 숨긴 deck 의
  *  보존 card — 이 창에 열린 자리가 없어 보관소에만 있다. 그 deck 을 다시 열고 그 자리를 준다 (ticket plugin-card-reopen-hidden-deck —
  *  새 deck 에 같은 key 의 사본을 만들지 않게). 이미 생긴 사본 쌍은 보관소 순서로 먼저 것 (자동 정리 안 함, 사용자 확정 2026-10-15) */
@@ -130,7 +144,7 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
 function openAfter(tab: PluginTab, opener: string, at: SessionCtx, end: boolean, focus: boolean): boolean {
   const { terminals, editors: ed } = at;
   const term = terminals.terminals.list.find((t) => t.tmux?.id === opener);
-  const loc = findTab(term ? `terminal:${term.id}` : opener, ed.editors.groups);
+  const loc = term ? findTab(`terminal:${term.id}`, ed.editors.groups) : (findTab(opener, ed.editors.groups) ?? findServiceCard(opener, at));
   if (loc === null) return false;
   const host = loc.hostTabId ?? loc.tab.id;
   const group = ed.editors.groups.find((g) => g.id === loc.groupId);
@@ -412,7 +426,8 @@ function ensureHooked(): void {
 
 /** 이 창에서 그 요청자(tmux 터미널 또는 플러그인 탭·카드)가 든 세션 (views.open 의 opener·near) */
 function sessionWithOpener(ref: string): SessionCtx | null {
-  return allSessionCtxs().find((c) => c.terminals.terminals.list.some((t) => t.tmux?.id === ref) || findTab(ref, c.editors.editors.groups) !== null) ?? null;
+  return allSessionCtxs().find((c) => c.terminals.terminals.list.some((t) => t.tmux?.id === ref) || findTab(ref, c.editors.editors.groups) !== null
+    || findServiceCard(ref, c) !== null) ?? null;
 }
 
 export function createViewsApi(rec: PluginRecord): PluginViews {

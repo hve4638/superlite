@@ -1,0 +1,11 @@
+role: 외부 열기 표시 (ticket url-tab-external-forward-mark) — 포워드 주소(127.0.0.1:N)로 외부 브라우저를 연 URL 탭은 탭바 지구본과 툴바의 Open in External Browser 버튼을 칠한다. 외부 브라우저는 그 탭이 쥔 포워드에 기대므로, 탭을 정리하다 닫아 끊는 일을 막는다. 탭 id → 외부로 열 때의 로컬 포트 (vue reactive Map, 창마다 하나 — URL 탭 id 는 'url:'+난수라 세션끼리 겹치지 않는다). 탭의 포워드 포트가 그 값이 아니게 되면(반납 — 토글 끔·대상 바뀜·탭 닫힘·재접속·탭 이동의 재마운트, 새로고침이 새 포트를 받음) 외부 브라우저는 끊긴 것이라 지운다. 저장하지 않는다 (앱을 다시 띄우면 포워드가 없다)
+
+export fn forwardMarked(tabId) -> boolean {
+  role: 그 탭에 표시가 있는가 — TabBar 의 URL 탭 지구본·UrlView 의 외부 열기 버튼이 칠할지
+}
+export fn markExternalOpen(tabId, port?) {
+  role: 외부 열기 — port 는 포워드 주소로 열었으면 그 로컬 포트, 원래 주소로 열었으면 없음(칠하지 않는다)
+}
+export fn forwardPortChanged(tabId, port?) {
+  role: 탭의 포워드 포트가 바뀌었다 (없음 = 반납) — 외부로 연 포트와 다르면 표시를 지운다. UrlView 가 포트를 바꿀 때마다 부른다
+}
