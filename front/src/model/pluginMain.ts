@@ -20,6 +20,7 @@ import { backendApiUrl } from './host';
 import { dismissNotification, errText, notify, notifyWithId } from './notifications';
 import { openFile } from './editors';
 import { settings } from './settings';
+import { binClash } from './pluginBin';
 
 /** 머신('' 는 이 PC) → 그 머신 데몬의 main 런타임 상태 */
 export const mainStates = reactive(new Map<string, MainHostState>());
@@ -62,6 +63,10 @@ function apply(): void {
       : p.status === 'active' ? `Main running on ${rec.machine || 'this PC'}${node?.version ? ` (Node.js ${node.version})` : ''}`
       : p.status === 'waiting' ? 'Main starts on its first verb'
       : undefined;
+  }
+  // 같은 머신의 두 플러그인이 같은 명령을 선언하면 데몬은 둘 다 링크하지 않는다 — 상태가 다 정해진 뒤에 견준다 (ticket plugin-command-path)
+  for (const rec of plugins.list) {
+    if (rec.main) rec.note = binClash(plugins.list, rec) ?? rec.note;
   }
   syncSettings();
 }

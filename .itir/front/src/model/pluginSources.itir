@@ -4,6 +4,7 @@ import { errText, notify } from './notifications'
 import { activeMachine, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, typeOf, BundledRecord, PluginRecord, PluginType } from './plugin'
 import { readNdjson } from './pluginApps'
 import { confirmPluginEnv, declaredEnv } from './pluginEnv'
+import { binTaken, declaredBin } from './pluginBin'
 import { setMainEnabled } from './pluginMain'
 import { remoteHost, sessions } from './sessions'
 import { versionStep, VersionStep } from './pluginVersion'
@@ -14,7 +15,7 @@ role: 플러그인 출처 (ticket plugin-github-install, plugin-local-source-ins
 
 // 출처 기록의 공통 칸 — source·resolved(받은 버전 이름)·checkedAt·checkError. 나머지는 출처마다
 export type SourceRecord
-// 출처 조회 결과 하나 — source·id·version·title(출처 안 이름, GitHub 은 owner/repo)·detail·url(외부 페이지)·src(출처 install 인자)·place(출처 안 자리 — 설치본의 placeOf 와 같으면 같은 플러그인의 다른 버전)·revision(받을 판, git 은 커밋)·type(plugin.json 의 유형 — 설치 머신을 가른다)·env(pluginEnv.declaredEnv — Install 모달, ticket plugin-verb-env)
+// 출처 조회 결과 하나 — source·id·version·title(출처 안 이름, GitHub 은 owner/repo)·detail·url(외부 페이지)·src(출처 install 인자)·place(출처 안 자리 — 설치본의 placeOf 와 같으면 같은 플러그인의 다른 버전)·revision(받을 판, git 은 커밋)·type(plugin.json 의 유형 — 설치 머신을 가른다)·env(pluginEnv.declaredEnv — Install 모달, ticket plugin-verb-env) · bin(pluginBin.declaredBin — PATH 에 넣을 명령 이름, 그 머신의 다른 플러그인이 쓰면 설치하지 않는다)
 export type SourceItem
 type OpResult
 // 출처 하나 — id(기록의 source 값)·label·icon(codicon)·claims(검색어가 이 출처를 명시하는지)·query(출처에 보낼 검색어 = 조회 캐시 키, remote 는 활성 원격 세션의 호스트를 채우고 원격 세션이 아니면 throw)·lookup(없거나 플러그인이 아니면 null, 실패는 throw)·install·update(설치 머신 host, 진행 문장 콜백)·check(name, force, host)·updateOf(기록 → 업데이트 버전 이름)·describe(행의 출처 줄)·keys(검색어와 맞춰 볼 이름들)·pageUrl·placeOf(설치본 기록 → {place, revision}, SourceItem 과 같은 꼴)
@@ -54,13 +55,13 @@ export fn installHostOf(item) -> host {
   role: 검색 결과를 설치할 머신 — workspace 면 활성 세션의 머신, ui 면 이 PC
 }
 export fn installOnRemote(rec, host) {
-  role: 이 PC 의 설치본을 원격에 복사 (Install on <원격>) — runOp(opKey(이름, host)) 안에서 plugin.copyToRemote, 진행 문장은 sourceOp. 그 전에 pluginEnv.confirmPluginEnv(설치본 매니페스트의 선언) — 거절이면 아무것도 하지 않는다 (ticket plugin-verb-env)
+  role: 이 PC 의 설치본을 원격에 복사 (Install on <원격>) — 그 원격의 다른 플러그인이 같은 명령 이름(bin)을 쓰면 throw (pluginBin.binTaken, ticket plugin-command-path). runOp(opKey(이름, host)) 안에서 plugin.copyToRemote, 진행 문장은 sourceOp. 그 전에 pluginEnv.confirmPluginEnv(설치본 매니페스트의 선언) — 거절이면 아무것도 하지 않는다 (ticket plugin-verb-env)
 }
 export fn installItem(item, host?) {
-  role: 검색 결과의 Install — pluginEnv.confirmPluginEnv(item.env, 거절이면 아무것도 하지 않는다 — ticket plugin-verb-env) 뒤 host(기본 installHostOf)에 출처 install 뒤 reloadAt(설치본이 목록에 들어온다) + 완료 알림. 실패는 throw (Plugins 뷰가 알림)
+  role: 검색 결과의 Install — 그 머신의 다른 플러그인이 같은 명령 이름(item.bin)을 쓰면 throw (pluginBin.binTaken), 그다음 pluginEnv.confirmPluginEnv(item.env, 거절이면 아무것도 하지 않는다 — ticket plugin-verb-env) 뒤 host(기본 installHostOf)에 출처 install 뒤 reloadAt(설치본이 목록에 들어온다) + 완료 알림. 실패는 throw (Plugins 뷰가 알림)
 }
 export fn switchVersion(rec, item) {
-  role: 설치본을 같은 자리의 다른 버전(검색 결과)으로 — 그 버전이 지금 설치본에 없는 env 이름을 선언하면 먼저 confirmPluginEnv (ticket plugin-verb-env). 출처 install(relay 가 이전 설치의 files 만 갈아 끼우고 플러그인이 만든 bin/·.fetch/ 는 남긴다, 기록의 ref 가 그 검색의 ref 가 되어 이후 Update 는 그것을 따른다 — 설치본의 머신에) 뒤 reloadAt + 완료 알림. 실패는 throw (Plugins 뷰가 Upgrade·Downgrade·Switch failed 로 알림)
+  role: 설치본을 같은 자리의 다른 버전(검색 결과)으로 — 그 버전의 명령 이름이 같은 머신의 다른 플러그인과 겹치면 throw (pluginBin.binTaken). 그 버전이 지금 설치본에 없는 env 이름을 선언하면 먼저 confirmPluginEnv (ticket plugin-verb-env). 출처 install(relay 가 이전 설치의 files 만 갈아 끼우고 플러그인이 만든 bin/·.fetch/ 는 남긴다, 기록의 ref 가 그 검색의 ref 가 되어 이후 Update 는 그것을 따른다 — 설치본의 머신에) 뒤 reloadAt + 완료 알림. 실패는 throw (Plugins 뷰가 Upgrade·Downgrade·Switch failed 로 알림)
 }
 export fn updatePlugin(rec) {
   role: 기록된 출처로 다시 받기 — 바뀐 것이 없으면(unchanged) 재로드 없이 check(force 아님 — 방금 확인 시각을 적어 출처에 묻지 않는다)로 기록만 다시 읽고 "up to date" 알림, 받았으면 reloadAt + 완료 알림 (설치본의 머신) 뒤 askNewEnv. 실패는 throw

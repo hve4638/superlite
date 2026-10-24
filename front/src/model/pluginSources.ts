@@ -16,6 +16,7 @@ import { errText, notify } from './notifications';
 import { activeMachine, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, typeOf, type BundledRecord, type PluginRecord, type PluginType } from './plugin';
 import { readNdjson } from './pluginApps';
 import { confirmPluginEnv, declaredEnv } from './pluginEnv';
+import { binTaken, declaredBin } from './pluginBin';
 import { setMainEnabled } from './pluginMain';
 import { remoteHost, sessions } from './sessions';
 import { versionStep, type VersionStep } from './pluginVersion';
@@ -50,6 +51,8 @@ export interface SourceItem {
   type: PluginType;
   /** 동사가 읽을 셸 env 이름 (pluginEnv.declaredEnv) — Install 을 누르면 묻는다 (ticket plugin-verb-env) */
   env: string[];
+  /** PATH 에 넣을 명령 이름 (pluginBin.declaredBin) — 그 머신의 다른 플러그인이 쓰는 이름이면 설치하지 않는다 (ticket plugin-command-path) */
+  bin: string[];
 }
 
 interface OpResult {
@@ -151,6 +154,7 @@ function relaySource(d: {
       return {
         type: typeOf(m as PluginManifest), // 설치 머신을 가른다 — 잘못된 값은 설치 뒤 로더가 오류로 보인다
         env: declaredEnv(m),
+        bin: declaredBin(m),
         source: d.id,
         id: String(m.id),
         version: typeof m.version === 'string' ? m.version : '',
@@ -273,6 +277,8 @@ async function runOp(key: string, fn: (progress: (text: string) => void) => Prom
 
 /** 이 PC 의 설치본을 원격에 복사한다 (Install on <원격>, plugin.copyToRemote) — 행의 진행 문장은 sourceOp 로. 실패는 copyToRemote 가 알린다 */
 export async function installOnRemote(rec: PluginRecord, host: string): Promise<void> {
+  const taken = binTaken(plugins.list, rec.id, declaredBin(rec.manifest), host);
+  if (taken !== null) throw new Error(taken);
   if (!(await confirmPluginEnv(rec.id, declaredEnv(rec.manifest)))) return;
   await runOp(opKey(folderName(rec), host), async (p) => {
     await copyToRemote([rec], host, p);
@@ -284,6 +290,8 @@ export async function installOnRemote(rec: PluginRecord, host: string): Promise<
 export async function installItem(item: SourceItem, host = installHostOf(item)): Promise<void> {
   const src = sourceById(item.source);
   if (src === null) throw new Error(`unknown plugin source: ${item.source}`);
+  const taken = binTaken(plugins.list, item.id, item.bin, host); // 한 머신에서 한 명령 이름은 한 플러그인만 (ticket plugin-command-path)
+  if (taken !== null) throw new Error(taken);
   if (!(await confirmPluginEnv(item.id, item.env))) return; // 동사가 읽을 셸 env — 거절이면 받지 않는다 (ticket plugin-verb-env)
   const r = await runOp(opKey(item.id, host), (p) => src.install(item, host, p));
   await reloadAt(host);
@@ -296,6 +304,8 @@ export async function switchVersion(rec: PluginRecord, item: SourceItem): Promis
   const src = sourceById(item.source);
   if (src === null) throw new Error(`unknown plugin source: ${item.source}`);
   const name = folderName(rec);
+  const taken = binTaken(plugins.list, item.id, item.bin, rec.machine);
+  if (taken !== null) throw new Error(taken);
   // 그 버전이 새로 선언한 env 이름이 있을 때만 묻는다 — 지금 설치본이 이미 읽던 이름은 Install 때 보였다
   const had = declaredEnv(rec.manifest);
   if (item.env.some((n) => !had.includes(n)) && !(await confirmPluginEnv(item.id, item.env))) return;

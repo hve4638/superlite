@@ -263,6 +263,20 @@ function parseManifest(text: string): PluginManifest {
       }
       m.env = e;
     }
+    // 터미널·서비스 카드 PATH 의 명령 (ticket plugin-command-path) — 데몬 pluginhost check 와 같은 규칙. 설치 때의 이름 겹침은 pluginBin 이 본다
+    if (r.bin !== undefined) {
+      const b = r.bin as Record<string, unknown> | null;
+      if (b === null || typeof b !== 'object' || Array.isArray(b)) throw new Error('plugin.json: "bin" must be an object of {command name: relative path}');
+      for (const [name, rel] of Object.entries(b)) {
+        if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name === 'superlite' || name === 'sl') {
+          throw new Error(`plugin.json: invalid bin name "${name}" (letters, digits, '.', '_', '-'; not superlite or sl)`);
+        }
+        if (typeof rel !== 'string' || rel === '' || /^([\\/]|[A-Za-z]:)/.test(rel) || rel.split(/[\\/]/).includes('..')) {
+          throw new Error(`plugin.json: bin "${name}" must be a relative path inside the plugin folder`);
+        }
+      }
+      m.bin = b as Record<string, string>;
+    }
     // 3단계 — renderer 는 창의 sandbox iframe 하나, 화면은 뷰마다 진입 파일 (model/pluginRenderer)
     if (r.renderer !== undefined) {
       if (typeof r.renderer !== 'string' || r.renderer === '') throw new Error('plugin.json: "renderer" must be a non-empty string');

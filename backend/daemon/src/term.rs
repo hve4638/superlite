@@ -417,12 +417,28 @@ pub(crate) fn handle_term(
 
 /// 셸 심 폴더 — SUPERLITE_CLI_DIR 우회, 아니면 데몬 실행 파일 옆 `cli/` (superlite + sl 링크).
 /// 데몬 폴더 자체를 PATH 에 넣지 않는다 — 거기 있는 동봉 tmux 가 사용자의 tmux 를 가린다
-pub(crate) fn cli_dir() -> Option<PathBuf> {
+fn cli_dir() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SUPERLITE_CLI_DIR") {
         return Some(PathBuf::from(p));
     }
     let dir = std::env::current_exe().ok()?.parent()?.join("cli");
     dir.is_dir().then_some(dir)
+}
+
+/// 플러그인 명령 폴더 (ticket plugin-command-path) — plugin.json `bin` 의 심링크를 pluginhost::sync_bin 이 둔다
+pub(crate) fn plugin_bin_dir() -> Option<PathBuf> {
+    superlite_common::cache_dir().map(|d| d.join("plugin-bin"))
+}
+
+/// 터미널·서비스 PATH 앞에 붙일 폴더 — 셸 심 폴더, 그 뒤 플러그인 명령 폴더. 플러그인 명령 폴더는 비어 있거나 아직 없어도
+/// 넣는다: 열린 셸의 PATH 는 바깥에서 못 바꾸지만 폴더 안은 바꿀 수 있어 설치·Update·끄기가 열린 터미널에도 반영된다.
+/// ponytail: Windows 는 .cmd 심이 필요해 후속 ticket — 플러그인 명령 폴더는 unix 만
+pub(crate) fn path_dirs() -> Vec<PathBuf> {
+    let mut dirs: Vec<PathBuf> = cli_dir().into_iter().collect();
+    if cfg!(unix) {
+        dirs.extend(plugin_bin_dir());
+    }
+    dirs
 }
 
 /// PTY 에서 돌릴 프로그램 — tmux 방식이면 tmux 클라이언트(attach-session), 아니면 셸 직접.
@@ -459,11 +475,12 @@ fn program(root: &Path, session: Option<&str>, attach: Option<&str>, cwd: &Path,
     if let Some(lang) = crate::tmux::locale_fallback() {
         env.push(("LANG", lang.to_string()));
     }
-    // 셸 심 `superlite`·`sl` 을 PATH 앞에 — 데몬 옆 cli/ 폴더(배포 세트·원격 헬퍼 폴더 모두 그
-    // 배치, SUPERLITE_CLI_DIR 우회는 개발용). 폴더가 없으면 PATH 를 건드리지 않는다
-    if let Some(dir) = cli_dir() {
+    // 셸 심 `superlite`·`sl`(데몬 옆 cli/ 폴더 — 배포 세트·원격 헬퍼 폴더 모두 그 배치, SUPERLITE_CLI_DIR 우회는
+    // 개발용)과 플러그인 명령 폴더를 PATH 앞에. 둘 다 없으면 PATH 를 건드리지 않는다
+    let dirs = path_dirs();
+    if !dirs.is_empty() {
         let cur = std::env::var_os("PATH").unwrap_or_default();
-        let joined = std::env::join_paths(std::iter::once(dir).chain(std::env::split_paths(&cur)));
+        let joined = std::env::join_paths(dirs.into_iter().chain(std::env::split_paths(&cur)));
         if let Ok(p) = joined {
             env.push(("PATH", p.to_string_lossy().into_owned()));
         }

@@ -1046,22 +1046,23 @@ pub(crate) fn shell(command: &str) -> tokio::process::Command {
     c
 }
 
-/// 서비스 명령 앞에 셸 심 폴더를 PATH 로 — 카드 안 에이전트도 `superlite` 를 찾게 (터미널은 term::program 이 env 로 넣는다).
-/// env 가 아니라 명령 문자열 안에서 export 한다: 로그인 셸의 /etc/profile·rc 가 PATH 를 다시 정해도 그 뒤에 붙는다.
-/// sh 계열·fish(3+) 만 같은 문법으로 읽는다 — 다른 셸(nushell·elvish·tcsh 등)에서는 서비스가 아예 뜨지 않으므로 붙이지 않는다.
-/// ponytail: 작은따옴표가 든 경로는 인용이 셸마다 달라 건너뛴다
+/// 서비스 명령 앞에 셸 심 폴더·플러그인 명령 폴더(term::path_dirs)를 PATH 로 — 카드 안 에이전트도 `superlite`·플러그인 명령을
+/// 찾게 (터미널은 term::program 이 env 로 넣는다). env 가 아니라 명령 문자열 안에서 export 한다: 로그인 셸의 /etc/profile·rc 가
+/// PATH 를 다시 정해도 그 뒤에 붙는다. sh 계열·fish(3+) 만 같은 문법으로 읽는다 — 다른 셸(nushell·elvish·tcsh 등)에서는 서비스가
+/// 아예 뜨지 않으므로 붙이지 않는다. ponytail: 작은따옴표가 든 경로는 인용이 셸마다 달라 그 폴더만 건너뛴다
 fn with_cli_path(command: &str) -> String {
-    let dir = crate::term::cli_dir().map(|d| d.to_string_lossy().into_owned());
-    path_prefixed(dir.as_deref(), &login_shell(), command)
+    let dirs: Vec<String> = crate::term::path_dirs().iter().map(|d| d.to_string_lossy().into_owned()).collect();
+    path_prefixed(&dirs, &login_shell(), command)
 }
 
-fn path_prefixed(dir: Option<&str>, shell: &str, command: &str) -> String {
+fn path_prefixed(dirs: &[String], shell: &str, command: &str) -> String {
     let name = Path::new(shell).file_name().and_then(|n| n.to_str()).unwrap_or("");
     let posixish = matches!(name, "sh" | "bash" | "zsh" | "dash" | "ksh" | "mksh" | "ash" | "fish");
-    match dir {
-        Some(d) if cfg!(unix) && posixish && !d.contains('\'') => format!("export PATH='{d}':\"$PATH\"; {command}"),
-        _ => command.to_string(),
+    let quoted: Vec<String> = dirs.iter().filter(|d| !d.contains('\'')).map(|d| format!("'{d}'")).collect();
+    if !cfg!(unix) || !posixish || quoted.is_empty() {
+        return command.to_string();
     }
+    format!("export PATH={}:\"$PATH\"; {command}", quoted.join(":"))
 }
 
 /// 서비스 종료 — unix 는 그룹 전체에 SIGTERM, KILL_GRACE 뒤에도 남으면 SIGKILL. Windows 는 자식만 kill
@@ -1330,18 +1331,20 @@ mod tests {
         assert!(tmux_conns(&mine).is_empty());
     }
 
-    /// 셸 심 폴더는 로그인 셸이 PATH 를 다시 정한 뒤에도 앞에 남는다 — 명령 문자열 안의 export 라서
+    /// 셸 심 폴더·플러그인 명령 폴더는 로그인 셸이 PATH 를 다시 정한 뒤에도 앞에 남는다 — 명령 문자열 안의 export 라서
     #[cfg(unix)]
     #[test]
     fn cli_path_survives_profile_reset() {
-        let cmd = path_prefixed(Some("/opt/sl cli"), "/bin/sh", "printf %s \"$PATH\"");
+        let d = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let cmd = path_prefixed(&d(&["/opt/sl cli", "/c/plugin-bin"]), "/bin/sh", "printf %s \"$PATH\"");
         // /etc/profile 이 PATH 를 통째로 덮는 상황 — 그 뒤에 명령 문자열이 돈다
         let out = std::process::Command::new("sh").arg("-c").arg(format!("PATH=/reset; {cmd}")).output().unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "/opt/sl cli:/reset");
-        assert_eq!(path_prefixed(Some("/a'b"), "/bin/sh", "x"), "x", "작은따옴표 경로는 건너뛴다");
-        assert_eq!(path_prefixed(None, "/bin/sh", "x"), "x");
-        assert_eq!(path_prefixed(Some("/a"), "/usr/bin/nu", "x"), "x", "sh 계열·fish 가 아닌 셸은 건너뛴다");
-        assert_eq!(path_prefixed(Some("/a"), "/usr/bin/fish", "x"), "export PATH='/a':\"$PATH\"; x");
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "/opt/sl cli:/c/plugin-bin:/reset");
+        assert_eq!(path_prefixed(&d(&["/a'b", "/c"]), "/bin/sh", "x"), "export PATH='/c':\"$PATH\"; x", "작은따옴표 경로만 건너뛴다");
+        assert_eq!(path_prefixed(&d(&["/a'b"]), "/bin/sh", "x"), "x");
+        assert_eq!(path_prefixed(&[], "/bin/sh", "x"), "x");
+        assert_eq!(path_prefixed(&d(&["/a"]), "/usr/bin/nu", "x"), "x", "sh 계열·fish 가 아닌 셸은 건너뛴다");
+        assert_eq!(path_prefixed(&d(&["/a", "/b"]), "/usr/bin/fish", "x"), "export PATH='/a':'/b':\"$PATH\"; x");
     }
 
     #[test]

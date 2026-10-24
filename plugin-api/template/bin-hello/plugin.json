@@ -1,0 +1,21 @@
+{
+  "id": "bin-hello",
+  "version": "0.1.0",
+  "apiVersion": 2,
+  "main": "main.js",
+  "renderer": "renderer.js",
+  "views": [{ "id": "card", "entry": "card.js", "title": "Bin Hello", "icon": "terminal" }],
+  "bin": { "bin-hello": "bin/bin-hello" },
+  "verbs": [
+    { "name": "bin-hello.make", "help": "Write bin/bin-hello into this plugin's folder (stands in for downloading a binary)" }
+  ],
+  "services": [
+    {
+      "id": "probe",
+      "command": "while :; do printf '{\"which\":\"%s\",\"out\":\"%s\",\"path\":\"%s\"}\\n' \"$(command -v bin-hello || echo 'not found')\" \"$(bin-hello 2>/dev/null)\" \"$PATH\"; read -r _ || exit 0; done",
+      "unit": "card",
+      "lifetime": "owned",
+      "channel": "stdio"
+    }
+  ]
+}

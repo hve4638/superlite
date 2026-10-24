@@ -208,6 +208,16 @@ fn env_name_ok(n: &str) -> bool {
     n.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && n.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+/// superlite·sl 은 셸 심 이름 — 셸 심 폴더가 PATH 에서 앞이라 가려질 뿐이지만, 선언 자체를 막아 혼동을 없앤다
+fn bin_name_ok(n: &str) -> bool {
+    id_ok(n) && !matches!(n, "superlite" | "sl")
+}
+
+fn rel_path_ok(p: &str) -> bool {
+    let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes()[0].is_ascii_alphabetic();
+    !p.is_empty() && !drive && !Path::new(p).is_absolute() && !p.starts_with(['/', '\\']) && p.split(['/', '\\']).all(|seg| seg != "..")
+}
+
 fn id_ok(id: &str) -> bool {
     id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric()) && id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c))
 }
@@ -253,6 +263,21 @@ fn check(m: &Value) -> Option<Result<(), String>> {
             Value::Null => {}
             Value::Array(a) if a.iter().all(|n| n.as_str().is_some_and(env_name_ok)) => {}
             _ => return Err("plugin.json: \"env\" must be an array of environment variable names (letters, digits, '_'; no wildcards)".into()),
+        }
+        // 터미널·서비스 카드 PATH 의 명령 (ticket plugin-command-path) — 이름 → 플러그인 폴더 기준 상대 경로
+        match &m["bin"] {
+            Value::Null => {}
+            Value::Object(o) => {
+                for (name, rel) in o {
+                    if !bin_name_ok(name) {
+                        return Err(format!("plugin.json: invalid bin name \"{name}\" (letters, digits, '.', '_', '-'; not superlite or sl)"));
+                    }
+                    if !rel.as_str().is_some_and(rel_path_ok) {
+                        return Err(format!("plugin.json: bin \"{name}\" must be a relative path inside the plugin folder"));
+                    }
+                }
+            }
+            _ => return Err("plugin.json: \"bin\" must be an object of {command name: relative path}".into()),
         }
         Ok(())
     })())
@@ -302,6 +327,64 @@ fn scan() -> Vec<Plug> {
         }
     }
     out
+}
+
+/// 켜진 플러그인의 bin 선언 — 이름 → 가리킬 절대 경로. 두 플러그인이 같은 이름을 선언하면 어느 쪽도 넣지 않는다 (사유는 로그)
+#[cfg(unix)]
+fn bin_links(plugs: &[Plug]) -> std::collections::BTreeMap<String, PathBuf> {
+    let mut owners: HashMap<String, Vec<(String, PathBuf)>> = HashMap::new();
+    for p in plugs.iter().filter(|p| runnable(p)) {
+        for (name, rel) in p.manifest["bin"].as_object().into_iter().flatten() {
+            if let Some(rel) = rel.as_str() {
+                owners.entry(name.clone()).or_default().push((p.id.clone(), p.dir.join(rel)));
+            }
+        }
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (name, mut v) in owners {
+        if v.len() == 1 {
+            out.insert(name, v.remove(0).1);
+        } else {
+            let ids: Vec<&str> = v.iter().map(|(id, _)| id.as_str()).collect();
+            eprintln!("superlite-daemon: 플러그인 명령 \"{name}\" 을 {} 가 함께 선언해 PATH 에 넣지 않는다", ids.join(", "));
+        }
+    }
+    out
+}
+
+/// 플러그인 명령 폴더를 선언 그대로 다시 만든다 (ticket plugin-command-path) — 가리키는 파일이 아직 없어도 링크를 둔다 (받기 전에는
+/// 셸이 건너뛰어 command not found, 받으면 그대로 실행된다). 새 링크는 임시 이름에 만든 뒤 rename — 같은 폴더를 맞추는 다른 빌드의
+/// 데몬과 겹쳐도 반쯤 만든 링크가 남지 않는다. ponytail: unix 만 (Windows 는 .cmd 심이 필요해 후속 ticket)
+fn sync_bin(dir: &Path, plugs: &[Plug]) {
+    #[cfg(unix)]
+    {
+        let want = bin_links(plugs);
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            eprintln!("superlite-daemon: 플러그인 명령 폴더 {} 를 만들지 못함: {e}", dir.display());
+            return;
+        }
+        for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let keep = want.get(&name).is_some_and(|t| std::fs::read_link(e.path()).is_ok_and(|cur| &cur == t));
+            if !keep {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+        for (name, target) in &want {
+            let at = dir.join(name);
+            if std::fs::read_link(&at).is_ok_and(|cur| &cur == target) {
+                continue;
+            }
+            let tmp = dir.join(format!(".{name}.{}", std::process::id()));
+            let _ = std::fs::remove_file(&tmp);
+            if let Err(e) = std::os::unix::fs::symlink(target, &tmp).and_then(|_| std::fs::rename(&tmp, &at)) {
+                let _ = std::fs::remove_file(&tmp);
+                eprintln!("superlite-daemon: 플러그인 명령 {name} 링크 실패: {e}");
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (dir, plugs);
 }
 
 /// depends 의 고리(자기 자신 포함)를 bad 로 — 호스트는 고리를 풀 수 없다 (서로를 기다린다)
@@ -384,7 +467,15 @@ fn announce() {
 /// 다시 훑고 호스트를 새로 띄운다 — 설치·제거·업데이트·켜고 끄기·개발 폴더 변경 뒤 (mainReload·mainEnable)
 async fn refresh() {
     let _g = ensure_lock().lock().await;
-    let plugs = tokio::task::spawn_blocking(scan).await.unwrap_or_default();
+    let plugs = tokio::task::spawn_blocking(|| {
+        let plugs = scan();
+        if let Some(dir) = crate::term::plugin_bin_dir() {
+            sync_bin(&dir, &plugs);
+        }
+        plugs
+    })
+    .await
+    .unwrap_or_default();
     // 옛 호스트가 deactivate 하고 나갈 때까지 — 새 main 이 옛 main 과 겹쳐 돌지 않게 (포트·감시 중복)
     if let Some(gone) = stop_host() {
         let _ = tokio::time::timeout(STOP_GRACE + Duration::from_secs(1), gone).await;
@@ -1270,6 +1361,64 @@ mod tests {
         let picked = pick_env(&["SLCODE_SESSION_ID".into(), "CODEX_THREAD_ID".into()], &shell);
         assert_eq!(picked, json!({"SLCODE_SESSION_ID": "s1"}), "선언한 이름만, 셸에 없는 이름은 키도 없다");
         assert_eq!(pick_env(&["HOME".into()], &Value::Null), json!({}), "옛 심(env 없음)");
+    }
+
+    #[test]
+    fn bin_declaration() {
+        let e = |bin: Value| check(&json!({"id": "a", "apiVersion": 2, "main": "m.js", "bin": bin})).unwrap();
+        assert!(e(json!({"slcode": "bin/linux-x64/bin/slcode", "a.b_c-1": "x"})).is_ok());
+        for bad in [
+            json!(["slcode"]),
+            json!({"slcode": ""}),
+            json!({"slcode": "/usr/bin/slcode"}),
+            json!({"slcode": "bin/../../x"}),
+            json!({"slcode": "C:\\x"}),
+            json!({"slcode": 1}),
+            json!({"superlite": "x"}),
+            json!({"sl": "x"}),
+            json!({"a/b": "x"}),
+            json!({".x": "x"}),
+        ] {
+            assert!(e(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    /// 링크 폴더는 켜진 플러그인의 선언 그대로 — 대상이 아직 없어도 링크, 겹친 이름·꺼진 플러그인·선언에서 빠진 이름은 없다
+    #[cfg(unix)]
+    #[test]
+    fn sync_bin_follows_declarations() {
+        let root = std::env::temp_dir().join(format!("pcp-sync-bin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir = root.join("plugin-bin");
+        let mk = |id: &str, bin: Value| {
+            let mut p = plug(id, &[]);
+            p.dir = root.join(id);
+            p.manifest["bin"] = bin;
+            p
+        };
+        let mut off = mk("off", json!({"offcmd": "x"}));
+        off.disabled = true;
+        let plugs = vec![
+            mk("a", json!({"acmd": "bin/acmd", "dup": "d"})),
+            mk("b", json!({"dup": "d"})),
+            off,
+        ];
+        sync_bin(&dir, &plugs);
+        let names = || {
+            let mut v: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names(), ["acmd"]);
+        assert_eq!(std::fs::read_link(dir.join("acmd")).unwrap(), root.join("a/bin/acmd"), "대상이 아직 없어도 링크");
+        // 경로가 바뀐 판·사라진 플러그인·손으로 넣은 파일
+        std::fs::write(dir.join("stray"), "").unwrap();
+        sync_bin(&dir, &[mk("a", json!({"acmd": "bin/v2/acmd"}))]);
+        assert_eq!(names(), ["acmd"]);
+        assert_eq!(std::fs::read_link(dir.join("acmd")).unwrap(), root.join("a/bin/v2/acmd"));
+        sync_bin(&dir, &[]);
+        assert!(names().is_empty());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

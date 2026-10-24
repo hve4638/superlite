@@ -9,6 +9,7 @@ import { backendApiUrl } from './host'
 import { dismissNotification, errText, notify, notifyWithId } from './notifications'
 import { openFile } from './editors'
 import { settings } from './settings'
+import { binClash } from './pluginBin'
 
 role: 새 방식 플러그인의 main (ticket plugin-main-renderer 2단계, 와이어 v43) — plugin.json apiVersion 2 인 workspace 플러그인의 main 은 창이 아니라 세션 머신의 데몬이 node 하나에서 켠다 (backend/daemon/src/pluginhost.rs). 창이 맡는 것: 세션 연결마다 데몬의 mainPlugins 를 받아 머신별로 두고(mainStates) 그 머신의 main 레코드(plugin.ts rec.main)의 status·error·note 를 맞춘다. 매니페스트 settings 로 설정 탭의 절을 만든다(PluginSettingsEntry.store — 값은 그 머신, 다른 PC 가 바꾼 값도 mainSetting 으로 온다). 데몬이 창에 보내는 내부 요청 — `$node`(node 설치를 relay /runtime/node 에 맡긴다, "이 PC 를 거쳐 받기" 설정을 따른다)·`$notify`(main 의 알림)·`$iface`(main 이 부르는 공개 인터페이스)·`$fetch`(main 의 folder.fetch — pluginApps.fetchFolder, 와이어 v45). 창의 플러그인이 공개한 인터페이스(api.expose)를 세션 연결마다 winIfaces 로 알린다 — ui 플러그인은 모든 데몬, workspace 인스턴스는 그 머신의 데몬에만. 모듈 최상위 부작용 없음 — initPluginMain 은 host.ts 끝에서 (plugin 모듈 순환)
 
@@ -18,7 +19,7 @@ fn sessionOn(machine) -> SessionCtx? {
   role: 그 머신에 붙은 세션 하나 — 활성 세션이 그 머신이면 그것
 }
 fn apply() {
-  role: 데몬 상태를 그 머신의 main 레코드에 비춘다 (상태·오류·둘째 줄 설명), 설정 절을 맞춘다
+  role: 데몬 상태를 그 머신의 main 레코드에 비춘다 (상태·오류·둘째 줄 설명 — 같은 머신의 켜진 다른 main 과 명령 이름(bin)이 겹치면 그 사유가 설명, pluginBin.binClash), 설정 절을 맞춘다
 }
 fn syncSettings() {
   role: main 레코드의 매니페스트 settings 마다 설정 절 하나 (store 는 mainData set), 레코드가 사라지면 절도 뺀다. 실행 중 오류여도 두고 매니페스트 오류(mainBad)만 뺀다 — 설정이 모자라 실패한 main 을 여기서 고친다

@@ -55,7 +55,7 @@ export fn setPluginEnabled(id, on) {
   role: settings.plugins.disabled 갱신만 — 저장(saveSettings)은 호출측(설정 탭). 끄면 다음 로드부터 제외
 }
 fn parseManifest(text) -> PluginManifest {
-  role: 결정 D 키 검증 — 실패는 throw (그 폴더만 error 항목). apps·services(ticket background-service)는 배열인지만 본다. type 은 "ui"·"workspace" 만, ui 인데 apps·services 가 있으면 오류
+  role: 결정 D 키 검증 — 실패는 throw (그 폴더만 error 항목). apps·services(ticket background-service)는 배열인지만 본다. type 은 "ui"·"workspace" 만, ui 인데 apps·services 가 있으면 오류. apiVersion 2 의 bin 은 {명령 이름: 플러그인 폴더 기준 상대 경로} — 데몬 pluginhost check 와 같은 규칙 (ticket plugin-command-path)
 }
 export fn typeOf(manifest) -> PluginType {
   role: 매니페스트 type, 없으면 apiVersion·apps·services 가 있을 때 workspace (기존 plugin.json 은 고치지 않아도 된다 — slcode 는 workspace)

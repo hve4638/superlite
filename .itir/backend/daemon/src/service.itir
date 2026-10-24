@@ -1,6 +1,6 @@
 // crate::err·sock·broadcast·broadcast_root·Sessions·HARNESS_MARKERS(main.rs) 참조 — crate:: 는 크레이트 루트 좌표 '.'
 import { err, sock, broadcast, broadcast_root, Sessions, HARNESS_MARKERS } from '.'
-import { cli_dir } from './term'
+import { path_dirs } from './term'
 import { poke } from './mainwin'
 import { service_message } from './pluginhost'
 import { mode, Mode, new_session_with, app_session_name, list_apps, kill, ENV_APP, ENV_APP_URL, ENV_ROOT, ENV_SVC_UNIT, ENV_SVC_OWNER, ENV_SVC_LIFETIME, ENV_SVC_CHANNEL, ENV_SVC_ADDRESS, ENV_SVC_HOST, ENV_SVC_KIND } from './tmux'
@@ -92,10 +92,10 @@ export fn shell(command) -> Command {
   role: 로그인 셸(`$SHELL -lc`, Windows `cmd /C`) 명령 — user_env 를 먼저 얹고(호출자 env 가 덮는다), ENV_CMD·ENV_SVC_HOST·TMUX·TMUX_PANE·하네스 표식을 빼고, unix 는 자기 프로세스 그룹의 리더로 (종료를 그룹 전체에 보내 셸 아래의 손자까지 끝내려고 — 셸만 죽이면 `tsx` → `node` 가 남아 소켓을 쥔다, 스파이크 core 실측)
 }
 fn with_cli_path(command) -> str {
-  role: 서비스 명령 앞에 셸 심 폴더(term::cli_dir)를 PATH 로 — 카드 안 에이전트도 `superlite` 를 찾게. env 가 아니라 명령 문자열 안의 export 라 로그인 셸의 /etc/profile·rc 가 PATH 를 다시 정한 뒤에도 남는다 (host_main·spawn_fallback 이 shell 에 넘기기 전에)
+  role: 서비스 명령 앞에 term::path_dirs(셸 심 폴더·플러그인 명령 폴더)를 PATH 로 — 카드 안 에이전트도 `superlite`·플러그인 명령을 찾게. env 가 아니라 명령 문자열 안의 export 라 로그인 셸의 /etc/profile·rc 가 PATH 를 다시 정한 뒤에도 남는다 (host_main·spawn_fallback 이 shell 에 넘기기 전에)
 }
-fn path_prefixed(dir?, shell, command) -> str {
-  role: with_cli_path 본체 — `export PATH='<dir>':"$PATH"; <command>`. unix 이고 로그인 셸이 sh 계열(sh·bash·zsh·dash·ksh·mksh·ash)이나 fish 일 때만 — 다른 셸(nushell·elvish·tcsh)에서는 이 문법이 서비스 기동을 막는다. 작은따옴표가 든 경로·폴더 없음도 명령 그대로
+fn path_prefixed(dirs, shell, command) -> str {
+  role: with_cli_path 본체 — `export PATH='<dir1>':'<dir2>':"$PATH"; <command>`. unix 이고 로그인 셸이 sh 계열(sh·bash·zsh·dash·ksh·mksh·ash)이나 fish 일 때만 — 다른 셸(nushell·elvish·tcsh)에서는 이 문법이 서비스 기동을 막는다. 작은따옴표가 든 경로는 그 폴더만 빼고, 폴더가 하나도 없으면 명령 그대로
 }
 fn terminate(child) {
   role: 서비스 종료 — unix 는 그룹 전체에 SIGTERM, KILL_GRACE 뒤 SIGKILL (이미 끝났으면 무동작). Windows 는 자식만 kill
