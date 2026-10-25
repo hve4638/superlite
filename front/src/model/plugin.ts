@@ -19,6 +19,7 @@ import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule, P
 import { createVerbsApi } from './verbs';
 import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson } from './pluginApps';
 import { checkSourceUpdates, type SourceRecord } from './pluginSources';
+import { versionStep } from './pluginVersion';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
 import { createExpose, mainChanged, uninstallMain } from './pluginMain';
@@ -77,6 +78,8 @@ export interface BundledRecord {
   version: string;
   dir: string;
   installed: boolean;
+  /** 이 PC 설치본이 설치 뒤 고쳐졌다 (기록이 없는 옛 설치본 포함, relay conf::bundled_modified) */
+  modified: boolean;
   /** plugin.json 파싱 실패 사유 */
   error?: string;
 }
@@ -84,6 +87,9 @@ export interface BundledRecord {
 export const plugins = reactive({
   list: [] as PluginRecord[],
   bundled: [] as BundledRecord[],
+  /** 머신('' = 이 PC) → 폴더 이름 → 동봉판 버전 — 동봉판이 더 새것인데 고친 설치본이라 자동으로 덮지 않은 것. Plugins 뷰가 Update 를
+   *  띄운다 (ticket bundled-plugin-update, refreshBundled) */
+  bundledUpdates: {} as Record<string, Record<string, string>>,
   loading: false,
 });
 
@@ -119,6 +125,7 @@ interface BundledEntry {
   dir: string;
   manifest: string;
   installed: boolean;
+  modified: boolean;
 }
 
 /** 목록의 depends 중 없는 id 를 동봉 목록에서 찾아 설치 (ticket superlite-agent-skills — orchestration 을 설치하면 superlite-for-agents 도).
@@ -150,20 +157,99 @@ async function installMissingDepends(index: IndexEntry[]): Promise<boolean> {
   return bundled.length > 0;
 }
 
-/** GET /plugins/bundled — 실패는 조용히 빈 목록 (동봉 폴더가 없는 개발 실행이 보통) */
-async function fetchBundled(): Promise<BundledRecord[]> {
-  const url = backendApiUrl('/plugins/bundled');
+/** GET /plugins/bundled — 실패는 조용히 빈 목록 (동봉 폴더가 없는 개발 실행이 보통). host 가 있으면 installed·modified 는 그 원격의
+ *  설치본 것이고, 원격 실패는 throw */
+async function fetchBundled(host = ''): Promise<BundledRecord[]> {
+  const url = backendApiUrl('/plugins/bundled', host === '' ? {} : { host });
   if (url === null) return [];
   const res = await fetch(url);
-  if (!res.ok) return [];
+  if (!res.ok) {
+    if (host === '') return [];
+    throw new Error((await res.text()) || `HTTP ${res.status}`);
+  }
   return ((await res.json()) as BundledEntry[]).map((e) => {
     try {
       const m = parseManifest(e.manifest);
-      return { name: e.name, id: m.id, version: m.version, dir: e.dir, installed: e.installed };
+      return { name: e.name, id: m.id, version: m.version, dir: e.dir, installed: e.installed, modified: e.modified };
     } catch (err) {
-      return { name: e.name, id: e.name, version: '', dir: e.dir, installed: e.installed, error: errText(err) };
+      return { name: e.name, id: e.name, version: '', dir: e.dir, installed: e.installed, modified: e.modified, error: errText(err) };
     }
   });
+}
+
+/** POST /plugins/install?name=&update=1 — 그 머신의 설치본을 동봉판으로 갈아 끼운다 (ticket bundled-plugin-update). 실패는 throw */
+export async function replaceWithBundled(name: string, host: string): Promise<void> {
+  const url = backendApiUrl('/plugins/install', { name, update: '1', ...(host === '' ? {} : { host }) });
+  if (url === null) return;
+  const res = await fetch(url, { method: 'POST' });
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+}
+
+/** 동봉판이 설치본보다 새것인 그 머신의 동봉 설치본을 맞춘다 (ticket bundled-plugin-update, 사용자 결정 2026-10-25) — 고치지 않은 것은
+ *  바로 덮고 한 건으로 알리고, 고친 것(기록 없는 옛 설치본 포함)은 plugins.bundledUpdates 에 올려 Plugins 뷰가 Update 를 띄운다(처음 찾을
+ *  때만 알린다). 동봉판이 옛것이거나 같으면 그대로, 출처 기록이 있는 설치본·개발 폴더는 보지 않는다. 로드 전에 부른다 — 무언가 덮었으면
+ *  true (호출측이 목록을 다시 읽는다). 원격은 대상이 있을 때만 그 원격에 고쳤는지를 묻는다 */
+async function refreshBundled(index: IndexEntry[], host: string): Promise<boolean> {
+  const stale: { name: string; id: string; from: string; to: string }[] = [];
+  for (const e of index) {
+    if (e.dev || e.source) continue;
+    const name = e.dir.split(/[\\/]/).pop() ?? '';
+    const b = plugins.bundled.find((x) => x.name === name && x.error === undefined);
+    if (b === undefined) continue;
+    try {
+      const m = parseManifest(e.manifest);
+      if (m.id === b.id && versionStep(m.version, b.version) === 'upgrade') stale.push({ name, id: b.id, from: m.version, to: b.version });
+    } catch {
+      // 매니페스트 오류는 본 로드가 error 항목으로 남긴다
+    }
+  }
+  const pending: Record<string, string> = {};
+  const done: string[] = [];
+  if (stale.length > 0) {
+    let state: BundledRecord[];
+    try {
+      state = host === '' ? plugins.bundled : await fetchBundled(host);
+    } catch (e) {
+      notify('warning', `Failed to check built-in plugins on ${host}: ${errText(e)}`);
+      state = [];
+    }
+    for (const s of stale) {
+      const b = state.find((x) => x.name === s.name);
+      if (b === undefined) continue;
+      if (b.modified) {
+        pending[s.name] = s.to;
+        continue;
+      }
+      try {
+        await replaceWithBundled(s.name, host);
+        done.push(`${s.id} ${s.from} → ${s.to}`);
+      } catch (e) {
+        notify('warning', `Failed to update built-in plugin ${s.id}${host !== '' ? ` on ${host}` : ''}: ${errText(e)}`);
+      }
+    }
+  }
+  const fresh = Object.keys(pending).filter((n) => !bundledNoticed.has(`${keyOf(n, host)} ${pending[n]}`));
+  for (const n of fresh) bundledNoticed.add(`${keyOf(n, host)} ${pending[n]}`);
+  plugins.bundledUpdates = { ...plugins.bundledUpdates, [host]: pending };
+  const on = host !== '' ? ` on ${host}` : '';
+  if (done.length > 0) notify('info', `Updated built-in plugin${done.length > 1 ? 's' : ''}${on}: ${done.join(', ')}.`);
+  if (fresh.length > 0) {
+    const ids = fresh.map((n) => stale.find((s) => s.name === n)!.id).join(', ');
+    notify('info', `New built-in version available for ${ids}${on}. It was changed after it was installed, so update it from Plugins.`, subWindow ? undefined : {
+      label: 'Show Plugins',
+      run: () => showViewlet('plugins'),
+    });
+  }
+  return done.length > 0;
+}
+
+/** 이 창에서 이미 알린 고친 동봉 설치본 — `<키> <동봉판 버전>` */
+const bundledNoticed = new Set<string>();
+
+/** 고친 동봉 설치본의 Update 대상 버전 (refreshBundled) — 없으면 null */
+export function bundledUpdateOf(rec: PluginRecord): string | null {
+  if (rec.dev || rec.source !== undefined) return null;
+  return plugins.bundledUpdates[rec.machine]?.[folderName(rec)] ?? null;
 }
 
 /** POST /plugins/install|uninstall?name= 뒤 전체 재로드 — 설치본이 보통 플러그인으로 list 에 들어오거나 빠진다 */
@@ -529,6 +615,8 @@ export async function loadPlugins(): Promise<void> {
       index = await fetchIndex();
       // 의존 자동 설치 — 설치마다 목록이 하나씩 늘어 끝난다 (실패는 false)
       while (await installMissingDepends(index)) index = await fetchIndex();
+      plugins.bundled = await fetchBundled();
+      if (await refreshBundled(index, '')) index = await fetchIndex();
     } catch (e) {
       notify('warning', `Failed to list plugins: ${errText(e)}`);
       return;
@@ -569,6 +657,7 @@ async function loadMachine(host: string, announce: boolean): Promise<void> {
   let index: IndexEntry[];
   try {
     index = await fetchIndex(host);
+    if (await refreshBundled(index, host)) index = await fetchIndex(host);
   } catch (e) {
     notify('warning', `Failed to list plugins on ${host}: ${errText(e)}`);
     return;

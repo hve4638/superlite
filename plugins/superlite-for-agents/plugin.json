@@ -1,6 +1,6 @@
 {
   "id": "superlite-for-agents",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "apiVersion": 2,
   "main": "main.js",
   "renderer": "renderer.js"

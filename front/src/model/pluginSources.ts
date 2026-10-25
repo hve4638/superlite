@@ -13,7 +13,8 @@ import { reactive } from '@vue/reactivity';
 import type { PluginManifest } from '../../../plugin-api';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
-import { activeMachine, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, typeOf, type BundledRecord, type PluginRecord, type PluginType } from './plugin';
+import { activeMachine, bundledUpdateOf, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, replaceWithBundled, typeOf, type BundledRecord, type PluginRecord, type PluginType } from './plugin';
+import { confirm } from './dialog';
 import { readNdjson } from './pluginApps';
 import { confirmPluginEnv, declaredEnv } from './pluginEnv';
 import { binTaken, declaredBin } from './pluginBin';
@@ -330,6 +331,28 @@ export async function updatePlugin(rec: PluginRecord): Promise<void> {
   await reloadAt(rec.machine);
   notify('info', `Updated ${name} to ${r.resolved}.`);
   await askNewEnv(name, rec.machine, had, wasOn);
+}
+
+/** 고친 동봉 설치본을 동봉판으로 덮는다 (ticket bundled-plugin-update) — 고친 내용이 사라진다는 확인 뒤. 고치지 않은 설치본은 로드가
+ *  자동으로 덮으므로(plugin refreshBundled) 이 길은 고친 것·기록 없는 옛 설치본만 온다 */
+export async function updateBundled(rec: PluginRecord): Promise<void> {
+  const to = bundledUpdateOf(rec);
+  if (to === null) return;
+  const name = folderName(rec);
+  const on = rec.machine !== '' ? ` on ${rec.machine}` : '';
+  const choice = await confirm({
+    message: `Update ${rec.id}${on} to the built-in ${to}?`,
+    detail: `${rec.id} ${rec.version} may have been changed after it was installed. Updating replaces its files with the built-in version, and those changes are lost. Files the plugin created itself are kept.`,
+    confirmLabel: 'Update',
+  });
+  if (choice !== 'confirm') return;
+  await runOp(opKey(name, rec.machine), async (p) => {
+    p(`Updating to ${to}…`);
+    await replaceWithBundled(name, rec.machine);
+    return { id: rec.id, resolved: to };
+  });
+  await reloadAt(rec.machine);
+  notify('info', `Updated ${rec.id}${on} to ${to}.`);
 }
 
 /** Update 뒤 — 새 판이 늘린 env 이름이 있으면 그 main 을 먼저 끄고 묻는다 (사용자 결정 2026-10-23). 받기 전에는 새 매니페스트를 모른다.

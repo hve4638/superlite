@@ -427,7 +427,7 @@ fn top_names(dir: &Path) -> Result<Vec<String>, String> {
 /// 새로 푼 root 를 target 자리로 놓는다. 기존 target(같은 출처의 지난 설치)이 있으면 그 안에서 지난 설치가 놓은 최상위 항목
 /// (prev_files)·기록 파일이 아니고 새 소스에도 없는 것(플러그인이 만든 bin/·.fetch/ 등)을 새 폴더로 옮겨 남긴다. 기존 target 은
 /// old 로 비켰다가 성공하면 지운다. 중간에 실패하면 옮긴 항목과 기존 target 을 되돌린다
-fn place(root: &Path, target: &Path, prev_files: &[String], old: &Path) -> Result<(), String> {
+pub(crate) fn place(root: &Path, target: &Path, prev_files: &[String], old: &Path) -> Result<(), String> {
     if target.symlink_metadata().is_err() {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;

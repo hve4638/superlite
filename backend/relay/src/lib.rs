@@ -471,8 +471,9 @@ fn source_target(query: &std::collections::HashMap<String, String>) -> source::T
     remote_host(query).map_or(source::Target::Here, |h| source::Target::Remote(h.to_string()))
 }
 
-/// GET /plugins/bundled — 앱 옆 plugins/ 의 동봉 플러그인 목록 (폴더 이름·매니페스트 원문·설치 여부, ticket orchestration-plugin).
-/// 로더 목록(/plugins)과 별개 — 설치해야 로드된다
+/// GET /plugins/bundled — 앱 옆 plugins/ 의 동봉 플러그인 목록 (폴더 이름·매니페스트 원문·설치 여부·고쳤는지, ticket orchestration-plugin·
+/// bundled-plugin-update). 로더 목록(/plugins)과 별개 — 설치해야 로드된다. `host=<ssh host>` 면 설치 여부·고쳤는지는 그 원격의 설치본
+/// 것이다 (rplugins::bundled_modified, ssh 실패는 502)
 async fn plugins_bundled_get(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -481,10 +482,24 @@ async fn plugins_bundled_get(
     if !authed(&app, &query, &headers) {
         return cors(StatusCode::FORBIDDEN.into_response());
     }
-    cors(Json(conf::list_bundled()).into_response())
+    let mut list = conf::list_bundled();
+    if let Some(host) = remote_host(&query) {
+        let names: Vec<String> = list.iter().map(|b| b.name.clone()).collect();
+        let there = match rplugins::bundled_modified(host, &names).await {
+            Ok(m) => m,
+            Err(e) => return cors((StatusCode::BAD_GATEWAY, e).into_response()),
+        };
+        for b in &mut list {
+            b.installed = there.contains_key(&b.name);
+            b.modified = there.get(&b.name) == Some(&true);
+        }
+    }
+    cors(Json(list).into_response())
 }
 
-/// POST /plugins/install?name=<폴더 이름> — 동봉 플러그인을 설치 폴더로 복사 (이미 있으면 409)
+/// POST /plugins/install?name=<폴더 이름> — 동봉 플러그인을 설치 폴더로 복사 (이미 있으면 409). `update=1` 이면 설치본을 동봉판으로 갈아
+/// 끼운다 (ticket bundled-plugin-update — conf::install_bundled). `host=<ssh host>` 는 update 만 — 그 원격의 설치본을 갈아 끼운다
+/// (rplugins::update_bundled, 다른 설치·업데이트와 한 번에 하나 409). 원격에 처음 까는 길은 Install on <원격>(/plugins/copy) 이다
 async fn plugin_install_post(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
@@ -496,7 +511,33 @@ async fn plugin_install_post(
     let Some(name) = query.get("name") else {
         return cors((StatusCode::BAD_REQUEST, "name 필요").into_response());
     };
-    cors(match conf::install_bundled(name) {
+    let update = query.get("update").is_some_and(|v| v == "1");
+    if let Some(host) = remote_host(&query) {
+        if !update {
+            return cors((StatusCode::BAD_REQUEST, "원격에는 update=1 만").into_response());
+        }
+        let Some(_op) = source::begin_op() else {
+            return cors((StatusCode::CONFLICT, "다른 플러그인 설치·업데이트가 진행 중입니다. 끝난 뒤 다시 시도하세요").into_response());
+        };
+        let r = match conf::bundled_stage(name, "remote") {
+            Ok((src, stage)) => match conf::stage_bundled(&src, &stage) {
+                Ok(()) => {
+                    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(16);
+                    tokio::spawn(async move { while rx.recv().await.is_some() {} }); // 진행은 버린다 — 동봉판은 작다
+                    let r = rplugins::update_bundled(host, name, &stage, &tx).await;
+                    conf::drop_stage(&stage);
+                    r
+                }
+                Err(e) => Err(e),
+            },
+            Err(e) => Err(e),
+        };
+        return cors(match r {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
+        });
+    }
+    cors(match conf::install_bundled(name, update) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) if e.starts_with("이미 설치됨") => (StatusCode::CONFLICT, e).into_response(),
         Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),

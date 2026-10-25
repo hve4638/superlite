@@ -17,6 +17,7 @@
 import { computed, ref, watch } from 'vue';
 import {
   activeMachine,
+  bundledUpdateOf,
   dependentsOf,
   folderName,
   loadPlugins,
@@ -42,6 +43,7 @@ import {
   sourceOf,
   sourceOp,
   switchVersion,
+  updateBundled,
   updatePlugin,
   type SearchHit,
   type SourceItem,
@@ -133,7 +135,7 @@ function toggleBundled(b: BundledRecord): void {
 }
 
 function update(p: PluginRecord): void {
-  updatePlugin(p).catch((e) => notify('error', `Update failed: ${errText(e)}`));
+  (sourceOf(p) ? updatePlugin(p) : updateBundled(p)).catch((e) => notify('error', `Update failed: ${errText(e)}`));
 }
 
 function install(item: SourceItem): void {
@@ -155,7 +157,8 @@ function recRow(p: PluginRecord, exact = false, found?: SearchHit['found']): Row
   const off = offHere(p) && p.status !== 'disabled' && p.status !== 'error';
   const host = machine.value;
   const busy = sourceOp.key === opKey(name, off ? host : p.machine);
-  const up = src && p.source ? src.updateOf(p.source) : null;
+  // 출처 업데이트, 아니면 고친 동봉 설치본의 동봉판 (ticket bundled-plugin-update — 같은 배지·Update 버튼 자리)
+  const up = src && p.source ? src.updateOf(p.source) : bundledUpdateOf(p);
   const described = src && p.source ? `${src.label} ${src.describe(p.source)}` : '';
   const pageUrl = src && p.source ? src.pageUrl(p.source) : '';
   const head = p.id === p.dir ? p.dir : `${p.id} ${p.version}`;
@@ -313,9 +316,11 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
           { label: uninstallLabel, enabled: why === '', run: remove },
           { separator: true },
         ]
-      : p.machine !== ''
-        ? [{ label: uninstallLabel, enabled: why === '', run: remove }, { separator: true }]
-        : []),
+      : [
+          ...(bundledUpdateOf(p) !== null ? [{ label: 'Update', run: () => update(p) }] : []),
+          ...(p.machine !== '' ? [{ label: uninstallLabel, enabled: why === '', run: remove }] : []),
+          ...(bundledUpdateOf(p) !== null || p.machine !== '' ? [{ separator: true }] : []),
+        ]),
     ...(installableHere(p) ? [{ label: `Install on ${m}`, run: () => installRemote(p, m) }, { separator: true }] : []),
     // 새 방식 — main 은 그 세션 머신의 node 하나에서 돈다 (ticket plugin-main-renderer 2단계). 다시 띄우면 그 머신의 main 전부가 다시 켜진다
     ...(p.main

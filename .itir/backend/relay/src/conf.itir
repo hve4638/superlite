@@ -63,13 +63,30 @@ fn bundled_plugins_dir() -> path? {
   role: 동봉 플러그인 폴더 — SUPERLITE_PLUGINS_DIR 우회, 아니면 실행 파일 옆 `plugins/` (build.sh 가 repo plugins/ 를 번들 리소스로 둔다, ticket orchestration-plugin)
 }
 class BundledEntry {
-  role: GET /plugins/bundled 항목 — name(폴더 이름, 설치·제거 키이자 설치본 폴더 이름)·dir·manifest 원문·installed(설치 폴더에 같은 이름이 있는지)
+  role: GET /plugins/bundled 항목 — name(폴더 이름, 설치·제거 키이자 설치본 폴더 이름)·dir·manifest 원문·installed(설치 폴더에 같은 이름이 있는지)·modified(그 설치본이 고친 설치본인지 — bundled_modified, 미설치는 false; ticket bundled-plugin-update)
 }
 fn list_bundled() -> entries {
   role: 동봉 폴더의 하위 폴더 중 plugin.json 이 있는 것. 로더 목록(list_plugins)과 별개 — 설치해야 로드된다 (사용자 결정 2026-09-25: 설치는 복사, 로더는 설치 폴더 한 곳만 본다)
 }
-fn install_bundled(name) {
-  role: 동봉 폴더를 `config_dir()/plugins/<name>/` 으로 재귀 복사. 이름은 영숫자·-·_·. 만(구분자·선행 . 거부). 이미 있으면 거부 — 사용자가 고친 설치본을 덮지 않는다. 복사 실패는 반쯤 복사된 폴더를 지운다
+// 동봉 설치본의 고침 판정 기록 (ticket bundled-plugin-update, 사용자 결정 2026-10-25) — 설치·갱신 때 복사한 파일마다 `<sha256>  <상대 경로>` 줄. sha256sum 꼴이라 원격은 원격에서 sha256sum -c 로 잰다 (rplugins::bundled_modified)
+export val BUNDLED_RECORD
+export fn bundled_modified(dst) -> bool {
+  role: 고친 설치본인가 — 기록된 파일 중 하나라도 내용이 다르거나 없으면 true. 기록이 없는 옛 설치본도 true (첫 갱신은 사용자가 Update 를 누른다). 기록에 없는 새 파일(플러그인이 만든 bin/ 등)은 보지 않는다
+}
+export fn stage_bundled(src, stage) {
+  role: 동봉 원본을 stage 에 복사하고 기록을 적는다 (있던 stage 는 지운다, 실패하면 치운다). 원격 갱신도 이것을 보낸다
+}
+export fn drop_stage(stage) {
+  role: stage 를 지우고, 비었으면 그 위의 `<tag>/`·`.bundled-install/` 도 지운다
+}
+export fn bundled_stage(name, tag) -> src_and_stage {
+  role: 동봉 원본 폴더와 임시 자리 `plugins/.bundled-install/<tag>/<name>` (그 아래라 로더 목록에 안 든다). 동봉에 없는 이름은 거부
+}
+fn install_bundled(name, update) {
+  role: 동봉 폴더를 `config_dir()/plugins/<name>/` 으로 재귀 복사하고 기록을 적는다. 이름은 영숫자·-·_·. 만(구분자·선행 . 거부). update 가 아니면 이미 있을 때 거부. update 면 replace_bundled. 고쳤는지·판이 새것인지는 호출측(프론트 refreshBundled)이 본다
+}
+fn replace_bundled(src, stage, dst) {
+  role: 설치본을 동봉판으로 갈아 끼운다 — 없거나 출처 기록(SOURCE_RECORD)이 있는 설치본은 거부, fetch::claim 으로 받기·업데이트와 막는다. 지난 기록의 최상위 항목만 prev 로 source::place 에 넘겨, 그 밖(플러그인이 만든 bin/·.fetch/)은 새 설치본으로 옮겨 남긴다
 }
 export fn uninstall_plugin(name) {
   role: 설치본 폴더 삭제 — 동봉 원본에 같은 이름이 있거나 외부 출처 설치본(SOURCE_RECORD 가 있는 폴더, ticket plugin-github-install)일 때만 (사용자가 직접 둔 플러그인은 못 지운다). 받기·업데이트 중인 폴더(fetch::claim 거부)는 사유로 거부

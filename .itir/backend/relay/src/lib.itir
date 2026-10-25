@@ -151,10 +151,10 @@ fn runtime_node_post() {
   role: POST /runtime/node?version=&os=&arch=&dir=&name=[&host=][&via=local] — 세션 머신에 플러그인 main 런타임의 node 를 놓는다 (ticket plugin-main-renderer 2단계, noderun). 인자는 데몬이 `$node` 로 창에 준 것 — 판·OS·아키텍처는 noderun::Dist 가 검사해 nodejs.org 주소를 만들고(임의 주소 없음), name 이 그 배포 이름과 다르거나 dir 이 node 폴더가 아니면 400, 같은 자리를 받는 중이면 409 (fetch::claim). 응답은 /plugins/fetch 와 같은 NDJSON
 }
 fn plugins_bundled_get() {
-  role: GET /plugins/bundled — conf::list_bundled 를 JSON 으로 (ticket orchestration-plugin). 로더 목록과 별개
+  role: GET /plugins/bundled — conf::list_bundled 를 JSON 으로 (ticket orchestration-plugin). 로더 목록과 별개. host 가 있으면 installed·modified 를 rplugins::bundled_modified 의 그 원격 것으로 (ssh 실패 502, ticket bundled-plugin-update)
 }
 fn plugin_install_post() {
-  role: POST /plugins/install?name= — conf::install_bundled. 이미 설치됨은 409, 그 외 실패 400. 인자는 쿼리(preflight 없음)
+  role: POST /plugins/install?name=(&update=1)(&host=) — conf::install_bundled. 이미 설치됨은 409, 그 외 실패 400. update=1 은 설치본을 동봉판으로 갈아 끼운다. host 는 update 만 — conf::stage_bundled 뒤 rplugins::update_bundled (source::begin_op 로 다른 설치·업데이트와 하나씩, 409) (ticket bundled-plugin-update). 인자는 쿼리(preflight 없음)
 }
 fn plugin_uninstall_post() {
   role: POST /plugins/uninstall?name= — conf::uninstall_plugin (동봉·GitHub 설치본만). host 가 있으면 rplugins::uninstall (원격 설치 폴더의 것은 다). 실패 400
