@@ -685,11 +685,32 @@ pub fn pipe_conn(host: &str, opts: &[String], bin: &str, tx: Option<&StageTx>) -
     }
     stage(tx, "daemon", None);
     let mut c = ssh_cmd(host, opts);
-    c.arg(format!(r#""{bin}" --pipe"#));
+    let mut cmd = format!(r#""{bin}" --pipe"#);
+    // 데모 relay 면 원격 데몬도 원격 머신의 데모 폴더로 (ticket demo-tmux-server-lifecycle)
+    if let Some(d) = crate::demo() {
+        cmd.push_str(&format!(" --demo {}", d.remote_tag));
+        demo_record_remote(d, host, opts, bin);
+    }
+    c.arg(cmd);
     // 헬퍼 stderr 는 relay 가 읽어 백엔드 로그로 흘리고 마지막 줄을 실패 사유로 쓴다 (lib.rs relay)
     c.stderr(Stdio::piped());
     c.kill_on_drop(true);
     c.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))
+}
+
+/// 데모가 접속한 원격 머신을 데모 폴더의 remotes 에 한 줄씩 (같은 줄은 한 번만) — 데몬 `--demo-guard` 가 relay 종료 뒤 읽어
+/// `ssh <host> "<bin>" --demo-clean <원격 데모 이름>` 을 보낸다. 적지 못하면 그 원격 쪽은 정리되지 않을 뿐이라 로그만 남긴다
+fn demo_record_remote(d: &crate::Demo, host: &str, opts: &[String], bin: &str) {
+    use std::io::Write;
+    let path = d.dir.join(superlite_common::DEMO_REMOTES);
+    let line = serde_json::json!({"host": host, "opts": opts, "bin": bin, "tag": d.remote_tag}).to_string();
+    if std::fs::read_to_string(&path).is_ok_and(|t| t.lines().any(|l| l == line)) {
+        return;
+    }
+    let res = std::fs::OpenOptions::new().append(true).create(true).open(&path).and_then(|mut f| writeln!(f, "{line}"));
+    if let Err(e) = res {
+        eprintln!("backend: 데모 원격 목록 기록 실패 {}: {e}", path.display());
+    }
 }
 
 /// 로컬 포트 포워드 (ticket remote-port-forward) — `ssh -N -L 127.0.0.1:<local>:<host>:<port> <ssh host>`.

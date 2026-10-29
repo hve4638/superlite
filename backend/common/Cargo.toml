@@ -2,3 +2,6 @@
 name = "superlite-common"
 version.workspace = true
 edition = "2021"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

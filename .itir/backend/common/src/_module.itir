@@ -52,6 +52,27 @@ export fn daemon_log_file() -> File? {
 export fn log_file(name) -> File? {
   role: 캐시 디렉터리의 로그 파일 name 을 append 로 연다 — daemon_log_file 과 같은 회전 규칙(<name>.1 하나, 여는 시점에만). daemon_log_file 이 이것을 쓰고, Windows 앱이 stderr 를 app.log 로 돌릴 때도 쓴다 (ticket remote-new-session-drops-all)
 }
+// 데모 폴더 안의 파일 이름 (ticket demo-tmux-server-lifecycle) — 데몬 소켓(SUPERLITE_SOCK, 락·pid·상태 보관소가 옆에 붙는다)·tmux 서버 소켓(SUPERLITE_TMUX_SOCK)·relay 가 수명 내내 쥐는 락·relay pid·접속한 원격 머신 목록(한 줄에 JSON 하나 {host, opts, bin, tag})
+export val DEMO_DAEMON_SOCK
+export val DEMO_TMUX_SOCK
+export val DEMO_OWNER_LOCK
+export val DEMO_RELAY_PID
+export val DEMO_REMOTES
+export fn demo_dir(tag) -> PathBuf? {
+  role: 데모 폴더 /tmp/superlite-demo/<tag> (unix) — `superlite-backend --demo` 하나의 데몬·tmux 서버·락이 모이는 자리, 원격 헬퍼(`--pipe --demo`)도 원격 머신 안에 같은 규칙으로. /tmp 고정: 정리가 tmux 서버를 내리고 폴더를 지우므로 env(XDG_RUNTIME_DIR·TMPDIR)를 따르지 않는다 (사용자 지시 2026-10-25). tag 는 영숫자·-_. 한 칸, '.' 시작 금지 — 원격 명령줄로 오는 값이라 경로 구분자·`..` 는 None
+}
+export fn demo_create(dir, exclusive) {
+  role: (unix) 상위 superlite-demo 와 폴더를 0700 으로 만들고 demo_verify. exclusive 면 이미 있을 때 AlreadyExists — relay 가 빈 번호를 고르는 판정 (잔여 폴더도 쓰는 중으로 본다, 치우지 않는다 — 사용자 결정 2026-10-25)
+}
+export fn demo_verify(dir) {
+  role: (unix) 데모 폴더가 이 사용자만 바꿀 수 있는 자리인지 — /tmp 는 남이 쓸 수 있으면 sticky, superlite-demo·폴더는 심볼릭 링크가 아닌 euid 소유 0700 디렉터리. 정리(tmux kill-server·삭제·원격 목록 읽기) 직전과 만든 직후에 본다 — 통과하면 검사와 사용 사이(TOCTOU)에 경로를 바꿀 수 있는 쪽은 같은 사용자뿐
+}
+export fn pidfd_lock_holder(lock, pid) -> OwnedFd? {
+  role: (Linux) pid 파일에서 읽은 pid 를 pidfd 로 먼저 고정한 뒤 /proc/locks 에서 그 pid 가 lock 의 flock(장치·inode 일치)을 쥐었는지 확인 — 보유자가 아니면 None. 고정 뒤 확인하므로 pid 재사용이 있어도 신호가 남에게 가지 않는다. 데모 정리(데몬·상태 보관소)와 --demo-stop(relay)이 쓴다
+}
+export fn pidfd_signal(fd, sig) -> bool {
+  role: (Linux) pidfd_send_signal — 고정한 프로세스가 이미 끝났으면 false
+}
 export fn plain(p: PathBuf) -> PathBuf {
   role: Windows canonicalize 의 verbatim(\\?\) 접두사 제거 — verbatim 은 Win32 의 '/' 변환을 꺼서 와이어 상대경로 join·자식 cwd 를 깨뜨린다. 드라이브 경로만, unix 는 항등
 }

@@ -1,5 +1,14 @@
 role: 단독 웹서버 bin — env(SUPERLITE_HTTP·DIST·PASSWORD) 해석, root 정규화, bind 후 lib serve 위임. 세션 유예(SUPERLITE_SESSION_GRACE_SECS, 기본 12시간)는 serve 가 Fixed 모드에서 직접 읽는다
 
 fn main() {
+  role: 인자 해석(동기) — --version 이면 version_line 한 줄 출력 후 종료, `--demo-stop <tag>` 면 demo_stop 의 종료 코드로 끝, `--demo` 면 demo_setup 뒤 진행. root 는 `--` 로 시작하지 않는 첫 인자(없으면 cwd), serve_main 으로 넘긴다
+}
+fn demo_setup() {
+  role: (unix, ticket demo-tmux-server-lifecycle) 이름 `<TMUX_SERVER 의 폴더명 20자>-<N>` 중 demo_create(exclusive) 가 되는 첫 번호 — 20자: ssh 마스터 소켓 `<폴더>/ssh-<%C>` + ssh 임시 접미사가 unix 소켓 경로 한도 107자를 넘지 않게. owner.lock 을 쥐고 놓지 않는다(O_CLOEXEC — 자식에 상속되지 않는다), relay.pid 기록, SUPERLITE_SOCK·SUPERLITE_TMUX_SOCK 을 폴더로, 감시 프로세스 `<daemon> --demo-guard <tag>` 를 별도 프로세스 그룹으로 spawn (Ctrl+C 가 감시자에 닿지 않게), 종료 수단 안내 줄 출력, lib set_demo. env 를 바꾸므로 런타임 전에. 실패면 데모 없이 뜨지 않고 exit 1. relay 는 신호를 잡지 않는다 — 정리 경로는 감시자 하나. Windows 는 main 이 메시지 후 exit 1
+}
+fn demo_stop(tag) -> exit_code {
+  role: (unix) `--demo-stop <tag>` — relay.pid 의 pid 를 owner.lock 보유자로 고정(common pidfd_lock_holder)해 SIGTERM, 감시자가 폴더를 지울 때까지 최대 90초 기다린다 (0 = 정리 끝). 에이전트가 pid 를 찾아 kill -9 하지 않도록 주는 종료 수단. pidfd 없는 unix 는 신호 없이 1. Windows 는 main 이 메시지 후 exit 1
+}
+fn serve_main(root) {
   role: env 해석 + TcpListener bind + serve(dist 포함) — 빈 SUPERLITE_PASSWORD 는 무인증 노출 방지를 위해 즉시 종료. --version 이면 version_line 한 줄 출력 후 종료. 기동 줄은 env 문자열이 아니라 bind 된 실제 주소를 찍는다 — SUPERLITE_HTTP 의 포트를 0 으로 주면 OS 가 빈 포트를 고르고 그 줄이 값을 알린다 (check 하니스의 규약, ticket check-tmux-conf-broken)
 }

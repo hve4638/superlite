@@ -2771,6 +2771,17 @@ fn main() {
     #[cfg(all(not(debug_assertions), windows))]
     stderr_to_log();
     eprintln!("{}", superlite_common::version_line("superlite"));
+    // 데모 모드는 웹 서빙(superlite-backend --demo) 전용 (ticket demo-tmux-server-lifecycle, 사용자 결정 2026-10-25) —
+    // 앱은 알리고 끝난다. 그냥 두면 "--demo" 가 아래에서 워크스페이스 루트로 읽힌다
+    if std::env::args().skip(1).any(|a| a == "--demo") {
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title("superlite")
+            .set_description("--demo is not supported in the app. Demo mode is only for web serving (superlite-backend --demo).")
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+        std::process::exit(1);
+    }
     // 명시 인자의 canonicalize 는 setup 에서 — 저장 상태 로드와 우선순위를 한 곳에서 정한다
     let cli_root = std::env::args().nth(1).map(PathBuf::from);
 

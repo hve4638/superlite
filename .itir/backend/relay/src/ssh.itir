@@ -80,7 +80,10 @@ export fn forward_cmd(ssh_host, opts, local_port, host, port) -> child {
   role: 로컬 포트 포워드 spawn (ticket remote-port-forward) — `ssh -N -L 127.0.0.1:<local>:<host>:<port> -o ExitOnForwardFailure=yes <ssh host>`. 대상 host 는 원격 sshd 가 자기 네트워크에서 해석하므로 그대로 넣는다 (IPv6 리터럴은 대괄호). 빈 포트는 호출자(forward.rs)가 얻어 명시 — `-L` 의 포트 0 은 할당 포트를 알려 주지 않는다 ("Allocated port" 는 -R 전용). `-N` 이라 성공하면 출력 없이 산다 — 준비 판정은 로컬 포트 접속 여부 (forward.rs). 대상 host 는 공백·제어문자·'/'·'-' 선두 거부. kill_on_drop. ControlMaster 를 쓰지 않는 자기 연결 (ssh_base mux=false, ticket url-tab-forward-unreliable) — 마스터를 거치면 리스너가 마스터 안에 생겨 프로세스 수명과 포워드 수명이 갈린다 (실측 OpenSSH 9.6: 프로세스를 죽여도 포트가 열려 있고, 마스터가 없으면 마스터로 갈라져 0 으로 끝나 준비 판정 실패·고아 포워드). 프로세스 = 포워드여야 forward.rs 의 생존 확인과 close 가 맞는다. ServerAliveInterval=15·ServerAliveCountMax=3 — 조용히 끊긴 연결을 1분 안에 알아채 (실측 52초) ssh 가 끝나게 하고 유휴 만료도 늦춘다 (고정 저장본 옵션이 먼저라 그쪽이 이긴다)
 }
 fn pipe_conn(host, opts, bin, tx?) -> child {
-  role: 원격 데몬 파이프 연결 — 배치된 헬퍼 경로(ensure_remote_bin 결과)로 `ssh host superlite-daemon --pipe` spawn (단계 'daemon' 통보). child 의 stdin/stdout 이 데몬 와이어 (relay 가 로컬 소켓 자리에 물린다). kill_on_drop — relay 종료 = ssh 종료 → 원격 데몬 세션 detach. attach 를 보내기 전까지 어느 경로·세션에도 묶이지 않는다 — 예비(Spares)로 미리 만들어 둘 수 있는 근거
+  role: 원격 데몬 파이프 연결 — 배치된 헬퍼 경로(ensure_remote_bin 결과)로 `ssh host superlite-daemon --pipe` spawn (단계 'daemon' 통보). child 의 stdin/stdout 이 데몬 와이어 (relay 가 로컬 소켓 자리에 물린다). kill_on_drop — relay 종료 = ssh 종료 → 원격 데몬 세션 detach. attach 를 보내기 전까지 어느 경로·세션에도 묶이지 않는다 — 예비(Spares)로 미리 만들어 둘 수 있는 근거. 데모 모드(lib demo)면 원격 명령에 `--demo <원격 tag>` 를 붙이고 demo_record_remote (ticket demo-tmux-server-lifecycle — Windows 원격은 무시된다)
+}
+fn demo_record_remote(demo, host, opts, bin) {
+  role: 데모 폴더의 remotes 에 {host, opts, bin, tag} 한 줄 — 같은 줄이 없을 때만 append. 감시자(데몬 demo clean_remotes)가 relay 종료 뒤 이 목록대로 원격 머신을 정리한다
 }
 export class Spares {
   role: 호스트별 예비 파이프 (ticket ssh-spare-pipe) — 같은 호스트 재접속의 ~500ms(ssh exec 3회 직렬 + 원격 헬퍼 기동)를 없앤다. ControlMaster 가 아끼는 것은 인증뿐이라 relay 안에 접속 결과(attach 전 ssh child + RemoteInfo + 헬퍼 경로)를 호스트 단위로 하나씩 들고 있는다. App 상태로 relay 들이 공유. 예비는 attach 를 보내지 않은 채 보관 (재-attach 는 데몬이 거부) — 경로·세션·watch 는 소비자가 attach 한 줄로 정하므로 어떤 경로든 소비 가능. 예비가 살아 있는 동안 원격 데몬은 연결 수 ≥1 이라 유휴 종료하지 않으므로 만료가 필수 — 그 호스트의 실제 접속이 0 이 된 뒤 SUPERLITE_SPARE_SECS(기본 300 = 원격 세션 grace 와 같은 재접속 약속 창)가 지나면 drop → kill_on_drop → 원격 헬퍼 EOF 종료 → 원격 데몬은 기존 grace 규칙으로 물러난다. 예비는 30초 ping 을 보내 데몬의 10분 무입력 종료를 피한다

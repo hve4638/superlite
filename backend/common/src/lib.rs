@@ -219,6 +219,118 @@ pub fn log_file(name: &str) -> Option<std::fs::File> {
     std::fs::OpenOptions::new().append(true).create(true).open(&path).ok()
 }
 
+/// 데모 폴더 (ticket demo-tmux-server-lifecycle) — `superlite-backend --demo` 하나의 데몬 소켓·tmux 소켓·락이 모이는
+/// `/tmp/superlite-demo/<tag>`. 원격 헬퍼(`--pipe --demo <tag>`)도 같은 규칙으로 원격 머신 안에 만든다.
+/// tag 는 폴더 이름 한 칸 — 원격 명령줄로 오는 값이라 경로 구분자·`..` 가 든 값은 None.
+/// WHY /tmp 고정: 정리가 tmux 서버를 내리고 폴더를 지운다 — env(XDG_RUNTIME_DIR·TMPDIR)를 따르면 그 대상이 env 값에 따라
+///      어디로든 갈 수 있다 (사용자 지시 2026-10-25). Windows 는 데모 모드가 없어 쓰이지 않는다
+pub fn demo_dir(tag: &str) -> Option<PathBuf> {
+    let ok = !tag.is_empty()
+        && !tag.starts_with('.')
+        && tag.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'));
+    if !ok {
+        return None;
+    }
+    #[cfg(unix)]
+    let base = PathBuf::from("/tmp");
+    #[cfg(windows)]
+    let base = std::env::temp_dir();
+    Some(base.join("superlite-demo").join(tag))
+}
+
+/// 데모 폴더 안의 파일 이름 — relay(만드는 쪽)와 데몬 `--demo-guard`·`--demo-clean`(지우는 쪽)이 함께 쓴다.
+/// 데몬 소켓(SUPERLITE_SOCK — 락·pid·상태 보관소가 그 옆에 붙는다), tmux 서버 소켓(SUPERLITE_TMUX_SOCK, -S),
+/// relay 가 수명 내내 쥐는 락, relay pid(`--demo-stop` 이 읽는다), 접속한 원격 머신 목록(한 줄에 JSON 하나)
+pub const DEMO_DAEMON_SOCK: &str = "daemon.sock";
+pub const DEMO_TMUX_SOCK: &str = "tmux.sock";
+pub const DEMO_OWNER_LOCK: &str = "owner.lock";
+pub const DEMO_RELAY_PID: &str = "relay.pid";
+pub const DEMO_REMOTES: &str = "remotes";
+
+/// 데모 폴더 만들기 — 상위 `superlite-demo` 와 폴더 모두 0700. exclusive 면 이미 있을 때 AlreadyExists (relay 가 빈 자리를
+/// 고르는 판정), 아니면 있어도 된다 (원격 헬퍼는 같은 데모의 접속마다 부른다). 만든 뒤(이미 있던 것 포함) demo_verify 를
+/// 통과해야 한다 — ipc_dir 과 같은 소켓 하이재킹 방지
+#[cfg(unix)]
+pub fn demo_create(dir: &Path, exclusive: bool) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let base = dir.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let mut b = std::fs::DirBuilder::new();
+    b.mode(0o700);
+    match b.create(base) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    match b.create(dir) {
+        Err(e) if !exclusive && e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        r => r?,
+    }
+    demo_verify(dir)
+}
+
+/// 데모 폴더가 이 사용자만 바꿀 수 있는 자리인지 — 정리(tmux kill-server·폴더 삭제) 직전과 만든 직후에 본다.
+/// `/tmp` 는 sticky 라 남이 우리 `superlite-demo` 를 바꿔치지 못하고, `superlite-demo`·폴더는 심볼릭 링크가 아닌 우리 소유
+/// 0700 디렉터리라 그 안의 이름(tmux.sock 등)을 남이 바꾸지 못한다. 이 검사가 통과하면 검사와 사용 사이(TOCTOU)에 경로를
+/// 바꿀 수 있는 쪽은 같은 사용자뿐이다
+#[cfg(unix)]
+pub fn demo_verify(dir: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::MetadataExt;
+    let bad = |p: &Path, why: &str| std::io::Error::other(format!("데모 폴더 검사 실패 {}: {why}", p.display()));
+    let base = dir.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let root = base.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    let m = std::fs::symlink_metadata(root)?;
+    if !m.file_type().is_dir() || (m.mode() & 0o002 != 0 && m.mode() & 0o1000 == 0) {
+        return Err(bad(root, "남이 쓸 수 있는데 sticky 가 아니다"));
+    }
+    let uid = unsafe { libc::geteuid() };
+    for p in [base, dir] {
+        let m = std::fs::symlink_metadata(p)?;
+        if !m.file_type().is_dir() {
+            return Err(bad(p, "디렉터리가 아니다 (심볼릭 링크 포함)"));
+        }
+        if m.uid() != uid {
+            return Err(bad(p, "소유자가 이 사용자가 아니다"));
+        }
+        if m.mode() & 0o077 != 0 {
+            return Err(bad(p, "권한이 0700 이 아니다"));
+        }
+    }
+    Ok(())
+}
+
+/// 락 보유자를 pidfd 로 고정한다 (Linux) — pid 파일에서 읽은 pid 를 먼저 pidfd 로 잡고, 그 뒤 /proc/locks 에서 그 pid 가
+/// `lock` 의 flock 을 정말 쥐었는지 본다. 잡은 뒤 확인하므로, pid 를 읽은 사이 보유자가 끝나 번호가 재사용됐다면 확인에서
+/// 걸러지고, 확인 뒤 끝났다면 pidfd 가 죽은 프로세스를 가리켜 신호가 남에게 가지 않는다. 보유자가 아니면 None
+#[cfg(target_os = "linux")]
+pub fn pidfd_lock_holder(lock: &Path, pid: i32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    use std::os::unix::fs::MetadataExt;
+    if pid <= 1 {
+        return None;
+    }
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if fd < 0 {
+        return None;
+    }
+    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) };
+    let m = std::fs::symlink_metadata(lock).ok()?;
+    let id = format!("{:02x}:{:02x}:{}", libc::major(m.dev()), libc::minor(m.dev()), m.ino());
+    let pid = pid.to_string();
+    // `N: FLOCK  ADVISORY  WRITE <pid> <maj>:<min>:<ino> 0 EOF` — 기다리는 쪽은 `N: -> FLOCK ...` 라 FLOCK 자리에서 걸러진다
+    let text = std::fs::read_to_string("/proc/locks").ok()?;
+    let held = text.lines().any(|l| {
+        let f: Vec<&str> = l.split_whitespace().collect();
+        f.len() > 5 && f[1] == "FLOCK" && f[4] == pid && f[5] == id
+    });
+    held.then_some(fd)
+}
+
+/// pidfd_lock_holder 로 잡은 프로세스에 신호 — 이미 끝났으면 false
+#[cfg(target_os = "linux")]
+pub fn pidfd_signal(fd: &std::os::fd::OwnedFd, sig: i32) -> bool {
+    use std::os::fd::AsRawFd;
+    unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), sig, std::ptr::null::<libc::siginfo_t>(), 0) == 0 }
+}
+
 /// 락 보유 데몬의 pid 파일 — 락 파일과 나란히 (`daemon-<build>.pid`). 락을 쥔 쪽만 쓴다.
 /// WHY: 락 파일 자체에 pid 를 적지 않는다 — Windows 의 배타 락(LockFileEx)은 다른 프로세스의
 ///      읽기까지 막아 `--clean` 이 보유자를 알 수 없고, unix 는 락 없이 열어도 되지만 두
@@ -242,4 +354,66 @@ pub fn plain(p: PathBuf) -> PathBuf {
         }
     }
     p
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn demo_dir_rejects_path_tags() {
+        for bad in ["", ".", "..", ".x", "a/b", "../a", "a b", "a\\b"] {
+            assert!(demo_dir(bad).is_none(), "{bad:?}");
+        }
+        #[cfg(unix)]
+        assert_eq!(demo_dir("feat-x_1.2-r0a").unwrap(), PathBuf::from("/tmp/superlite-demo/feat-x_1.2-r0a"));
+    }
+
+    /// 테스트 전용 뿌리 (`<temp>/superlite-common-test-<pid>-<name>`) — 실제 /tmp/superlite-demo 는 건드리지 않는다
+    #[cfg(unix)]
+    fn scratch(name: &str) -> PathBuf {
+        let t = std::env::temp_dir().join(format!("superlite-common-test-{}-{name}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&t);
+        std::fs::create_dir(&t).unwrap();
+        t
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn demo_verify_rejects_symlink_and_open_perms() {
+        use std::os::unix::fs::PermissionsExt;
+        let t = scratch("verify");
+        let dir = t.join("superlite-demo").join("d");
+        demo_create(&dir, true).unwrap();
+        assert_eq!(demo_create(&dir, true).unwrap_err().kind(), std::io::ErrorKind::AlreadyExists);
+        demo_create(&dir, false).unwrap();
+        // 폴더 자리가 심볼릭 링크
+        let link = t.join("superlite-demo").join("l");
+        std::os::unix::fs::symlink(&dir, &link).unwrap();
+        assert!(demo_verify(&link).is_err());
+        assert!(demo_create(&link, false).is_err());
+        // 권한이 열린 폴더
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(demo_verify(&dir).is_err());
+        std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn pidfd_lock_holder_only_for_holder() {
+        let t = scratch("pidfd");
+        let lock = t.join("x.lock");
+        let f = open_lock_file(&lock).unwrap();
+        let me = std::process::id() as i32;
+        assert!(pidfd_lock_holder(&lock, me).is_none(), "락을 쥐기 전");
+        f.try_lock().unwrap();
+        assert!(pidfd_lock_holder(&lock, me).is_some());
+        let mut other = std::process::Command::new("sleep").arg("5").spawn().unwrap();
+        assert!(pidfd_lock_holder(&lock, other.id() as i32).is_none(), "다른 프로세스");
+        let _ = other.kill();
+        let _ = other.wait();
+        f.unlock().unwrap();
+        assert!(pidfd_lock_holder(&lock, me).is_none(), "푼 뒤");
+        std::fs::remove_dir_all(&t).unwrap();
+    }
 }

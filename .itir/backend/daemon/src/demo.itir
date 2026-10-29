@@ -1,0 +1,25 @@
+role: 데모 수명 정리 (ticket demo-tmux-server-lifecycle, 사용자 결정 2026-10-25, unix 전용) — `superlite-backend --demo` 가 만든 데모 폴더(common demo_dir)의 데몬·상태 보관소·tmux 서버·폴더와, 데모가 접속한 원격 머신의 데모 폴더를 정리한다. relay 의 정리 경로는 감시 프로세스 하나다 — relay 가 직접 정리하면 신호마다 경로가 갈리고 SIGKILL 은 받지도 못한다
+
+import { demo_dir, demo_create, demo_verify, lock_path, open_lock_file, pidfd_lock_holder, pidfd_signal, DEMO_DAEMON_SOCK, DEMO_TMUX_SOCK, DEMO_OWNER_LOCK, DEMO_RELAY_PID, DEMO_REMOTES } from '../../common/src'
+
+export fn pipe_env(tag) {
+  role: `--pipe --demo <tag>` — 원격 헬퍼가 데모 폴더를 만들고(demo_create, 있어도 된다) SUPERLITE_SOCK·SUPERLITE_TMUX_SOCK 을 그리로 돌린다. 소켓을 읽기 전에, 헬퍼가 띄울 데몬이 env 를 물려받도록 부른다
+}
+export fn guard_main(tag) -> exit_code {
+  role: `--demo-guard <tag>` 감시 프로세스 — SIGHUP·SIGINT 무시(relay 가 프로세스 그룹도 갈라 둔다), relay 가 쥔 owner.lock 을 lock() 으로 기다린다(어떻게 끝나든 커널이 푼다). 대기 오류면 정리하지 않는다 — 살아 있는 데모를 지울 수 있다. 풀리면 relay.pid 삭제(--demo-stop 이 끝난 relay 의 재사용 pid 를 보지 않게) → demo_verify → clean_remotes → clean
+}
+export fn clean_main(tag) -> exit_code {
+  role: `--demo-clean <tag>` — 이 머신의 데모 폴더 정리, 결과 한 줄을 stdout 에. 감시자가 원격 머신에 ssh 로 부르고, 잔여 폴더를 손으로 치울 때도 쓴다. 폴더 검사 거부면 exit 1
+}
+fn clean(dir) -> bool {
+  role: demo_verify 거부면 아무것도 하지 않고 false. 데몬 락 보유자 → 그 밖의 *.lock 보유자(상태 보관소, owner.lock 제외) 순으로 stop_holder (데몬이 살아 있으면 내린 보관소를 다시 띄운다), tmux.sock 이 심볼릭 링크가 아닌 euid 소유 소켓일 때만 `tmux -S <그 소켓> kill-server` (사용자 서버·다른 데모 서버에 닿지 않는다), 폴더째 삭제 (tmux 는 내려가도 소켓 파일을 남긴다 — 2026-10-25 실측)
+}
+fn stop_holder(lock) {
+  role: 락 보유자를 pid 파일로 찾아 pidfd_lock_holder 로 고정하고 SIGTERM, 3초 안에 락이 안 풀리면 SIGKILL. 확인이 안 되면 건너뛴다. pidfd 가 없는 unix(macOS 원격)는 신호를 보내지 않는다 — 재사용 pid 위험보다 데몬이 남는 쪽(소켓이 지워진 데몬은 grace 뒤 스스로 끝난다)
+}
+fn clean_remotes(dir) {
+  role: remotes 의 줄마다 `ssh -o BatchMode=yes -o ControlPath=none -o ConnectTimeout=10 [opts] host "<bin>" --demo-clean <원격 tag>`, 머신마다 30초 — 마스터 연결 소켓은 이 데모 폴더에 있어 relay 와 함께 끝났다. 닿지 않으면 로그만 (그쪽은 남는다)
+}
+fn wait_timeout(child, limit) -> out {
+  role: 자식 종료 대기 — 기한을 넘기면 kill, 성공이면 stdout 실패면 stderr
+}

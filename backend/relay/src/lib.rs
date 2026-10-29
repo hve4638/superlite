@@ -217,6 +217,31 @@ async fn dist_cache_control(req: axum::extract::Request, next: axum::middleware:
     res
 }
 
+// ---------------------------------------------------------------- demo
+
+/// 데모 모드 (ticket demo-tmux-server-lifecycle) — bin 의 `--demo` 가 정한 데모 폴더와 원격 쪽 데모 이름. Tauri 앱은 정하지
+/// 않는다. 정해져 있으면 원격 헬퍼도 데모로 띄우고(ssh pipe_conn) 접속한 원격 머신을 폴더의 remotes 에 적는다 — relay 가
+/// 끝나면 감시 프로세스가 그 목록으로 원격 쪽을 정리한다
+pub(crate) struct Demo {
+    pub dir: PathBuf,
+    /// 원격 머신의 데모 폴더 이름 — 이 PC 의 이름에 임의 접미를 붙인다. 같은 이름이면 같은 머신으로 붙은 ssh(가짜 ssh·
+    /// localhost)나 워크트리 이름이 같은 두 PC 가 한 원격 머신에서 폴더를 함께 쓴다
+    pub remote_tag: String,
+}
+
+static DEMO: OnceLock<Demo> = OnceLock::new();
+
+pub fn set_demo(tag: &str, dir: PathBuf) {
+    let mut r = [0u8; 4];
+    let _ = getrandom::fill(&mut r);
+    let remote_tag = format!("{tag}-r{:08x}", u32::from_le_bytes(r));
+    let _ = DEMO.set(Demo { dir, remote_tag });
+}
+
+pub(crate) fn demo() -> Option<&'static Demo> {
+    DEMO.get()
+}
+
 // ---------------------------------------------------------------- daemon
 
 /// 로컬 데몬의 빌드 식별 — spawn 할 데몬 바이너리(daemon_bin_path)의 내용 해시 (common build_id).
@@ -1052,8 +1077,8 @@ async fn conf_options() -> Response {
     resp
 }
 
-/// 로컬 데몬 바이너리 — 내 OS·아키텍처용 (daemon_bin_for)
-pub(crate) fn daemon_bin_path() -> Result<PathBuf, String> {
+/// 로컬 데몬 바이너리 — 내 OS·아키텍처용 (daemon_bin_for). bin 의 `--demo` 가 감시 프로세스(`--demo-guard`)로도 띄운다
+pub fn daemon_bin_path() -> Result<PathBuf, String> {
     daemon_bin_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 

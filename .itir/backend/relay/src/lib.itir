@@ -186,7 +186,16 @@ fn conf_options() {
 fn daemon_bin_for(os, arch) -> path {
   role: OS·arch 에 맞는 데몬 바이너리 배치 규칙 하나 — 실행 파일 옆 daemon/<os>-<arch>[.exe] (이름은 std::env::consts::OS·ARCH 값 그대로, 매핑 표 없음). 로컬(내 OS·arch)이면 SUPERLITE_DAEMON_BIN 우회가 먼저, daemon/ 에 없으면 형제 superlite-daemon 폴백 (cargo 가 target/debug 에 평평하게 놓는다 — check 하니스·cargo run). 원격용은 daemon/ 에 없으면 파일명·위치를 담은 오류
 }
-fn daemon_bin_path() {
+class Demo {
+  role: 데모 모드 표식 (ticket demo-tmux-server-lifecycle) — 이 relay 의 데모 폴더와 원격 머신에 줄 데모 이름 `<tag>-r<8자 임의>` (원격의 같은 이름 데모끼리, 같은 머신을 원격으로 쓰는 경우 로컬 데모와 겹치지 않게)
+}
+export fn set_demo(tag, dir) {
+  role: main 의 demo_setup 이 한 번 — OnceLock 에 Demo
+}
+fn demo() -> Demo? {
+  role: 데모 모드면 Demo — ssh pipe_conn 이 원격 명령에 --demo 를 붙일지 본다
+}
+export fn daemon_bin_path() {
   role: 로컬 데몬 바이너리 — daemon_bin_for(내 OS, 내 arch)
 }
 fn control_loop() {

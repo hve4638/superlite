@@ -47,6 +47,8 @@ use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
 
 mod agent;
 mod clean;
+#[cfg(unix)]
+mod demo;
 mod front;
 mod mainwin;
 mod pluginhost;
@@ -296,8 +298,40 @@ async fn main() {
         println!("{}", superlite_common::version_line("superlite-daemon"));
         return;
     }
+    // 데모 모드 (ticket demo-tmux-server-lifecycle) — `--demo-guard <tag>`·`--demo-clean <tag>`·`--pipe --demo <tag>`.
+    // 값 인자라 위치로 읽는다. unix 전용 — Windows 는 --demo-clean 을 무동작 성공으로(원격이 Windows 인 데모의 정리 명령),
+    // --pipe --demo 는 데모 표시를 무시하고 보통 헬퍼로 뜬다 (tmux 가 없어 가를 서버가 없다)
+    let demo_arg = |flag: &str| {
+        let args: Vec<String> = std::env::args().collect();
+        args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1).cloned())
+    };
+    if let Some(tag) = demo_arg("--demo-guard") {
+        #[cfg(unix)]
+        std::process::exit(demo::guard_main(&tag));
+        #[cfg(windows)]
+        {
+            let _ = tag;
+            std::process::exit(1);
+        }
+    }
+    if let Some(tag) = demo_arg("--demo-clean") {
+        #[cfg(unix)]
+        std::process::exit(demo::clean_main(&tag));
+        #[cfg(windows)]
+        {
+            let _ = tag;
+            std::process::exit(0);
+        }
+    }
     // --pipe: ssh 헬퍼 모드 — 데몬 본체가 아니라 stdio ↔ 데몬 소켓 중계자로 뜬다
     if std::env::args().any(|a| a == "--pipe") {
+        #[cfg(unix)]
+        if let Some(tag) = demo_arg("--demo") {
+            if let Err(e) = demo::pipe_env(&tag) {
+                eprintln!("superlite-daemon --pipe: {e}");
+                std::process::exit(1);
+            }
+        }
         pipe_main().await;
         return;
     }
