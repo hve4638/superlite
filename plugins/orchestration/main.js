@@ -6,9 +6,9 @@
 //   superlite worker done --submit [--close] --message <m> | --close | --abandon <키>
 //
 // 앞머리가 치는 쪽이다 — orchestrate 는 아래로(워커를 만든다), worker 는 위로(자기 일을 넘긴다). 최상위 오케스트레이터는 사용자가
-// /roleas:... 로 직접 띄우므로 동사가 없다. new-worker·new-lead 는 동작이 같고 첫 프롬프트에 붙는 역할·동사 안내만 다르다.
+// /roleas:... 로 직접 띄우므로 동사가 없다. new-worker·new-lead 는 동작이 같고 세션에 들어가는 역할·동사 안내(GUIDE)만 다르다.
 // 흐름: `wtree new <브랜치> --no-hooks`(정책·중복 검사는 wtree 가 한다, 훅은 손대지 않는다) → git worktree list 로 새 폴더 →
-// slcode 플러그인의 slcode.new 로 그 폴더에 slcode 세션 카드(요청자 옆)를 열고 안내 + 지시문을 첫 턴으로 넣는다.
+// slcode 플러그인의 slcode.new 로 그 폴더에 slcode 세션 카드(요청자 옆)를 열고 지시문을 첫 턴으로 넣는다(안내는 GUIDE 주석).
 // preset → model 배정표는 설정 탭의 플러그인 절(JSON, 키 이름은 저장값 보존을 위해 assign 그대로)에 있고 모르는 preset 은 거부한다.
 // model 은 slcode 의 `<공급자>:<모델>` 꼴이라 벤더도 그 앞머리로 정해진다 (anthropic:·openai:, 사용자 2026-10-24).
 // wtree 는 에이전트에게 보이지 않게 내부에서만 쓴다 (사용자 2026-10-24) — 안내·오류는 superlite 동사로 말한다. 동봉하지 않으므로
@@ -30,6 +30,9 @@ const DEFAULT_ASSIGN = {
   review: 'anthropic:opus',
 };
 
+const ENV_ROLE = 'SUPERLITE_ORCH_ROLE';
+const ENV_BRANCH = 'SUPERLITE_ORCH_BRANCH';
+
 const BRANCH_RE = /^[A-Za-z0-9][A-Za-z0-9._\/-]*$/;
 
 const WORKER_VERBS = `- Catch up with the parent branch: superlite worker sync
@@ -39,11 +42,14 @@ const WORKER_VERBS = `- Catch up with the parent branch: superlite worker sync
 - Discard unmerged work and remove the workspace (only after the user confirms): superlite worker done --abandon <key> (the key is shown when --close refuses)
 - The session that started you gets a message when you run worker done. Manage this branch only through these superlite commands.`;
 
-/** 역할 → 첫 프롬프트 머리 */
+/** 역할 → 안내. slcode 세션이 시작될 때마다(startup·resume·압축 뒤) sfa 에이전트 플러그인의 orchestration part 훅이 orchestrate guide 로
+ *  받아 넣는다 — 역할·브랜치는 slcode.new --env 로 세션에 남긴 아래 두 env 에서 (ticket orchestration-slcode-agent-plugin, 사용자 2026-11-01).
+ *  옛 slcode(--env 없음)에는 예전처럼 첫 프롬프트 앞에 붙인다. Codex 워커는 이번 범위 밖이다 — slcode 안 Codex 세션은 아직 훅을 싣지 않아
+ *  안내가 없다 (사용자 2026-11-01: 분배 대상은 나중에 설정으로) */
 const GUIDE = {
-  worker: (branch) => `[superlite orchestration] You are a worker. This folder is your own workspace (branch ${branch}), made for the task below.
+  worker: (branch) => `[superlite orchestration] You are a worker. This folder is your own workspace (branch ${branch}), made for your task.
 ${WORKER_VERBS}`,
-  lead: (branch) => `[superlite orchestration] You are a lead orchestrator. This folder is your lane workspace (branch ${branch}). Split the task below and delegate it to workers.
+  lead: (branch) => `[superlite orchestration] You are a lead orchestrator. This folder is your lane workspace (branch ${branch}). Split your task and delegate it to workers.
 - Start a worker in a new workspace under this branch: superlite orchestrate new-worker <branch> [--preset <name>] -- <instruction>
 - Workers message you when they run worker done. Check their result before handing in yours.
 For your own lane:
@@ -73,9 +79,19 @@ export function activate(api) {
     const path = await worktreePath(sh, branch);
     if (path === null) throw new Error(`workspace created but its folder was not found: ${branch}`);
 
+    // --env 는 한 번만 — 동사 해석은 같은 option 을 반복하면 마지막 값만 남긴다 (여러 쌍은 줄바꿈으로)
+    const base = ['--cwd', path, '--model', model, '--title', branch];
+    const legacy = [...base, '--prompt', `${GUIDE[role](branch)}\n\n${prompt}`];
+    const newSession = (args) => api.verbs.run('slcode.new', args, ctx);
     let session;
     try {
-      session = await api.verbs.run('slcode.new', ['--cwd', path, '--model', model, '--title', branch, '--prompt', `${GUIDE[role](branch)}\n\n${prompt}`], ctx);
+      try {
+        session = await newSession([...base, '--env', `${ENV_ROLE}=${role}\n${ENV_BRANCH}=${branch}`, '--prompt', prompt]);
+      } catch (e) {
+        // slcode 0.5.1 이하 — 동사 해석이 카드를 열기 전에 거절한다
+        if (!/unknown option --env/.test(e instanceof Error ? e.message : String(e))) throw e;
+        session = await newSession(legacy);
+      }
     } catch (e) {
       throw new Error(`workspace created (${path}) but the slcode session failed: ${e instanceof Error ? e.message : String(e)}. Remove it from there with: superlite worker done --close`);
     }
@@ -86,6 +102,13 @@ export function activate(api) {
   };
   api.verbs.handle('orchestrate.new-worker', spawn('worker'));
   api.verbs.handle('orchestrate.new-lead', spawn('lead'));
+
+  // 세션 시작 훅이 부른다 — orchestrate 로 연 세션이 아니면(env 없음) 빈 출력
+  api.verbs.handle('orchestrate.guide', async (a, ctx) => {
+    const role = ctx.env[ENV_ROLE], branch = ctx.env[ENV_BRANCH];
+    if (!Object.hasOwn(GUIDE, role ?? '') || typeof branch !== 'string' || !BRANCH_RE.test(branch)) return '';
+    return GUIDE[role](branch);
+  });
 
   api.verbs.handle('worker.sync', async (a, ctx) => {
     const r = await api.proc.run('wtree sync', { cwd: ctx.cwd });

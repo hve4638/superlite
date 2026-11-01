@@ -1,5 +1,0 @@
-{
-  "name": "superlite",
-  "version": "0.2.0",
-  "description": "superlite terminal integration: reports agent status to the editor and adds a short superlite guide at session start. Does nothing outside superlite terminals."
-}

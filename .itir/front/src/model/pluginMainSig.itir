@@ -1,0 +1,5 @@
+role: 로드가 끝난 머신의 main 을 데몬이 다시 띄울지 (plugin.noteMains). 의존 없는 순수 함수 (front/test/pluginMainSig.test.ts)
+
+export fn mainsReloadNeeded(prev?, sig, replaced) -> bool {
+  role: 다시 로드면 서명이 바뀌었을 때만, 첫 로드(prev 없음)는 그 로드가 동봉판으로 설치본을 덮었고 main 레코드가 있을 때만 — 데몬이 기동 때 띄운 것이 옛 판이라서 (ticket sfa-slcode-agent-plugin). 덮은 것이 없는 첫 로드는 다시 띄우지 않는다 (창을 열 때마다 다른 PC 의 main 이 끊기지 않게)
+}

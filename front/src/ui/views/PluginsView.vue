@@ -130,8 +130,16 @@ function toggle(p: PluginRecord): void {
   void saveSettings().then(loadPlugins);
 }
 
+/** Built-in 절에서 설치·제거가 도는 동봉 플러그인 (폴더 이름) — 끝날 때까지 그 절의 버튼을 막는다. 제거는 main 의 uninstall(sfa 는 claude·codex
+ *  CLI 를 부른다)을 기다려 몇 초 걸리는데, 그사이 버튼이 그대로라 두 번 누르면 두 번째가 실패를 알렸다 (사용자 지적 2026-11-01) */
+const bundledOp = ref<string | null>(null);
+
 function toggleBundled(b: BundledRecord): void {
-  setBundledInstalled(b.name, !b.installed).catch((e) => notify('error', `${b.installed ? 'Uninstall' : 'Install'} failed: ${errText(e)}`));
+  if (bundledOp.value !== null) return;
+  bundledOp.value = b.name;
+  setBundledInstalled(b.name, !b.installed)
+    .catch((e) => notify('error', `${b.installed ? 'Uninstall' : 'Install'} failed: ${errText(e)}`))
+    .finally(() => (bundledOp.value = null));
 }
 
 function update(p: PluginRecord): void {
@@ -204,6 +212,9 @@ function recRow(p: PluginRecord, exact = false, found?: SearchHit['found']): Row
 
 function bundledRow(b: BundledRecord, exact = false, tagged = false): Row {
   const needed = b.installed ? dependentsOf(b.id, '') : [];
+  const label = bundledOp.value === b.name
+    ? (b.installed ? 'Uninstalling…' : 'Installing…')
+    : b.installed ? 'Uninstall' : machine.value !== '' ? 'Install on this PC' : 'Install';
   return {
     key: `bundled:${b.name}`,
     name: b.id,
@@ -219,7 +230,7 @@ function bundledRow(b: BundledRecord, exact = false, tagged = false): Row {
     exact,
     found: undefined,
     page: null,
-    actions: [{ label: b.installed ? 'Uninstall' : machine.value !== '' ? 'Install on this PC' : 'Install', primary: !b.installed, disabled: b.error !== undefined || needed.length > 0, run: () => toggleBundled(b) }],
+    actions: [{ label, primary: !b.installed, disabled: b.error !== undefined || needed.length > 0 || bundledOp.value !== null, run: () => toggleBundled(b) }],
     rec: null,
   };
 }

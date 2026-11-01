@@ -20,6 +20,7 @@ import { createVerbsApi } from './verbs';
 import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson } from './pluginApps';
 import { checkSourceUpdates, type SourceRecord } from './pluginSources';
 import { versionStep } from './pluginVersion';
+import { mainsReloadNeeded } from './pluginMainSig';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
 import { createExpose, mainChanged, uninstallMain } from './pluginMain';
@@ -579,13 +580,14 @@ function recordsOf(index: IndexEntry[], machine: string): PluginRecord[] {
 }
 
 /** 머신 → 그 머신 main 레코드의 서명 (id·폴더·mtime). 다시 로드했을 때 바뀌었으면 그 머신의 데몬도 다시 훑게 한다 (pluginMain.mainChanged —
- *  첫 로드는 데몬이 기동 때 스스로 훑으므로 부르지 않는다. 창을 열 때마다 main 을 다시 띄우면 다른 PC 의 main 도 끊긴다) */
+ *  첫 로드는 데몬이 기동 때 스스로 훑으므로 부르지 않는다. 창을 열 때마다 main 을 다시 띄우면 다른 PC 의 main 도 끊긴다). 첫 로드라도
+ *  replaced(그 로드가 동봉판으로 덮었다)면 다시 띄운다 — 데몬이 기동 때 띄운 것은 옛 판이다 (pluginMainSig.mainsReloadNeeded) */
 const mainSig = new Map<string, string>();
-function noteMains(machine: string): void {
+function noteMains(machine: string, replaced: boolean): void {
   const sig = plugins.list.filter((r) => r.main && r.machine === machine).map((r) => `${r.id}|${r.dir}|${r.mtime}`).sort().join('\n');
   const prev = mainSig.get(machine);
   mainSig.set(machine, sig);
-  if (prev !== undefined && prev !== sig) mainChanged(machine);
+  if (mainsReloadNeeded(prev, sig, replaced)) mainChanged(machine);
 }
 
 /** 오류를 한 건으로 묶어 알린다 — 플러그인마다 토스트를 내면 상한 3 에 밀려 무엇을 봐야 할지 모른다 (사용자 지적 2026-09-23).
@@ -611,12 +613,14 @@ export async function loadPlugins(): Promise<void> {
     instances.clear();
     machines.clear();
     let index: IndexEntry[];
+    let replaced: boolean;
     try {
       index = await fetchIndex();
       // 의존 자동 설치 — 설치마다 목록이 하나씩 늘어 끝난다 (실패는 false)
       while (await installMissingDepends(index)) index = await fetchIndex();
       plugins.bundled = await fetchBundled();
-      if (await refreshBundled(index, '')) index = await fetchIndex();
+      replaced = await refreshBundled(index, '');
+      if (replaced) index = await fetchIndex();
     } catch (e) {
       notify('warning', `Failed to list plugins: ${errText(e)}`);
       return;
@@ -628,7 +632,7 @@ export async function loadPlugins(): Promise<void> {
     for (const r of ordered) if (r.status === 'active') await activateOne(r);
     plugins.list = [...ordered, ...rest];
     plugins.bundled = await fetchBundled();
-    noteMains('');
+    noteMains('', replaced);
     notifyFailed(plugins.list, '');
     for (const host of sessionMachines()) await loadMachine(host, true);
     void checkSourceUpdates();
@@ -655,9 +659,11 @@ function sessionMachines(): string[] {
 async function loadMachine(host: string, announce: boolean): Promise<void> {
   machines.add(host);
   let index: IndexEntry[];
+  let replaced: boolean;
   try {
     index = await fetchIndex(host);
-    if (await refreshBundled(index, host)) index = await fetchIndex(host);
+    replaced = await refreshBundled(index, host);
+    if (replaced) index = await fetchIndex(host);
   } catch (e) {
     notify('warning', `Failed to list plugins on ${host}: ${errText(e)}`);
     return;
@@ -669,7 +675,7 @@ async function loadMachine(host: string, announce: boolean): Promise<void> {
   const ordered = orderByDepends(recs.filter((r) => r.status === 'active'), given);
   for (const r of ordered) if (r.status === 'active') await activateOne(r);
   plugins.list = [...plugins.list.filter((r) => r.machine !== host), ...ordered, ...rest];
-  noteMains(host);
+  noteMains(host, replaced);
   notifyFailed(recs, host);
   notifyMissing(host, announce);
 }

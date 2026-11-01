@@ -5,6 +5,7 @@ import { createVerbsApi } from './verbs'
 import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson } from './pluginApps'
 import { checkSourceUpdates, SourceRecord } from './pluginSources'
 import { versionStep } from './pluginVersion'
+import { mainsReloadNeeded } from './pluginMainSig'
 import { bindLoader, createEvents, emitEvent } from './pluginBus'
 import { activeCtx, ctx } from './ctx'
 import { remoteHost, sessionCtxOf, sessions } from './sessions'
@@ -122,8 +123,8 @@ fn recordsOf(index, machine) -> PluginRecord[] {
 }
 // 머신 → 그 머신 main 레코드의 서명 (id·폴더·mtime)
 val mainSig
-fn noteMains(machine) {
-  role: 다시 로드했을 때 그 머신 main 레코드의 서명이 바뀌었으면 pluginMain.mainChanged — 첫 로드는 부르지 않는다 (데몬이 기동 때 스스로 훑는다. 창을 열 때마다 main 을 다시 띄우면 다른 PC 의 main 도 끊긴다)
+fn noteMains(machine, replaced) {
+  role: 다시 로드했을 때 그 머신 main 레코드의 서명이 바뀌었으면 pluginMain.mainChanged — 첫 로드는 부르지 않는다 (데몬이 기동 때 스스로 훑는다. 창을 열 때마다 main 을 다시 띄우면 다른 PC 의 main 도 끊긴다). 단 첫 로드가 refreshBundled 로 설치본을 덮었으면(replaced) 부른다 — 데몬이 띄운 것은 옛 판이다 (pluginMainSig.mainsReloadNeeded, ticket sfa-slcode-agent-plugin)
 }
 fn notifyFailed(recs, machine) {
   role: 오류를 한 건으로 묶어 알린다 (원격이면 "on <host>")

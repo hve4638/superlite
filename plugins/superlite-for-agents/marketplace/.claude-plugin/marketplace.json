@@ -1,7 +1,0 @@
-{
-  "name": "superlite",
-  "owner": { "name": "superlite" },
-  "plugins": [
-    { "name": "superlite", "source": "./claude", "description": "superlite terminal integration: agent status and session guide" }
-  ]
-}

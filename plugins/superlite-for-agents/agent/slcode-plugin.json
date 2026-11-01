@@ -1,0 +1,10 @@
+{
+  "name": "superlite",
+  "version": "0.3.1",
+  "parts": {
+    "main": {
+      "required": true
+    },
+    "orchestration": {}
+  }
+}
