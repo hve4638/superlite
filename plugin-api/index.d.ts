@@ -43,7 +43,7 @@ export interface PluginManifest {
    *  예: ["SLCODE_SESSION_ID", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"] (어느 에이전트 세션이 불렀는가) */
   env?: string[];
   /** superlite 터미널 카드·서비스 카드의 PATH 에 넣을 명령 (apiVersion 2, ticket plugin-command-path) — 명령 이름 → 플러그인 폴더 기준
-   *  상대 경로. superlite 가 세션 머신의 플러그인 명령 폴더(`~/.cache/superlite/plugin-bin/`)에 그 파일을 가리키는 링크를 만든다.
+   *  상대 경로. superlite 가 세션 머신의 플러그인 명령 폴더(`~/.config/superlite/plugin-bin/`)에 그 파일을 가리키는 링크를 만든다.
    *  파일이 아직 없어도 된다 — main 이 바이너리를 나중에 받으면(folder.fetch) 받은 순간부터 실행된다. 이 폴더는 superlite 터미널에만
    *  들어가고 바깥 셸의 PATH 는 그대로다. 설치·Update·끄기·제거가 이미 열린 터미널에도 다음 실행부터 반영된다. 다른 플러그인이 이미
    *  쓰는 이름은 설치할 수 없다. superlite·sl 은 쓸 수 없다. 지금은 Linux·macOS 만 (Windows 는 후속).

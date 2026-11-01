@@ -425,9 +425,12 @@ fn cli_dir() -> Option<PathBuf> {
     dir.is_dir().then_some(dir)
 }
 
-/// 플러그인 명령 폴더 (ticket plugin-command-path) — plugin.json `bin` 의 심링크를 pluginhost::sync_bin 이 둔다
+/// 플러그인 명령 폴더 (ticket plugin-command-path) — plugin.json `bin` 의 심링크를 pluginhost::sync_bin 이 둔다.
+/// WHY config_dir: 링크 집합은 그 config 의 플러그인 선언에서 나온다 — 플러그인 설치 폴더 옆에 둬야 config 를 공유하는 데몬끼리만
+///      폴더를 공유한다. cache_dir 자리는 XDG_CONFIG_HOME 만 격리한 데모 데몬이 사용자 앱의 링크를 덮었다 (ticket
+///      plugin-bin-dir-isolation). 옛 cache_dir/plugin-bin 은 지우지 않는다 — 0.18.1~0.19.1 에서 연 터미널의 PATH 가 가리킨다
 pub(crate) fn plugin_bin_dir() -> Option<PathBuf> {
-    superlite_common::cache_dir().map(|d| d.join("plugin-bin"))
+    superlite_common::config_dir().map(|d| d.join("plugin-bin"))
 }
 
 /// 터미널·서비스 PATH 앞에 붙일 폴더 — 셸 심 폴더, 그 뒤 플러그인 명령 폴더. 플러그인 명령 폴더는 비어 있거나 아직 없어도

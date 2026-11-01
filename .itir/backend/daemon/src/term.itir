@@ -47,7 +47,7 @@ fn cli_dir() -> path? {
   role: 셸 심 폴더 (ticket cli-control-discussion) — SUPERLITE_CLI_DIR 우회, 아니면 데몬 실행 파일 옆 cli/ (superlite + sl 링크). 데몬 폴더 자체를 PATH 에 넣지 않는다 — 동봉 tmux 가 사용자 tmux 를 가린다. 없으면 None
 }
 export fn plugin_bin_dir() -> path? {
-  role: 플러그인 명령 폴더 `cache_dir()/plugin-bin/` (ticket plugin-command-path, 사용자 확정 2026-10-24) — 이 머신의 새 방식 플러그인이 plugin.json `bin` 에 선언한 명령의 심링크를 pluginhost::sync_bin 이 둔다. 바깥 셸의 PATH 는 건드리지 않는다 (superlite 안에서만 보인다)
+  role: 플러그인 명령 폴더 `config_dir()/plugin-bin/` (ticket plugin-command-path, 사용자 확정 2026-10-24) — 이 머신의 새 방식 플러그인이 plugin.json `bin` 에 선언한 명령의 심링크를 pluginhost::sync_bin 이 둔다. 바깥 셸의 PATH 는 건드리지 않는다 (superlite 안에서만 보인다). 플러그인 설치 폴더(`config_dir()/plugins/`) 옆에 두는 이유: 링크 집합은 그 config 의 플러그인 선언에서 나오므로, config 를 공유하는 데몬끼리만 폴더를 공유한다 — 종전 cache_dir 자리는 XDG_CONFIG_HOME 만 격리한 데모 데몬이 사용자 앱의 링크를 덮었다 (ticket plugin-bin-dir-isolation, 사용자 결정 2026-10-30). 옛 `cache_dir()/plugin-bin/` 은 지우지 않는다 — 0.18.1~0.19.1 에서 연 터미널의 PATH 가 그 폴더를 가리킨다
 }
 export fn path_dirs() -> path[] {
   role: 터미널·서비스 PATH 앞에 붙일 폴더 (service::with_cli_path 도 쓴다) — 셸 심 폴더(있을 때), 그 뒤 플러그인 명령 폴더(unix 만 — Windows 는 후속 ticket). 플러그인 명령 폴더는 비어 있거나 아직 없어도 넣는다: 열린 셸의 PATH 는 바깥에서 바꿀 수 없지만 이 폴더 안은 바꿀 수 있어, 설치·Update·끄기·제거와 바이너리 받기가 이미 열린 터미널의 다음 실행에 반영된다
