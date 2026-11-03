@@ -28,6 +28,10 @@ use tokio::net::TcpListener;
 use tower_http::services::{ServeDir, ServeFile};
 
 mod ssh;
+// ssh 의 질문(비밀번호·호스트 키·2FA)을 접속을 시작한 창에 묻는 통로 — ssh 가 이 실행 파일을 SSH_ASKPASS 로 띄운다 (ticket ssh-password-prompt).
+// app·bin main 은 맨 앞에서 ASKPASS_ENV 를 보고 askpass_main 으로 끝낸다
+mod askpass;
+pub use askpass::{askpass_main, ASKPASS_ENV};
 // 원격 포트 포워드 레지스트리 (/forward·/forward/close) — 데몬 와이어 밖 relay 자체 자원 (ticket remote-port-forward)
 mod forward;
 // 서비스 웹 입구 (/svc/open·/svc/close·/svc/<토큰>/…) — 세션 /ws 의 데몬 연결에 relay 요청을 끼워 서비스 웹 소켓을 iframe 에 잇는다
@@ -1707,7 +1711,9 @@ struct RemoteConn {
 /// {"event":"connectStage","stage":ssh|helper|upload|daemon} (데몬 와이어 밖 relay 자체
 /// 이벤트). 접속은 별도 태스크 — 그동안 프론트 Close 를 감지해 긴 업로드
 /// 중 탭 닫기가 ssh 를 바로 끊게 하고(태스크 abort = child drop = kill), 프론트 Text 요청은
-/// attach 뒤에 보내도록 모아 둔다. 실패는 close 4502(사유)로 프론트에 알린 뒤 None —
+/// attach 뒤에 보내도록 모아 둔다. ssh 가 묻는 질문(askpass)은 {"event":"sshAsk",id,host,prompt,secret,retry}
+/// 로 이 창에 보내고 {"method":"sshAskReply"} 로 받는다 — 답 없는 답장(취소)은 접속을 접고 close 4502.
+/// 실패는 close 4502(사유)로 프론트에 알린 뒤 None —
 /// 재시도는 사용자 몫(탭 다시 접속), 상세는 로그로. 프론트가 먼저 끊어도 None
 async fn connect_remote(
     ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>,
@@ -1729,13 +1735,19 @@ async fn connect_remote(
         }
         None => {
             let (stage_tx, mut stage_rx) = tokio::sync::mpsc::unbounded_channel();
-            let conn = {
+            let (ask_tx, mut ask_rx) = tokio::sync::mpsc::unbounded_channel();
+            let conv = askpass::ConvGuard::open(&host, ask_tx);
+            // 창에 보낸 질문의 답 통로 — 취소로 접속을 접을 때는 ssh 를 죽인 뒤에 버린다 (먼저 버리면 askpass 실패를 받은 ssh 가
+            // 빈 비밀번호로 서버에 실패를 쌓는다)
+            let mut asks: std::collections::HashMap<u64, tokio::sync::oneshot::Sender<Option<String>>> = Default::default();
+            let mut ask_no = 0u64;
+            let mut conn = {
                 let (host, opts) = (host.clone(), opts.clone());
-                tokio::spawn(async move {
+                tokio::spawn(conv.scope(async move {
                     let info = ssh::probe_remote(&host, &opts, Some(&stage_tx)).await?;
                     let bin = ssh::ensure_remote_bin(&host, &opts, &info, Some(&stage_tx)).await?;
                     Ok::<_, String>((ssh::pipe_conn(&host, &opts, &bin, Some(&stage_tx))?, info, bin))
-                })
+                }))
             };
             loop {
                 tokio::select! {
@@ -1752,10 +1764,35 @@ async fn connect_remote(
                         }
                         None => break, // 접속 태스크 종료 (송신자 drop)
                     },
+                    Some(a) = ask_rx.recv() => {
+                        ask_no += 1;
+                        let ev = json!({"event": "sshAsk", "id": ask_no, "host": host, "prompt": a.prompt, "secret": a.secret, "retry": a.retry});
+                        asks.insert(ask_no, a.reply);
+                        if ws_tx.send(Message::Text(ev.to_string().into())).await.is_err() {
+                            conn.abort();
+                            let _ = (&mut conn).await;
+                            return None;
+                        }
+                    }
                     m = ws_rx.next() => match m {
-                        Some(Ok(Message::Text(t))) => early.push(t.to_string()),
+                        Some(Ok(Message::Text(t))) => match askpass::parse_reply(&t) {
+                            Some((id, Some(answer))) => {
+                                if let Some(r) = asks.remove(&id) {
+                                    let _ = r.send(Some(answer));
+                                }
+                            }
+                            Some((_, None)) => {
+                                conn.abort();
+                                let _ = (&mut conn).await;
+                                eprintln!("backend: ssh {host} — 사용자가 입력을 취소함");
+                                close_with(ws_tx, ws_rx, 4502, "입력을 취소했다").await;
+                                return None;
+                            }
+                            None => early.push(t.to_string()),
+                        },
                         Some(Ok(Message::Close(_))) | None | Some(Err(_)) => {
                             conn.abort();
+                            let _ = (&mut conn).await;
                             return None;
                         }
                         _ => {}

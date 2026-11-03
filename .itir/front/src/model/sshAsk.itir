@@ -1,0 +1,15 @@
+import { SshAsk } from '../backend/types'
+
+role: 원격 접속 중 ssh 가 묻는 질문 (ticket ssh-password-prompt, 사용자 결정 2026-11-02) — 비밀번호·호스트 키 확인·2FA 코드. relay 가 접속을 시작한 창의 WebSocket 으로 보낸 sshAsk 를 세션마다(watch.initConnection) 줄 세우고, Workbench(모바일은 Overlays)가 맨 앞 하나를 대화상자로 띄운다. 비밀번호 기억은 relay 메모리 몫이라 창은 답을 들고 있지 않는다. 앱·웹 같은 내장 모달 (OS 다이얼로그에는 입력란이 없다 — model/dialog 와 별개)
+
+// queue: 줄 선 질문 (SshAsk + owner = 낸 백엔드) — 맨 앞이 떠 있는 대화상자
+export val sshAsk
+export fn pushSshAsk(owner, ask) {
+  role: 줄 끝에 넣는다
+}
+export fn dropSshAsks(owner) {
+  role: 그 백엔드의 질문을 모두 거둔다 — 연결이 닫혀 답할 곳이 없다
+}
+export fn answerSshAsk(answer) {
+  role: 맨 앞 질문의 답 (null = 취소) — 줄에서 빼고 reply
+}

@@ -1,13 +1,16 @@
 // crate::wire_rel(main.rs) — 와이어 경로 '/' 정규화
 import { wire_rel } from '.'
 
-role: 연결별 파일 감시 — 재귀 워처(inotify/ReadDirectoryChangesW), 75ms 집계, 경로별 coalesce, 상한 초과 시 overflow 강등
+role: 연결별 파일 감시 — Linux 는 디렉터리마다 비재귀 inotify 를 직접 걸어 산출물 폴더(DEEP_EXCLUDED·.git) 안으로 내려가지 않는다(데몬 합계 상한 = 시스템 한도의 1/4, 넘거나 OS 한도면 얕은 폴더부터 부분 감시 + watchLimited 이벤트(와이어 v50) 연결마다 한 번, ticket daemon-inotify-exhaustion). 그 밖은 root 재귀 워처 하나(ReadDirectoryChangesW·FSEvents). 75ms 집계, 경로별 coalesce, 배치 상한 초과 시 overflow 강등
 
 // 필터(event_allowed)를 건너뛰는 루트 상대 경로 집합 — 연결 스코프, 와이어 v38 watchPaths 가 통째로 교체 (Open Externally 연결 파일이 산출물 폴더 깊은 곳에 있어도 바깥 변경을 받는다, ticket external-shared-link)
 val WatchExtra
 
 fn start_watcher() {
-  role: 감시 시작 — 등록(트리 walk)은 blocking 태스크, 워처는 slot 에 담겨 연결 종료와 함께 drop. 심링크 미추적 (루트 봉쇄와 일관). extra(WatchExtra)에 든 경로는 event_allowed 가 거부해도 낸다 — 재귀 워처가 이미 그 폴더까지 등록돼 있어 이벤트는 오고 있다
+  role: 감시 시작 — 등록(트리 walk)은 blocking 태스크, 워처는 slot 에 담겨 연결 종료와 함께 drop. 심링크 미추적 (루트 봉쇄와 일관). extra(WatchExtra)에 든 경로는 event_allowed 가 거부해도 낸다 — 재귀 워처는 이미 그 폴더까지 등록돼 있고, Linux 는 extra_changed 가 부모 폴더를 따로 건다
+}
+fn extra_changed() {
+  role: watchPaths 갱신 뒤 — Linux 는 연결 파일의 부모 폴더 중 트리 감시 밖인 것을 비재귀로 걸고(상한 무관) 빠진 것은 푼다, 다른 플랫폼은 무동작
 }
 fn coalesce() {
   role: 같은 창 안 이벤트 접기 — create+delete 상쇄, delete+create 는 change

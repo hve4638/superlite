@@ -1582,6 +1582,100 @@ async fn local_write(path: String, data: String, append: bool) -> Result<(), Str
     f.write_all(&bytes).map_err(|e| e.to_string())
 }
 
+// ---- 다운로드 저장 핸들 (ticket download-write-sharing-violation). local_write 는 조각마다 열고 닫아서, 첫 조각을 닫은
+// 직후 백신이 새 .exe 를 검사하려고 열면 다음 열기가 Windows 공유 위반(os error 32)으로 실패했다. Download 는 받는
+// 동안 파일을 한 번만 열어 쥐고(local_open → local_append → local_close), 임시 이름(<이름>.part)에서 최종 이름으로
+// local_move 한다. Rust 기본 공유 모드(읽기·쓰기·삭제)라 백신이 읽으려고 여는 것은 막지 않는다
+
+static SAVE_FILES: std::sync::LazyLock<Mutex<HashMap<u32, std::fs::File>>> = std::sync::LazyLock::new(Mutex::default);
+static SAVE_NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+
+/// 백신 검사·인덱서가 잠깐 쥔 경우 — 공유 위반(32)·잠금 위반(33)·접근 거부(5, 검사 중 삭제 대기). Windows 만
+fn save_transient(e: &std::io::Error) -> bool {
+    cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32 | 33))
+}
+
+/// 일시적 실패를 250ms 간격으로 12번(약 3초)까지 다시 시도 — spawn_blocking 안에서 부른다
+fn save_retry<T>(mut f: impl FnMut() -> std::io::Result<T>) -> std::io::Result<T> {
+    let mut left = 12;
+    loop {
+        match f() {
+            Err(e) if left > 0 && save_transient(&e) => {
+                left -= 1;
+                std::thread::sleep(std::time::Duration::from_millis(250));
+            }
+            r => return r,
+        }
+    }
+}
+
+/// 저장 파일 열기 — resume 이면 기존 내용 뒤에 이어 쓰고, 아니면 비운다. 부모 폴더는 만든다.
+/// {id, size} — size 는 이미 있는 바이트 수(이어받기 시작점, 새로면 0)
+#[tauri::command]
+async fn local_open(path: String, resume: bool) -> Result<serde_json::Value, String> {
+    let f = tauri::async_runtime::spawn_blocking(move || {
+        let p = std::path::Path::new(&path);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        save_retry(|| std::fs::OpenOptions::new().write(true).create(true).append(resume).truncate(!resume).open(p))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let size = f.metadata().map_err(|e| e.to_string())?.len();
+    let id = SAVE_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    SAVE_FILES.lock().unwrap().insert(id, f);
+    Ok(serde_json::json!({ "id": id, "size": size }))
+}
+
+/// 연 저장 파일 끝에 base64 조각을 덧붙인다
+#[tauri::command]
+async fn local_append(id: u32, data: String) -> Result<(), String> {
+    use base64::Engine as _;
+    use std::io::Write as _;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(&data).map_err(|e| e.to_string())?;
+    let mut files = SAVE_FILES.lock().unwrap();
+    let f = files.get_mut(&id).ok_or("저장 파일이 열려 있지 않다")?;
+    f.write_all(&bytes).map_err(|e| e.to_string())
+}
+
+/// 저장 파일 닫기 — 없는 id 는 무동작 (실패 경로에서 두 번 불려도 된다)
+#[tauri::command]
+async fn local_close(id: u32) {
+    SAVE_FILES.lock().unwrap().remove(&id);
+}
+
+/// 받은 파일의 sha256(16진) — 다 받은 뒤 원격 stat hash 와 대조한다. 백신이 잠깐 쥐면 다시 시도
+#[tauri::command]
+async fn local_hash(path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || save_retry(|| linked::sha256_file(std::path::Path::new(&path))))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
+
+/// 임시 파일을 최종 이름으로 — 있으면 덮어쓴다(저장 대화상자가 이미 확인했다). 일시적 실패는 다시 시도하고,
+/// 다른 드라이브로 옮기는 경우(Save As)는 복사 후 원본 삭제
+#[tauri::command]
+async fn local_move(from: String, to: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(parent) = std::path::Path::new(&to).parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        match save_retry(|| std::fs::rename(&from, &to)) {
+            Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+                save_retry(|| std::fs::copy(&from, &to))?;
+                std::fs::remove_file(&from)
+            }
+            r => r,
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
+}
+
 /// 로컬 스티커 메모 (ticket sticky-memo) — 이 PC 홈의 ~/.superlite/memos, 곧 이 PC 의 환경 메모 폴더. 원격 세션에서도
 /// 이 PC 의 메모를 다뤄야 해서 데몬이 아니라 네이티브가 직접 읽고 쓴다 (규칙은 common memo — 데몬의 memoList 와 같다)
 fn memo_dir() -> Result<std::path::PathBuf, String> {
@@ -2768,6 +2862,10 @@ fn open_second_instance(app: &tauri::AppHandle, argv: Vec<String>, cwd: String) 
 }
 
 fn main() {
+    // ssh 가 SSH_ASKPASS 로 띄운 것 — 질문을 내장 relay 로 넘기고 끝난다 (ticket ssh-password-prompt). 로그 파일을 열기 전에
+    if std::env::var_os(superlite_backend::ASKPASS_ENV).is_some() {
+        std::process::exit(superlite_backend::askpass_main());
+    }
     #[cfg(all(not(debug_assertions), windows))]
     stderr_to_log();
     eprintln!("{}", superlite_common::version_line("superlite"));
@@ -2857,6 +2955,11 @@ fn main() {
             pick_save_target,
             confirm_dialog,
             local_write,
+            local_open,
+            local_append,
+            local_close,
+            local_move,
+            local_hash,
             local_mkdir,
             memo_list,
             memo_write,

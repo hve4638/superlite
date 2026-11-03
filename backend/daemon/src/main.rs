@@ -150,7 +150,7 @@ async fn tmux_request(method: &str, p: &Value, root: Option<&Path>, tmux_id: Opt
     match method {
         "listTerminals" => {
             let scope = if p["all"].as_bool() == Some(true) { None } else { root };
-            let mut items = tmux::list(bin, scope).await?;
+            let mut items = tmux::list_polled(bin, scope).await?;
             // 에이전트 마지막 상태 동봉 (와이어 v24) — 아무 탭도 안 붙은 세션의 사이드바 행도 같은 값을 본다
             for it in &mut items {
                 if let Some(a) = it["id"].as_str().and_then(agent::status_of) {
@@ -1266,6 +1266,8 @@ async fn handle_conn(
             "watchPaths" => {
                 let paths = req["params"]["paths"].as_array().map(|a| a.iter().filter_map(|v| v.as_str()).map(wire_rel).collect());
                 *watch_extra.lock().unwrap() = paths.unwrap_or_default();
+                // Linux 는 디렉터리 단위 감시라 산출물 폴더 깊은 곳의 연결 파일은 부모 폴더를 따로 건다 (ticket daemon-inotify-exhaustion)
+                watch::extra_changed(&watcher_slot, &watch_extra);
                 let _ = tx.send(json!({"id": req["id"], "result": {"ok": true}}).to_string());
             }
             // 터미널 계열은 입력 순서 보장이 필요해 read 루프에서 즉시 처리 (전부 논블로킹)

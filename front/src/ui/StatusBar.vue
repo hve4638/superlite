@@ -204,6 +204,7 @@ function onVimInput(e: Event): void {
 const transferLabel = computed(() => {
   const t = transfer.active;
   if (!t) return '';
+  if (t.validating) return `${t.label} validating...`;
   return t.total > 0 ? `${t.label} ${Math.floor((t.done / t.total) * 100)}%` : t.label;
 });
 

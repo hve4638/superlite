@@ -1,6 +1,12 @@
 <script setup lang="ts">
 import { answerConfirm, dialog } from '../../model/dialog';
 import { dismissNotification, notifications, runNotificationAction } from '../../model/notifications';
+import { answerSshAsk, sshAsk } from '../../model/sshAsk';
+import { ref, watch } from 'vue';
+
+// ssh 질문 입력 (ticket ssh-password-prompt) — 다음 질문으로 바뀌면 비운다
+const askValue = ref('');
+watch(() => sshAsk.queue[0], () => (askValue.value = ''));
 </script>
 
 <template>
@@ -12,7 +18,19 @@ import { dismissNotification, notifications, runNotificationAction } from '../..
       <button class="x" @click="dismissNotification(n.id)"><span class="codicon codicon-close" /></button>
     </div>
   </div>
-  <div v-if="dialog.pending" class="modal">
+  <div v-if="sshAsk.queue.length > 0" class="modal">
+    <div class="box">
+      <div class="message">SSH: {{ sshAsk.queue[0].host }}</div>
+      <div v-if="sshAsk.queue[0].retry" class="detail">Permission denied, please try again.</div>
+      <div class="detail prompt">{{ sshAsk.queue[0].prompt }}</div>
+      <input v-model="askValue" class="field" :type="sshAsk.queue[0].secret ? 'password' : 'text'" autocomplete="off" @keydown.enter.prevent="answerSshAsk(askValue)" />
+      <div class="actions">
+        <button class="m-primary" @click="answerSshAsk(askValue)">OK</button>
+        <button @click="answerSshAsk(null)">Cancel</button>
+      </div>
+    </div>
+  </div>
+  <div v-else-if="dialog.pending" class="modal">
     <div class="box">
       <div class="message">{{ dialog.pending.message }}</div>
       <div v-if="dialog.pending.detail" class="detail">{{ dialog.pending.detail }}</div>
@@ -88,6 +106,21 @@ import { dismissNotification, notifications, runNotificationAction } from '../..
   margin-top: 8px;
   font-size: 13px;
   opacity: 0.8;
+}
+.prompt {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.field {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 12px;
+  padding: 8px;
+  border-radius: 4px;
+  font-size: 16px;
+  background: var(--vscode-input-background, #313131);
+  color: var(--vscode-input-foreground, #cccccc);
+  border: 1px solid var(--vscode-input-border, #454545);
 }
 .actions {
   display: flex;

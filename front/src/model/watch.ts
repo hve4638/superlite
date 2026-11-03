@@ -13,6 +13,7 @@ import { reactive } from '@vue/reactivity';
 import type { ConnectStage, FsChange, ThinBackend } from '../backend/types';
 import { ctx, viewOf } from './ctx';
 import { promptDaemonClean } from './daemon';
+import { dropSshAsks, pushSshAsk } from './sshAsk';
 import { type createEditors, readsBase64 } from './editors';
 import { type createFiles, parentOf } from './files';
 import { notify } from './notifications';
@@ -163,6 +164,9 @@ export function createWatch(
     failedStage: null as ConnectStage | null,
     /** upload 단계의 바이너리 크기 (진행 힌트) */
     uploadBytes: null as number | null,
+    /** 한 번이라도 attach 됐다 — 원격 머신의 플러그인 목록은 그 뒤에 읽는다 (plugin.ts sessionMachines). 접속 전에 읽으면
+     *  비밀번호를 아직 받지 못해 ssh 가 실패한다 (ticket ssh-password-prompt) */
+    attached: false,
   });
 
   /** 연결 상태 구독 — 초기 로드보다 먼저 (원격 ssh 실패는 첫 readDir 응답 자리에 오므로,
@@ -177,13 +181,18 @@ export function createWatch(
     let notified: string | null = null;
     backend.onConnectStage?.((stage, bytes) => {
       connection.stage = stage; // null = attach 완료
-      if (stage === null) notified = null;
+      if (stage === null) {
+        notified = null;
+        connection.attached = true;
+      }
       connection.stageSince = Date.now();
       connection.failedStage = null;
       // 재접속(Retry)의 첫 단계 — 실패 표시를 진행 표시로 바꾼다. 다시 실패하면 onConnection 이 새 사유를 놓는다
       connection.error = null;
       connection.uploadBytes = bytes ?? null;
     });
+    // ssh 질문(비밀번호·호스트 키·2FA)은 이 세션의 연결이 낸 것 — 연결이 닫히면(null) 남은 것을 거둔다 (ticket ssh-password-prompt)
+    backend.onSshAsk?.((ask) => (ask ? pushSshAsk(backend, ask) : dropSshAsks(backend)));
     backend.onConnection?.((ok, error) => {
       connection.ok = ok;
       connection.error = error ?? null;
@@ -206,6 +215,12 @@ export function createWatch(
   function initWatch(): void {
     if (!backend.onFsChanges) return; // mock — 외부 변경이 없다
     backend.onFsChanges(onBatch);
+    // 감시 한도(와이어 v50) — 깊은 폴더의 바깥 변경이 실시간으로 오지 않는다는 것을 한 번 알린다. 재접속마다 다시 온다
+    backend.onWatchLimited?.((watched, reason) => {
+      const why = reason === 'os' ? 'the system file watch limit (fs.inotify.max_user_watches)' : "the daemon's file watch cap";
+      const scope = watched > 0 ? `only ${watched} folders of this workspace update live` : 'this workspace does not update live';
+      notify('warning', `File watching reached ${why}: ${scope}. Other changes show when you reopen a folder or refocus the window.`);
+    });
     window.addEventListener('focus', fullRefresh);
     // 파일 목록·git 은 폴링하지 않는다 — 이벤트 + 포커스 안전망이 전부다
   }

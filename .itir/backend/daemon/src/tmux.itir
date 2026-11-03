@@ -45,8 +45,17 @@ export fn name_of(bin, id) -> name {
 export fn list(bin, root?) -> items[] {
   role: 살아 있는 세션 [{id, name, root, attached, activity(ms), created(ms), command, cwd(활성 pane 의 현재 폴더 — 와이어 v25, 사라진 워크트리에 앉은 카드 대조용, 삭제된 폴더는 ' (deleted)' 접미), app·url(와이어 v30 — ENV_APP·ENV_APP_URL, 서비스 세션 표식; list 는 app 이 있는 세션을 결과에서 빼고 list_apps 가 그것만 돌려준다), service(와이어 v33 — 표식 세션의 선언 {unit, owner, lifetime, channel, address, host, kind}, 칸이 없으면 null — v30 앱은 전부 null, 표식이 없으면 null), deck(덱 id — ENV_DECK_ID, 없으면 옛 카드의 ENV_HOST(호환), 그것도 없으면 자기 id. 늘 있다, 와이어 v29), deckName(ENV_DECK — 덱 이름, 구성원 전부에 같은 값, 없으면 null, 와이어 v29), group(ENV_GROUP — 카드 그룹 이름, 없으면 null, 와이어 v28), gitAuth(ENV_GIT_AUTH — 옛 빌드가 남긴 값만, 원본은 보관소라 main listTerminals 가 store::git_auth 로 덮어쓴다)}] — ls -F 뒤 세션의 show-environment(전체 — ENV_ROOT·ENV_DECK_ID·ENV_HOST·ENV_GROUP·ENV_DECK 을 한 번에)를 envs_cached(캐시에 없는 id 만 envs_of 로 묶어 읽는다)로 얻고 ENV_ROOT 를 붙여 root 로 거른다 (없는 세션은 우리 것이 아님). 서버 없음은 빈 목록. ls 실패·show-environment 실패(unknown variable 제외)는 stderr(daemon.log)에 남긴다 (ticket term-layout-restore-flaky). 걸러진 세션은 사유별로(필드 6개 미만 — 원문 80자, ENV_ROOT 없음, root 불일치 — want·got 쌍) 진단 줄을 만들고 끝에 요약 한 줄(받은 줄 수 → 반환 개수, 사유별 개수, want) — 미복원 원인(로케일·타이밍·root 불일치)을 다음 발생 한 번으로 가리기 위함 (ticket term-list-diag-logging). daemon.log 에 실제로 찍는 것은 요약 한 줄뿐이다 — 세션별 줄은 반환이 0개일 때만 8줄까지(나머지는 줄 수만), SUPERLITE_DAEMON_DIAG=1 이면 전부. 세션 121개·데몬 7개 머신에서 목록이 바뀔 때마다 120줄을 다시 쌓아 daemon.log 가 3.4 GB 가 된 뒤의 규칙이다 (ticket daemon-log-growth 2026-09-15). 3초 폴링이라 찍을 블록이 직전과 같으면 찍지 않는다
 }
-export fn list_apps(bin, root?) -> items[] {
-  role: 살아 있는 서비스 세션 목록 (와이어 v30 앱·v33 서비스) — list_diag_on 결과 중 ENV_APP 표식이 있는 것만 (항목은 list 와 같은 모양 + app(`<플러그인 id>/<서비스 id>`)·url(ENV_APP_URL)·service(선언)). root 를 주면 그 워크스페이스 것. 진단 로그는 list 몫이라 여기선 남기지 않는다. list(listTerminals)는 반대로 표식 있는 세션을 뺀다 — 앱 세션은 터미널이 아니다
+export fn list_polled(bin, root?) -> items[] {
+  role: 폴링용 list (listTerminals) — SNAPSHOT_REUSE(1초) 안의 조회 결과를 다시 쓴다. 프런트·세션이 늘어도 tmux ls 는 늘지 않는다. 판단에 쓰는 호출(store reconcile, deck_members 등)은 list
+}
+export fn list_changed(bin) {
+  role: 데몬이 세션을 바꿨다 (이름·종료·detach, 환경은 env_cache_forget) — 앞 조회 결과를 재사용하지 않게 한다. 세션 자연 종료·다른 데몬의 조작은 여기로 오지 않아 최대 SNAPSHOT_REUSE 늦게 보인다
+}
+fn snapshot_on(bin, sock?, reuse) -> Snapshot {
+  role: 서버 전체 조회 (ls + 세션 환경) — 서버 키별로 한 번에 하나만 실행하고, 실행 중에 들어온 요청은 다음 한 번의 결과를 함께 받는다 (진행 중인 결과를 나누면 세션을 닫자마자 물을 때 닫기 전 목록을 받는다). reuse 면 SNAPSHOT_REUSE 안이고 그 뒤 쓰기가 없는 결과를 다시 쓴다. 시간 제한 없음 — 실패하면 프런트가 목록을 비우므로 느린 서버에서는 마지막 목록을 둔 채 기다린다. 2026-11-02 stable 서버가 느려지자 요청마다 뜬 tmux ls 가 약 42,800개·39.6GB 까지 쌓여 원격 연결이 끊긴 사고의 수정 (ticket daemon-tmux-query-storm)
+}
+export fn list_apps(bin, root?, reuse) -> items[] {
+  role: 살아 있는 서비스 세션 목록 (와이어 v30 앱·v33 서비스) — reuse 는 폴링(serviceList)만 켠다. 조회 결과 중 ENV_APP 표식이 있는 것만 (항목은 list 와 같은 모양 + app(`<플러그인 id>/<서비스 id>`)·url(ENV_APP_URL)·service(선언)). root 를 주면 그 워크스페이스 것. 진단 로그는 list 몫이라 여기선 남기지 않는다. list(listTerminals)는 반대로 표식 있는 세션을 뺀다 — 앱 세션은 터미널이 아니다
 }
 export fn detach_args(tty) -> args {
   role: 특정 클라이언트(그 pty tty)를 clean detach 하는 인자 — 탭 닫기 정리(term::kill_term)용
@@ -90,12 +99,12 @@ export val ENV_AGENT
 export fn agent_register(bin, id, reg) {
   role: 에이전트 등록 정보(JSON {name, role, lane, parent})를 세션 환경변수 SUPERLITE_AGENT 에 set-environment 로 (덮어)쓴다 (와이어 v23, ticket superlite-agent-registry). 세션 원장 = tmux 원칙 그대로 — 파일도 데몬 캐시도 없이 세션과 함께 살고 죽으며 원격이면 원격 tmux 서버에 있다 (사용자 결정 2026-09-13)
 }
-fn envs_cached(bin, ids) -> envs[] {
-  role: 세션 환경 캐시 (사용자 결정 2026-09-22, ticket card-hierarchy) — 세션 환경변수는 이 데몬의 RPC(set_group·set_deck·agent_register)로만 바뀌므로 세션 id 별 show-environment 텍스트를 들고 있으면 목록 조회는 ls 한 번에 새 id 만 envs_of 로 읽는다: 서버에 세션이 아무리 쌓여도 조회 비용이 거의 일정. 자기 쓰기는 env_cache_forget 으로 그 id 를 잊고(다음 조회가 다시 읽는다), ls 에 없는 id 는 버린다, 실패(Err)는 캐시하지 않는다. 같은 서버를 보는 다른 데몬의 쓰기와 사용자의 직접 set-environment 는 못 보니 ENV_CACHE_TTL(30초)마다 전부 다시 읽는다. 서버(tmux 경로·소켓 인자)가 바뀌면 통째 버린다 — 테스트의 격리 소켓. 소켓은 env 가 아니라 인자로 받는다(envs_cached_on, ticket daemon-tmux-test-env-race). 키는 세션 id + 생성 시각(session_created) — tmux 서버는 마지막 세션이 죽으면 내려가고 다음 세션이 다시 띄우며 id 를 $0 부터 다시 매기므로 id 만으로는 새 세션이 옛 세션의 그룹·덱을 물려받았다 (2026-09-23 사용자 발견, 실 tmux 테스트로 재현). 반환 순서·의미는 envs_of 와 같다
+fn envs_cached_on(bin, sock?, sv, keys) -> envs {
+  role: 세션 환경 캐시 (사용자 결정 2026-09-22, ticket card-hierarchy) — 세션 환경변수는 이 데몬의 RPC(set_group·set_deck·agent_register)로만 바뀌므로 세션 id 별 show-environment 텍스트를 들고 있으면 목록 조회는 ls 한 번에 새 id 만 envs_of 로 읽는다: 서버에 세션이 아무리 쌓여도 조회 비용이 거의 일정. 자기 쓰기는 env_cache_forget 으로 그 id 를 잊고(다음 조회가 다시 읽는다), ls 에 없는 id 는 버린다, 실패(Err)는 캐시하지 않는다. 같은 서버를 보는 다른 데몬의 쓰기와 사용자의 직접 set-environment 는 못 보니 ENV_CACHE_TTL(30초)마다 전부 다시 읽는다. 캐시는 서버 키(tmux 경로·소켓 인자)별이라 테스트의 격리 소켓끼리 섞이지 않는다 (ticket daemon-tmux-test-env-cache-flaky). 캐시에서 쓸 값은 읽기 전에 복사해 읽는 사이 쓰기가 잊어도 결과에서 빠지지 않고, 읽는 도중 잊은 세션의 결과는 캐시에 넣지 않는다. 키는 세션 id + 생성 시각(session_created) — tmux 서버는 마지막 세션이 죽으면 내려가고 다음 세션이 다시 띄우며 id 를 $0 부터 다시 매기므로 id 만으로는 새 세션이 옛 세션의 그룹·덱을 물려받았다 (2026-09-23 사용자 발견, 실 tmux 테스트로 재현). 반환 순서·의미는 envs_of 와 같다
 }
 
 fn envs_of_on(bin, sock?, ids) -> envs[] {
-  role: 여러 세션의 show-environment 전체를 tmux 프로세스 하나로 — `display-message -p @@<id> ; show-environment -t <id>` 를 세션마다 이어 붙여 한 번에 보내고 출력을 @@<id> 표식으로 가른다(split_env_chain). 세션마다 프로세스 하나이던 종전엔 서버에 세션 145개면 목록 한 번에 300ms 가 들어 카드 그룹 드래그 반영이 그만큼 늦었다 (사용자 지적 2026-09-22). 명령줄이 길면 tmux 가 "command too long" 으로 거절하므로 (3.7 실측 약 8 KB) 인자 4 KB 단위로 끊어 프로세스 몇 개로 나눈다 (145개면 둘). tmux 는 이어 붙인 명령 중 하나가 실패하면 뒤를 실행하지 않으므로 (ls 뒤 사라진 세션) 표식이 안 나온 세션은 하나씩 다시 읽는다 — 그 결과가 곧 그 세션의 에러. 반환 순서는 ids 와 같다. envs_cached 만 쓴다 (list·agent_list 는 캐시를 거친다)
+  role: 여러 세션의 show-environment 전체를 tmux 프로세스 하나로 — `display-message -p @@<id> ; show-environment -t <id>` 를 세션마다 이어 붙여 한 번에 보내고 출력을 @@<id> 표식으로 가른다(split_env_chain). 세션마다 프로세스 하나이던 종전엔 서버에 세션 145개면 목록 한 번에 300ms 가 들어 카드 그룹 드래그 반영이 그만큼 늦었다 (사용자 지적 2026-09-22). 명령줄이 길면 tmux 가 "command too long" 으로 거절하므로 (3.7 실측 약 8 KB) 인자 4 KB 단위로 끊어 프로세스 몇 개로 나눈다 (145개면 둘). tmux 는 이어 붙인 명령 중 하나가 실패하면 뒤를 실행하지 않으므로 (ls 뒤 사라진 세션) 표식은 실패해도 찍히므로 표식이 나온 마지막 세션이 실패한 세션이고(그 stderr 가 에러), 그 다음 세션부터 묶음으로 이어 읽는다 (종전엔 남은 세션을 하나씩 읽어 실패 하나에 프로세스가 수십 개 떴다). 아무 표식도 없으면 그 묶음 전부 같은 에러. 반환 순서는 ids 와 같다. envs_cached 만 쓴다 (list·agent_list 는 캐시를 거친다)
 }
 
 export fn agent_list(bin) -> items[] {

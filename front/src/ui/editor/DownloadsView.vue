@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 다운로드 기록 탭 (ticket cli-control-discussion) — 셸 심 `superlite download` 요청과 탐색기 Download 전체 목록. 크롬의
-// "모든 다운로드 보기" 대응. 대기 항목은 여기서도 확인·취소, 끝난 항목은 × 로 제거. 정렬은 model 의
+// "모든 다운로드 보기" 대응. 대기 항목은 여기서도 확인·취소, 끝난 항목은 × 로 제거, 실패한 항목은 Retry 버튼·우클릭 메뉴. 정렬은 model 의
 // orderedDownloads (대기 먼저, 나머지 최신순)
-import { cancelDownload, clearDownload, confirmAllDownloads, confirmDownload, orderedDownloads, pendingDownloads, type DownloadState } from '../../model/downloads';
+import { cancelDownload, clearDownload, confirmAllDownloads, confirmDownload, downloadContextMenu, orderedDownloads, pendingDownloads, retryDownload, type DownloadState } from '../../model/downloads';
 
 const LABEL: Record<DownloadState, string> = { pending: '대기', running: '받는 중', done: '완료', cancelled: '취소됨', failed: '실패' };
 function when(at: number): string {
@@ -24,12 +24,12 @@ function when(at: number): string {
         <tr><th>이름</th><th>경로</th><th>세션</th><th>요청 시각</th><th>상태</th><th></th></tr>
       </thead>
       <tbody>
-        <tr v-for="d in orderedDownloads" :key="d.id" :class="d.state">
+        <tr v-for="d in orderedDownloads" :key="d.id" :class="d.state" @contextmenu="downloadContextMenu($event, d.id)">
           <td><span class="codicon" :class="d.kind === 'directory' ? 'codicon-folder' : 'codicon-file'" /> {{ d.name }}</td>
           <td class="path">{{ d.path }}</td>
           <td>{{ d.session }}</td>
           <td>{{ when(d.at) }}</td>
-          <td :title="d.error ?? d.result?.message ?? ''">{{ LABEL[d.state] }}{{ d.state === 'running' && d.percent !== null ? ` ${d.percent}%` : '' }}<span v-if="d.error" class="err"> — {{ d.error }}</span></td>
+          <td :title="d.error ?? d.result?.message ?? ''">{{ d.state === 'running' && d.validating ? 'validating...' : LABEL[d.state] }}{{ d.state === 'running' && !d.validating && d.percent !== null ? ` ${d.percent}%` : '' }}<span v-if="d.error" class="err"> — {{ d.error }}</span></td>
           <td class="actions">
             <template v-if="d.state === 'pending'">
               <button class="btn primary" @click="confirmDownload(d.id)">확인</button>
@@ -37,6 +37,7 @@ function when(at: number): string {
             </template>
             <template v-else-if="d.state !== 'running'">
               <span v-if="d.result?.action" class="codicon codicon-folder-opened close" :title="d.result.action.label" @click="d.result.action.run()" />
+              <span v-if="d.state === 'failed'" class="codicon codicon-refresh close" title="Retry" @click="retryDownload(d.id)" />
               <span class="codicon codicon-close close" title="기록에서 제거" @click="clearDownload(d.id)" />
             </template>
           </td>

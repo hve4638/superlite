@@ -307,6 +307,7 @@ pub(crate) fn kill_term(mut t: Term) {
                     let _ = t.child.wait(); // 클라이언트 프로세스 종료
                     // 서버가 detach 를 완전히 처리(클라이언트 목록에서 제거)한 뒤에야 master 를 닫는다
                     crate::tmux::wait_client_gone(bin, tty, std::time::Duration::from_secs(2));
+                    crate::tmux::list_changed(bin); // 목록의 attached 가 바뀌었다
                 }
             }
             None => {
@@ -673,6 +674,10 @@ fn spawn_term(
         let mut msg = json!({"event": "termExit", "term": id});
         if let Some(c) = code {
             msg["code"] = json!(c);
+        }
+        // termExit 를 받은 프런트가 바로 목록을 다시 읽으므로 그 앞에
+        if let crate::tmux::Mode::Tmux { bin } = crate::tmux::mode() {
+            crate::tmux::list_changed(bin);
         }
         sink_send(&sink, msg.to_string(), false);
         // 셸이 스스로 끝나 tmux 세션이 사라졌으면 상태 보관소의 card 도 지운다 (와이어 v34 — 'exited')

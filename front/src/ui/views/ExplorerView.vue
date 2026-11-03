@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { addExtraRoot, files, mainTree, moveExtraRoot, removeExtraRoot, toAbsPath } from '../../model/files';
 import { retryActiveConnection } from '../../model/host';
 import { activeSessionEmpty } from '../../model/sessions';
-import { cancelDownload, clearDownload, confirmAllDownloads, confirmDownload, downloads, orderedDownloads, pendingDownloads, showAllDownloads, type DownloadState } from '../../model/downloads';
+import { cancelDownload, clearDownload, confirmAllDownloads, confirmDownload, downloadContextMenu, downloads, orderedDownloads, pendingDownloads, retryDownload, showAllDownloads, type DownloadState } from '../../model/downloads';
 import { activeCtx } from '../../model/ctx';
 import type { LinkItem, LinkState } from '../../model/linked';
 import Sash from '../widgets/Sash.vue';
@@ -326,7 +326,7 @@ defineExpose({
       </div>
       <div v-if="downloadsOpen" class="downloads">
         <div v-if="orderedDownloads.length === 0" class="dl-empty">요청 없음</div>
-        <div v-for="d in orderedDownloads.slice(0, dlVisible)" :key="d.id" class="dl-row" :title="`${d.session}: ${d.path}`">
+        <div v-for="d in orderedDownloads.slice(0, dlVisible)" :key="d.id" class="dl-row" :title="`${d.session}: ${d.path}`" @contextmenu="downloadContextMenu($event, d.id)">
           <span class="codicon" :class="d.kind === 'directory' ? 'codicon-folder' : 'codicon-file'" />
           <span class="dl-name">{{ d.name }}</span>
           <template v-if="d.state === 'pending'">
@@ -334,8 +334,9 @@ defineExpose({
             <button class="dl-btn" @click="cancelDownload(d.id)">취소</button>
           </template>
           <template v-else>
-            <span class="dl-state" :class="d.state" :title="d.error ?? d.result?.message ?? ''">{{ DL_LABEL[d.state] }}{{ d.state === 'running' && d.percent !== null ? ` ${d.percent}%` : '' }}</span>
+            <span class="dl-state" :class="d.state" :title="d.error ?? d.result?.message ?? ''">{{ d.state === 'running' && d.validating ? 'validating...' : DL_LABEL[d.state] }}{{ d.state === 'running' && !d.validating && d.percent !== null ? ` ${d.percent}%` : '' }}</span>
             <span v-if="d.result?.action" class="codicon codicon-folder-opened dl-close" :title="d.result.action.label" @click="d.result.action.run()" />
+            <span v-if="d.state === 'failed'" class="codicon codicon-refresh dl-close" title="Retry" @click="retryDownload(d.id)" />
             <span v-if="d.state !== 'running'" class="codicon codicon-close dl-close" @click="clearDownload(d.id)" />
           </template>
         </div>

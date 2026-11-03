@@ -379,6 +379,19 @@ export interface TerminalSelf {
  *  완료 신호는 따로 없다 — attach 응답 도달이 곧 완료. 로컬 세션은 이 이벤트가 오지 않는다 */
 export type ConnectStage = 'ssh' | 'helper' | 'upload' | 'daemon';
 
+/** 원격 접속 중 ssh 가 묻는 질문 하나 (relay 의 sshAsk 이벤트, ticket ssh-password-prompt) — 비밀번호·호스트 키 확인·2FA 코드.
+ *  reply(null) 은 취소 — 그 접속은 실패로 끝나고 Retry 전까지 자동 재접속하지 않는다 */
+export interface SshAsk {
+  host: string;
+  /** ssh 가 낸 문구 그대로 (호스트 키 확인은 여러 줄) */
+  prompt: string;
+  /** 입력을 가린다 — 호스트 키 확인(yes/no)만 false */
+  secret: boolean;
+  /** 같은 질문을 다시 묻는다 — 앞의 답이 틀렸다 */
+  retry: boolean;
+  reply(answer: string | null): void;
+}
+
 export interface QuickOpenItem {
   path: string;
   /** 파일명 안 매치 문자 인덱스 (UTF-16) — 비어 있으면 경로로만 매치된 항목 */
@@ -672,6 +685,12 @@ export interface ThinBackend {
    */
   watchPaths?(paths: string[]): Promise<void>;
   /**
+   * 파일 감시 한도 도달 구독 (와이어 v50 watchLimited, 옵셔널 — WsBackend 만). Linux 데몬이 감시 상한('cap', 데몬 합계로
+   * 시스템 한도의 1/4)이나 OS 한도('os', fs.inotify.max_user_watches)에 닿아 얕은 폴더부터 watched 개만 감시한다 —
+   * 연결마다 한 번 온다 (ticket daemon-inotify-exhaustion)
+   */
+  onWatchLimited?(cb: (watched: number, reason: 'cap' | 'os') => void): void;
+  /**
    * 연결 상태 변화 구독 (mock 은 끊길 일이 없어 미구현). 재연결 시 true — 끊김 중 놓친
    * 변경은 복구할 수 없으므로 구독자가 전체 리프레시로 재동기화해야 한다.
    * error: 재시도 무의미한 영구 실패의 사유 (원격 ssh 접속 실패 등) — 이때 connected=false 고정
@@ -681,6 +700,8 @@ export interface ThinBackend {
    *  (attach 응답 도달). 실패(onConnection 의 error)는 마지막으로 받은 단계에서 난 것이다 —
    *  구독자가 실패 단계를 기록한다 */
   onConnectStage?(cb: (stage: ConnectStage | null, bytes?: number) => void): void;
+  /** 원격 접속 중 ssh 질문 구독 (옵셔널 — WsBackend 만). null = 이 백엔드의 질문이 모두 무효 (연결이 닫혔다) */
+  onSshAsk?(cb: (ask: SshAsk | null) => void): void;
   /** 영구 실패(onConnection error) 뒤 사용자 주도 재접속 — 실패 전 상태로 돌아가 다시 연다.
    *  (옵셔널 — WsBackend 만). 실패하지 않은 연결에는 무동작 */
   reconnect?(): void;

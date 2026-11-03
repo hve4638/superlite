@@ -3,7 +3,11 @@
  * "Download..." 와 OS 드롭 업로드 파리티. 전용 와이어 메서드 없이 readFile 범위 읽기(v11)와
  * writeFile base64 + append(v14)로 4MB 조각 단위로 나른다 — 큰 파일도 한 메시지에 싣지 않는다.
  * 로컬 저장은 환경별 sink: 앱은 native 저장 dialog + 파일 쓰기(Tauri 커맨드 pick_save_target·
- * local_write·local_mkdir), 웹은 브라우저 Blob 다운로드(폴더는 트리 저장이 불가해 zip).
+ * local_open·local_append·local_close·local_move·local_mkdir), 웹은 브라우저 Blob 다운로드(폴더는 트리 저장이 불가해 zip).
+ * 앱은 받는 동안 파일을 한 번만 열어 <이름>.part 에 쓰고 끝에 최종 이름으로 옮긴다 — 조각마다 다시 열면 그 사이 백신이
+ * 새 .exe 를 잡아 Windows 공유 위반(os error 32)이 났다. 실패해도 .part 는 남기고, 같은 DownloadResume 으로 다시 부르면
+ * 남은 .part 뒤부터 이어 받는다. 다 받으면 원격과 앱이 각자 sha256 을 구해 대조한다(validating) — 다르면 이어 붙인 .part 가
+ * 틀렸거나 받는 사이 원격이 바뀐 것이라 처음부터 한 번 더 받는다 (ticket download-write-sharing-violation).
  * 업로드는 DOM File 내용을 읽으므로 앱·웹 공통 경로다.
  * ponytail: 전송은 한 번에 하나, 취소 없음, 진행은 상태바 항목 하나(transfer.active).
  * 폴더 다운로드는 readDir 기준이라 트리가 숨기는 항목(.git 등 files.exclude)은 빠진다.
@@ -36,6 +40,8 @@ export interface TransferProgress {
   label: string;
   done: number;
   total: number;
+  /** 다 받은 파일의 해시 대조 중 (앱 Download) */
+  validating?: boolean;
 }
 
 /** 진행 중인 전송 (없으면 null) — 상태바가 라벨·퍼센트를 그린다 */
@@ -94,11 +100,36 @@ export function savedTo(target: string): Downloaded {
   };
 }
 
+/** 앱 다운로드의 이어받기 상태 — 실패한 항목의 Retry 가 같은 객체로 downloadEntry 를 다시 부른다.
+ *  target 은 처음 고른 저장 위치(Retry 는 대화상자를 다시 띄우지 않는다), etags 는 rel 별 받기 시작한 원격 etag(같으면 남은
+ *  .part 뒤에 이어 받고, 다르면 원격이 바뀐 것이라 처음부터), done 은 폴더 Download 에서 다 받아 옮긴 파일 rel */
+export interface DownloadResume {
+  target: string | null;
+  etags: Map<string, string>;
+  done: Set<string>;
+}
+
+export function newResume(): DownloadResume {
+  return { target: null, etags: new Map(), done: new Set() };
+}
+
+/** 받는 중인 파일 하나 */
+interface SinkFile {
+  /** 이미 받아 둔 바이트 수 — 이 offset 부터 원격을 읽는다 */
+  have: number;
+  /** base64 조각을 끝에 덧붙인다 */
+  write(data: string): Promise<void>;
+  /** ok 면 마무리(앱은 .part → 최종 이름), 아니면 닫기만 — 받은 데이터는 남긴다 */
+  end(ok: boolean): Promise<void>;
+  /** 받은 내용의 sha256 (앱만 — 웹은 대조하지 않는다) */
+  hash?(): Promise<string>;
+}
+
 /** 로컬 저장 대상 — rel 은 다운로드 루트 기준 상대 경로 ('' = 파일 다운로드의 그 파일) */
 interface Sink {
   mkdir(rel: string): Promise<void>;
-  /** base64 조각 — append 는 같은 rel 의 두 번째 조각부터 */
-  write(rel: string, data: string, append: boolean): Promise<void>;
+  /** 파일 하나 받기 시작 — etag·size 는 원격 stat (앱의 이어받기 판정), fresh 면 남은 .part 를 버리고 처음부터 */
+  open(rel: string, etag: string, size: number, fresh?: boolean): Promise<SinkFile>;
   /** 완료 문구 (+ 선택 액션 — 앱의 "폴더 열기") */
   finish(): Promise<Downloaded>;
 }
@@ -120,15 +151,39 @@ function saveBlob(name: string, parts: Uint8Array[]): void {
   setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
-/** 앱 — native dialog 로 위치를 고르고 조각마다 local_write. 취소면 null */
-async function appSink(kind: 'file' | 'directory', name: string): Promise<Sink | null> {
-  const t = tauri!;
-  const target = (await t.core.invoke('pick_save_target', { kind, name })) as string | null;
+/** 앱 — native dialog 로 위치를 고르고(resume.target 이 있으면 그대로) 파일마다 <이름>.part 를 한 번 열어 받은 뒤
+ *  최종 이름으로 옮긴다. 취소면 null */
+async function appSink(kind: 'file' | 'directory', name: string, resume: DownloadResume): Promise<Sink | null> {
+  const invoke = (cmd: string, args: Record<string, unknown>): Promise<unknown> => tauri!.core.invoke(cmd, args);
+  resume.target ??= (await invoke('pick_save_target', { kind, name })) as string | null;
+  const target = resume.target;
   if (target === null) return null;
   const local = (rel: string): string => (rel === '' ? target : `${target}/${rel}`);
+  type Handle = { id: number; size: number };
   return {
-    mkdir: async (rel) => void (await t.core.invoke('local_mkdir', { path: local(rel) })),
-    write: async (rel, data, append) => void (await t.core.invoke('local_write', { path: local(rel), data, append })),
+    mkdir: async (rel) => void (await invoke('local_mkdir', { path: local(rel) })),
+    open: async (rel, etag, size, fresh) => {
+      const part = `${local(rel)}.part`;
+      const again = !fresh && resume.etags.get(rel) === etag;
+      resume.etags.set(rel, etag);
+      let h = (await invoke('local_open', { path: part, resume: again })) as Handle;
+      if (h.size > size) {
+        // 원격보다 큰 .part — 바깥에서 건드린 것이라 처음부터
+        await invoke('local_close', { id: h.id });
+        h = (await invoke('local_open', { path: part, resume: false })) as Handle;
+      }
+      return {
+        have: h.size,
+        write: async (data) => void (await invoke('local_append', { id: h.id, data })),
+        end: async (ok) => {
+          await invoke('local_close', { id: h.id });
+          if (!ok) return;
+          await invoke('local_move', { from: part, to: local(rel) });
+          resume.done.add(rel);
+        },
+        hash: async () => (await invoke('local_hash', { path: part })) as string,
+      };
+    },
     finish: async () => savedTo(target),
   };
 }
@@ -138,7 +193,7 @@ function webFileSink(name: string): Sink {
   const parts: Uint8Array[] = [];
   return {
     mkdir: async () => {},
-    write: async (_rel, data) => void parts.push(base64ToBytes(data)),
+    open: async () => ({ have: 0, write: async (data) => void parts.push(base64ToBytes(data)), end: async () => {} }),
     finish: async () => {
       saveBlob(name, parts);
       return { message: `Downloaded ${name}` };
@@ -156,12 +211,10 @@ function webZipSink(name: string): Sink {
         zip.end();
       }
     },
-    write: async (rel, data, append) => {
-      if (!append) {
-        zip.end();
-        zip.begin(rel);
-      }
-      zip.append(base64ToBytes(data));
+    open: async (rel) => {
+      zip.end();
+      zip.begin(rel);
+      return { have: 0, write: async (data) => zip.append(base64ToBytes(data)), end: async () => {} };
     },
     finish: async () => {
       saveBlob(`${name}.zip`, zip.finish());
@@ -170,29 +223,52 @@ function webZipSink(name: string): Sink {
   };
 }
 
-/** 원격 파일 하나를 sink 의 rel 로 — stat 크기만큼 범위 읽기. 빈 파일도 만든다 */
+/** 원격 파일 하나를 sink 의 rel 로 — stat 크기만큼 범위 읽기, sink 가 이미 받아 둔 곳부터. 빈 파일도 만든다.
+ *  sink 가 해시를 주면(앱) 다 받은 뒤 원격과 대조하고, 다르면 처음부터 한 번 더 (fresh) */
 async function copyFile(
   backend: ThinBackend,
   path: string,
   rel: string,
   sink: Sink,
   onBytes?: (done: number, total: number) => void,
+  onValidate?: (on: boolean) => void,
+  fresh = false,
 ): Promise<void> {
-  const { size } = await backend.stat(path);
-  if (size === 0) {
-    await sink.write(rel, '', false);
+  const { size, etag } = await backend.stat(path);
+  const f = await sink.open(rel, etag, size, fresh);
+  let same = true;
+  try {
+    let off = f.have;
+    if (off > 0) onBytes?.(off, size);
+    while (off < size) {
+      const r = await backend.readFile(path, { encoding: 'base64', offset: off, maxBytes: CHUNK });
+      if (r.content === undefined) throw new Error(`cannot read '${path}'`);
+      const n = base64Bytes(r.content);
+      if (n === 0) break; // 읽는 사이 줄어든 파일 — 받은 만큼에서 끝낸다
+      await f.write(r.content);
+      off += n;
+      onBytes?.(off, size);
+    }
+    if (f.hash) {
+      onValidate?.(true);
+      try {
+        const [remote, mine] = await Promise.all([backend.stat(path, { hash: true }), f.hash()]);
+        same = remote.hash === undefined || remote.hash === mine; // 해시를 안 주는 옛 데몬(v38 전)은 대조를 건너뛴다
+      } finally {
+        onValidate?.(false);
+      }
+    }
+  } catch (e) {
+    await f.end(false).catch(() => {}); // 닫기 실패가 원래 오류를 가리지 않게
+    throw e;
+  }
+  if (same) {
+    await f.end(true);
     return;
   }
-  let off = 0;
-  while (off < size) {
-    const r = await backend.readFile(path, { encoding: 'base64', offset: off, maxBytes: CHUNK });
-    if (r.content === undefined) throw new Error(`cannot read '${path}'`);
-    const n = base64Bytes(r.content);
-    if (n === 0) break; // 읽는 사이 줄어든 파일 — 받은 만큼에서 끝낸다
-    await sink.write(rel, r.content, off > 0);
-    off += n;
-    onBytes?.(off, size);
-  }
+  await f.end(false);
+  if (fresh) throw new Error(`'${path}' does not match the remote file after download (is it being changed?)`);
+  await copyFile(backend, path, rel, sink, onBytes, onValidate, true);
 }
 
 /** 원격 폴더를 재귀로 걷어 파일 목록(경로·rel)을 모으고, 만나는 폴더는 sink 에 바로 만든다 */
@@ -211,13 +287,17 @@ async function collectDir(backend: ThinBackend, dir: string, rel: string, sink: 
  * 폴더는 고른 폴더 안의 같은 이름 하위 폴더(앱)·<이름>.zip(웹). 진행: 파일은 바이트, 폴더는 파일 수.
  * 알림은 내지 않는다 — 진입은 Download 목록(downloads)이고 결과를 받은 그쪽이 항목 상태와 알림을 낸다 (ticket
  * explorer-download-in-sidebar). 저장 대화상자 취소면 null, 실패(다른 전송 중 포함)는 throw.
- * backend 기본은 활성 세션 — 셸 심 요청은 요청한 세션의 것을 넘긴다 (확인 시점에 다른 탭이 활성일 수 있다)
+ * backend 기본은 활성 세션 — 셸 심 요청은 요청한 세션의 것을 넘긴다 (확인 시점에 다른 탭이 활성일 수 있다).
+ * resume 은 앱의 이어받기 상태 — 실패 뒤 같은 객체로 다시 부르면 고른 위치·남은 .part·다 받은 파일을 이어 쓴다 (웹은 무시).
+ * onValidate 는 앱의 해시 대조 시작·끝 (상태바는 transfer.active.validating 으로 따로 본다)
  */
 export async function downloadEntry(
   path: string,
   kind: 'file' | 'directory',
   backend: ThinBackend = ctx().backend,
   onProgress?: (done: number, total: number) => void,
+  resume: DownloadResume = newResume(),
+  onValidate?: (on: boolean) => void,
 ): Promise<Downloaded | null> {
   const name = checkName(baseName(path));
   if (transfer.active) throw new Error(`A transfer is already in progress: ${transfer.active.label}`);
@@ -229,17 +309,22 @@ export async function downloadEntry(
       setProgress(d, t);
       onProgress?.(d, t);
     };
+    const validating = (on: boolean): void => {
+      if (transfer.active) transfer.active = { ...transfer.active, validating: on };
+      onValidate?.(on);
+    };
     const sink =
-      sessionsKind() === 'app' ? await appSink(kind, name) : kind === 'file' ? webFileSink(name) : webZipSink(name);
+      sessionsKind() === 'app' ? await appSink(kind, name, resume) : kind === 'file' ? webFileSink(name) : webZipSink(name);
     if (!sink) return; // dialog 취소
     if (kind === 'file') {
-      await copyFile(backend, path, '', sink, progress);
+      await copyFile(backend, path, '', sink, progress, validating);
     } else {
       const list: Array<{ path: string; rel: string }> = [];
       await collectDir(backend, path, '', sink, list);
       for (let i = 0; i < list.length; i++) {
         progress(i, list.length);
-        await copyFile(backend, list[i].path, list[i].rel, sink);
+        if (resume.done.has(list[i].rel)) continue; // 이어받기 — 이미 받아 옮긴 파일
+        await copyFile(backend, list[i].path, list[i].rel, sink, undefined, validating);
       }
     }
     done = await sink.finish();

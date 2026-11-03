@@ -3,7 +3,7 @@
 //! ~/.ssh/config·ProxyJump 는 ssh 바이너리에 위임하고, exec 채널(원격 명령의
 //! stdin/stdout) 위에서 데몬 와이어를 그대로 말한다 — 포트 포워딩 불요.
 //!
-//! 원격 요구: sshd + 비대화형 인증(BatchMode — 키·agent 전제, 대화형 2FA 는 v0 밖) +
+//! 원격 요구: sshd + 인증(키·agent, 또는 접속을 시작한 창에 묻는 비밀번호·2FA 코드 — askpass.rs, ticket ssh-password-prompt) +
 //! 바이너리 업로드·실행 가능한 unix 원격. 헬퍼는 별도 바이너리가 아니라 데몬 자신의
 //! --pipe 모드다 — "헬퍼가 곧 원격의 데몬" 대칭 (decision 2026-08-31). 데몬 바이너리는
 //! 원격 OS·아키텍처에 맞는 것을 고른다 — 로컬 조회와 같은 규칙으로 앱 옆
@@ -431,22 +431,23 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// 공통 ssh 명령 골격 — BatchMode(프롬프트 대신 실패) + unix 는 ControlMaster 연결 공유
+/// 공통 ssh 명령 골격 — 질문 통로(askpass::configure — 창에 묻거나 기억한 비밀번호로 답하고, 둘 다 아니면 BatchMode) + unix 는 ControlMaster 연결 공유
 /// (같은 호스트 두 번째부터 핸드셰이크 없이 즉시 — 수명 자체 구현 대신 OpenSSH 위임,
 /// decision/process-topology.md 개정). Windows OpenSSH 는 ControlMaster 미지원이라 뺀다
 /// — 접속마다 인증할 뿐 동작은 같다. opts 는 ssh_opts 로 접속 시작 시 한 번 읽어 넘긴다
 fn ssh_cmd(host: &str, opts: &[String]) -> Command {
-    let mut c = ssh_base(opts, true);
+    let mut c = ssh_base(host, opts, true);
     c.arg(host);
     c
 }
 
 /// ssh_cmd 에서 host 인자를 뺀 골격 — host 뒤는 원격 명령이라 `-N -L` 같은 옵션은 host 앞에 와야
 /// 한다 (forward_cmd). 옵션·stdio·Windows 콘솔 처리는 여기 하나. mux 가 false 면 마스터를 쓰지 않는
-/// 자기 연결 (forward_cmd)
-fn ssh_base(opts: &[String], mux: bool) -> Command {
+/// 자기 연결 (forward_cmd). host 는 질문 통로가 기억한 비밀번호를 찾는 키다. kill_on_drop — 접속 태스크 abort(대화상자 취소·창 닫기)가
+/// 곧 ssh 종료여야 askpass 실패 뒤 ssh 가 빈 비밀번호를 보내는 일이 없다
+fn ssh_base(host: &str, opts: &[String], mux: bool) -> Command {
     let mut c = Command::new("ssh");
-    c.arg("-o").arg("BatchMode=yes");
+    crate::askpass::configure(&mut c, host);
     #[cfg(unix)]
     {
         if mux {
@@ -470,6 +471,7 @@ fn ssh_base(opts: &[String], mux: bool) -> Command {
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    c.kill_on_drop(true);
     c
 }
 
@@ -732,7 +734,7 @@ pub fn forward_cmd(ssh_host: &str, opts: &[String], local_port: u16, host: &str,
     }
     // IPv6 리터럴은 -L 표기에서 대괄호로 감싼다
     let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    let mut c = ssh_base(opts, false);
+    let mut c = ssh_base(ssh_host, opts, false);
     c.arg("-N").arg("-L").arg(format!("127.0.0.1:{local_port}:{host}:{port}"));
     c.arg("-o").arg("ExitOnForwardFailure=yes");
     // 조용히 끊긴 연결(NAT·방화벽 유휴 만료 등)을 1분 안에 알아채 ssh 가 끝나게 한다 — 그래야 forward.rs 가 다음 open

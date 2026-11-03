@@ -1,12 +1,13 @@
-import { computed, reactive } from 'vue';
+import { computed, markRaw, reactive, toRaw } from 'vue';
 import type { ThinBackend } from '../backend/types';
 import { ctx } from './ctx';
 import { baseName, openDownloads } from './editors';
 import { errText, notify } from './notifications';
 import { sessionCtxOf, sessions } from './sessions';
 import { tauri } from './tauri';
-import { downloadEntry, savedTo, type Downloaded } from './transfer';
+import { downloadEntry, newResume, savedTo, type Downloaded, type DownloadResume } from './transfer';
 import { ownerWindow, subWindow, windowLabel } from './window';
+import { openContextMenu } from './workbench';
 
 /**
  * 셸 심 `superlite download <경로>` 의 확인 대기열 (ticket cli-control-discussion) — 다운로드는
@@ -21,6 +22,8 @@ import { ownerWindow, subWindow, windowLabel } from './window';
  * 없이 곧바로 running (ticket explorer-download-in-sidebar). 완료·실패는 항목 상태와 함께 우측 하단 알림도
  * 낸다 — 목록만으로는 시각적 피드백이 적다 (사용자 결정 2026-10-06, 전날 알림 대체를 번복). 앱의 "Open Folder" 는
  * 알림 버튼과 완료 행의 폴더 아이콘 둘 다. 받는 중 중단은 없다.
+ * 실패한 항목은 실패 알림과 행의 Retry 버튼으로 다시 받고, 행 우클릭 메뉴에 Retry·Save As...·Open Folder 가 있다 (앱은 고른
+ * 위치와 남은 .part 에서 이어 받는다 — 원격에서 처음부터 다시 받지 않게, ticket download-write-sharing-violation).
  * 목록은 메인 창에만 있다 — 서브 창에서 시작한 다운로드는 소속 메인 창이 받는다 (아래 "서브 창 → 메인 창",
  * ticket sub-window-sidebar-remove)
  */
@@ -39,11 +42,15 @@ export interface DownloadItem {
   error: string | null;
   /** 받는 중 진행률 (0~100, 총량을 아직 모르면 null) */
   percent: number | null;
+  /** 다 받은 파일의 해시 대조 중 (앱) — 행이 validating... 으로 보인다 */
+  validating: boolean;
   /** 완료 결과 — 저장 위치 문구(툴팁)와 앱의 "Open Folder" 액션 */
   result: Downloaded | null;
   /** @internal 확인·취소가 심의 응답을 푼다 */
   settle: (ok: boolean) => void;
   backend: ThinBackend;
+  /** @internal 앱 이어받기 상태 — 같은 항목의 Retry 가 이어 쓴다 */
+  resume: DownloadResume;
 }
 
 /** items 는 최신이 앞 (unshift) */
@@ -80,9 +87,11 @@ function addItem(
     state,
     error: null,
     percent: null,
+    validating: false,
     result: null,
     backend,
     settle,
+    resume: markRaw(newResume()),
   });
   downloads.items.unshift(item);
   return item;
@@ -96,7 +105,9 @@ function transferItem(item: DownloadItem, backend: ThinBackend): Promise<void> {
     item.percent = total > 0 ? Math.floor((done / total) * 100) : null;
   };
   // 전송 슬롯이 하나(transfer)라 직렬 큐 — 일괄 허용이 동시에 여럿을 밀어 넣어도 차례로 받는다
-  const job = chain.then(() => downloadEntry(item.path, item.kind, backend, progress)).then(
+  const job = chain.then(() => downloadEntry(item.path, item.kind, backend, progress, item.resume, (on) => {
+      item.validating = on;
+    })).then(
     (got) => {
       if (!got) {
         item.state = 'cancelled';
@@ -109,7 +120,7 @@ function transferItem(item: DownloadItem, backend: ThinBackend): Promise<void> {
     (e) => {
       item.state = 'failed';
       item.error = errText(e);
-      notify('error', `Downloading ${item.name} failed: ${item.error}`);
+      notify('error', `Downloading ${item.name} failed: ${item.error}`, { label: 'Retry', run: () => retryDownload(item.id) });
       throw e instanceof Error ? e : new Error(item.error);
     },
   );
@@ -182,6 +193,43 @@ export function cancelDownload(id: number): void {
 /** 일괄 다운로드 허용 — 대기 중 전부 확인 (전송은 transfer 슬롯이 하나라 차례로 돈다) */
 export function confirmAllDownloads(): void {
   for (const it of downloads.items) if (it.state === 'pending') it.settle(true);
+}
+
+/** 실패한 항목을 다시 받는다 — 같은 직렬 큐, 앱은 고른 위치·남은 .part 에서 이어서 (결과는 항목·알림이 보여 준다) */
+export function retryDownload(id: number): void {
+  const it = downloads.items.find((i) => i.id === id);
+  if (it?.state === 'failed') void transferItem(it, toRaw(it.backend)).catch(() => {});
+}
+
+/** 앱 — 실패한 파일 항목을 다른 위치로. 남은 .part 를 새 위치로 옮기고(못 옮기면 새 위치에서 처음부터) 다시 받는다 */
+async function saveDownloadAs(it: DownloadItem): Promise<void> {
+  const old = it.resume.target;
+  const to = (await tauri!.core.invoke('pick_save_target', { kind: 'file', name: it.name })) as string | null;
+  if (to === null || it.state !== 'failed') return;
+  if (old !== null && old !== to) await tauri!.core.invoke('local_move', { from: `${old}.part`, to: `${to}.part` }).catch(() => {});
+  it.resume.target = to;
+  retryDownload(it.id);
+}
+
+/** 앱 — 실패한 항목의 저장 위치를 OS 파일 관리자로. 파일은 남은 .part, 없으면 최종 이름 */
+function revealFailed(it: DownloadItem): void {
+  const target = it.resume.target!;
+  const reveal = (path: string): Promise<unknown> => tauri!.core.invoke('reveal_in_folder', { path });
+  const shown = it.kind === 'file' ? reveal(`${target}.part`).catch(() => reveal(target)) : reveal(target);
+  shown.catch((e: unknown) => notify('error', `Open folder: ${errText(e)}`));
+}
+
+/** 행 우클릭 — 실패한 항목만 메뉴를 띄운다 (Retry·Save As...·Open Folder). 위치를 고르기 전에 실패했으면 Retry 만 */
+export function downloadContextMenu(e: MouseEvent, id: number): void {
+  const it = downloads.items.find((i) => i.id === id);
+  if (it?.state !== 'failed') return;
+  e.preventDefault();
+  const picked = tauri !== undefined && it.resume.target !== null;
+  openContextMenu(e.clientX, e.clientY, [
+    { label: 'Retry', run: () => retryDownload(id) },
+    { label: 'Save As...', enabled: picked && it.kind === 'file', run: () => void saveDownloadAs(it) },
+    { label: 'Open Folder', enabled: picked, run: () => revealFailed(it) },
+  ]);
 }
 
 /** 끝난 항목 제거 (× ) — 대기·진행 중은 남긴다 */

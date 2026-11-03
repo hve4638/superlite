@@ -5,10 +5,11 @@ import { createFiles, parentOf } from './files'
 import { createScm } from './scm'
 import { createSearch } from './search'
 import { promptDaemonClean } from './daemon'
+import { pushSshAsk, dropSshAsks } from './sshAsk'
 import { createBus } from './eventBus'
 import { emitEvent } from './pluginBus'
 
-role: 데몬 fsChanges 배치 소비 — 세션별 eventBus 인스턴스에 file.changed {changes, overflow} 를 넣고 소비자 넷이 debounce 구독(고정 창: 에디터 100ms · 탐색기 500ms · git 1000ms · 검색 250ms)으로 배열을 받는다 (ticket plugin-event-bus — 종전 consumer 헬퍼를 버스 위로, 동작 동일). 활성 세션(isActive)이면 같은 사건을 pluginBus.emitEvent 로 플러그인에도 준다. 창 포커스 시 전체 리프레시 안전망은 overflow=true 배치. 연결 상태(재접속 재동기화)도 여기서 소비한다. 열린 문서의 삭제 이벤트는 실존 재검증(깨끗한 문서는 readFile 재로드 겸용, dirty 는 내용이 적용될 일이 없어 경량 stat)을 거쳐 orphan 표시로 잇는다 (가짜 삭제 이벤트 방어 — VS Code 동일). orphan 경로는 dirty 여도 후속 이벤트에 검사해 재생성 해제를 보장하고, 끊김 중 검사 실패는 orphan 으로 세우지 않는다. 세션별 팩토리(createWatch) — 이벤트가 자기 세션의 files·editors·scm·search 인스턴스에만 반영돼, 배경 세션의 변경이 활성 세션 상태를 오염시키지 않는다
+role: 데몬 fsChanges 배치 소비 — 세션별 eventBus 인스턴스에 file.changed {changes, overflow} 를 넣고 소비자 넷이 debounce 구독(고정 창: 에디터 100ms · 탐색기 500ms · git 1000ms · 검색 250ms)으로 배열을 받는다 (ticket plugin-event-bus — 종전 consumer 헬퍼를 버스 위로, 동작 동일). 활성 세션(isActive)이면 같은 사건을 pluginBus.emitEvent 로 플러그인에도 준다. 창 포커스 시 전체 리프레시 안전망은 overflow=true 배치. 연결 상태(재접속 재동기화)도 여기서 소비한다. 원격 접속 중 ssh 질문(onSshAsk)은 sshAsk 줄에 세우고 null 이면 이 백엔드 것을 거둔다. 열린 문서의 삭제 이벤트는 실존 재검증(깨끗한 문서는 readFile 재로드 겸용, dirty 는 내용이 적용될 일이 없어 경량 stat)을 거쳐 orphan 표시로 잇는다 (가짜 삭제 이벤트 방어 — VS Code 동일). orphan 경로는 dirty 여도 후속 이벤트에 검사해 재생성 해제를 보장하고, 끊김 중 검사 실패는 orphan 으로 세우지 않는다. 세션별 팩토리(createWatch) — 이벤트가 자기 세션의 files·editors·scm·search 인스턴스에만 반영돼, 배경 세션의 변경이 활성 세션 상태를 오염시키지 않는다
 
 // 백엔드 연결 상태 — 상태바 표시용. 재연결 시 전체 리프레시로 끊김 중 놓친 변경을 재동기화.
 // stage(원격 접속 진행 단계)·stageSince·uploadBytes·failedStage(실패한 단계 — 'ssh' 면 연결 자체 실패, 그 외는 연결 뒤 실패)

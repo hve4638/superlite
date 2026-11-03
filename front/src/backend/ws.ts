@@ -2,7 +2,7 @@
  * WsBackend — 백엔드(backend/)의 /ws 에 붙는 ThinBackend 구현. 백엔드가 데몬으로 중계한다.
  *
  * 프로토콜: {id,method,params} 요청/응답 (JSON, 대형 readFile 응답은 바이너리 payload 프레임) +
- * 이벤트 프레임 {event,…} — connectStage·fsChanges·request·termData·termTmux·termAgent(v24)·mainWindow(v42)·mainPlugins·mainSetting(v43)·termInputAck·termExit.
+ * 이벤트 프레임 {event,…} — connectStage·fsChanges·watchLimited(v50)·request·termData·termTmux·termAgent(v24)·mainWindow(v42)·mainPlugins·mainSetting(v43)·termInputAck·termExit.
  * 프론트·relay·데몬은 한 빌드로 배포되고 데몬 IPC 주소가 데몬 빌드 해시로 갈려 빌드 불일치 자체가
  * 막힌다 (backend/common socket_path) — 메서드 목록의 TS 사영은 ./types.ts 의 ThinBackend, rust
  * 쪽은 backend/daemon/src.
@@ -15,7 +15,7 @@
  */
 import type {
   AgentInfo, AgentStatus, IfaceDecl, MainHostState, MainWindowInfo,
-  ConnectStage, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, MemoCheck, MemoFile, MemoScope, MemoStamp, ProcResult, QuickOpenResult, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  ConnectStage, SshAsk, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, MemoCheck, MemoFile, MemoScope, MemoStamp, ProcResult, QuickOpenResult, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
 } from './types';
 
 interface Pending {
@@ -100,8 +100,15 @@ export class WsBackend implements ThinBackend {
   private termInputQueue = new Map<number, string[]>();
   private inputBlockedHandler: ((term: number, blocked: boolean) => void) | null = null;
   private fsHandler: ((changes: FsChange[], overflow: boolean) => void) | null = null;
+  private watchLimitedHandler: ((watched: number, reason: 'cap' | 'os') => void) | null = null;
+  /** 구독 전에 온 watchLimited — attach 직후 등록이 곧바로 한도에 닿으면 initWatch 보다 먼저 온다 */
+  private watchLimitedPending: [number, 'cap' | 'os'] | null = null;
   private connHandler: ((connected: boolean, error?: string) => void) | null = null;
   private stageHandler: ((stage: ConnectStage | null, bytes?: number) => void) | null = null;
+  private askHandler: ((ask: SshAsk | null) => void) | null = null;
+  /** 이 연결에서 사용자가 ssh 질문을 취소했다 — 이어지는 close 4502 는 자동 재시도하지 않는다 (2초 뒤 같은 대화상자가 다시 뜬다).
+   *  연결마다 onopen 이 푼다 — 다시 붙는 길은 reconnect()(Retry) 뿐이다 */
+  private askCancelled = false;
   /** reconnect() 로 다시 여는 중 — 첫 연결이 실패했던 경우에도 onopen 이 연결 회복을 알리게 */
   private retrying = false;
   private sessionLostHandler: ((deadTerms: number[]) => void) | null = null;
@@ -155,6 +162,7 @@ export class WsBackend implements ThinBackend {
       if (this.everOpened || this.retrying) this.connHandler?.(true);
       this.retrying = false;
       this.everOpened = true;
+      this.askCancelled = false;
     };
     this.ws.onmessage = (ev) => {
       if (ev.data instanceof ArrayBuffer) {
@@ -169,6 +177,21 @@ export class WsBackend implements ThinBackend {
       }
       if (msg.event === 'connectStage') {
         this.stageHandler?.(msg.stage, typeof msg.bytes === 'number' ? msg.bytes : undefined);
+        return;
+      }
+      if (msg.event === 'sshAsk') {
+        const ws = this.ws;
+        const id = msg.id;
+        this.askHandler?.({
+          host: String(msg.host), prompt: String(msg.prompt), secret: msg.secret !== false, retry: msg.retry === true,
+          reply: (answer) => {
+            if (answer === null) this.askCancelled = true;
+            // 접속 중(attach 전)에만 의미가 있다 — 소켓이 바뀌었으면 버린다. relay 가 이 줄을 가로채 데몬에 보내지 않는다
+            if (ws === this.ws && ws.readyState === WebSocket.OPEN) {
+              ws.send(JSON.stringify({ method: 'sshAskReply', params: answer === null ? { id } : { id, answer } }));
+            }
+          },
+        });
         return;
       }
       if (msg.event === 'termData') {
@@ -226,6 +249,13 @@ export class WsBackend implements ThinBackend {
       }
       if (msg.event === 'fsChanges') {
         this.fsHandler?.(msg.changes ?? [], msg.overflow === true);
+        return;
+      }
+      if (msg.event === 'watchLimited') {
+        // 와이어 v50: 감시 한도에 닿아 일부 폴더만 감시 중 — 연결마다 한 번
+        const args: [number, 'cap' | 'os'] = [Number(msg.watched) || 0, msg.reason === 'os' ? 'os' : 'cap'];
+        if (this.watchLimitedHandler) this.watchLimitedHandler(...args);
+        else this.watchLimitedPending = args;
         return;
       }
       if (msg.event === 'request') {
@@ -348,6 +378,7 @@ export class WsBackend implements ThinBackend {
     };
     this.ws.onclose = (ev) => {
       if (this.disposed) return; // 의도적 종료 — 실패 통보·재연결 모두 없음 (dispose 가 정리했다)
+      this.askHandler?.(null); // 떠 있던 ssh 질문은 이 연결의 것 — 답할 곳이 없다
       if (this.opened) this.closeDiagHandler?.(ev.code, ev.reason, ev.wasClean); // 재시도 실패(열리기 전 close)는 빼고
       // relay 의 close 4403 = 미등록 세션. 레지스트리에서 빠진 세션은 재연결해도 다시
       // 거부되므로 재시도를 영구히 멈춘다 (종전에는 1초 간격 무한 재연결에 빠졌다).
@@ -391,6 +422,10 @@ export class WsBackend implements ThinBackend {
         for (const p of this.pending.values()) p.reject(new Error(reason));
         this.pending.clear();
         this.connHandler?.(false, reason);
+        if (this.askCancelled) {
+          this.gaveUp = true;
+          return;
+        }
         this.retryDelay = Math.min(this.retryDelay * 2, RECONNECT_MAX_MS);
         this.scheduleRetry();
         return;
@@ -494,6 +529,7 @@ export class WsBackend implements ThinBackend {
   /** 세션 탭 닫기 등 의도적 종료 — 재연결을 멈추고 연결·대기 요청을 정리한다 */
   dispose(): void {
     this.disposed = true;
+    this.askHandler?.(null);
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer);
       this.retryTimer = null;
@@ -629,8 +665,18 @@ export class WsBackend implements ThinBackend {
     this.fsHandler = cb;
   }
 
+  onWatchLimited(cb: (watched: number, reason: 'cap' | 'os') => void): void {
+    this.watchLimitedHandler = cb;
+    if (this.watchLimitedPending) cb(...this.watchLimitedPending);
+    this.watchLimitedPending = null;
+  }
+
   onConnectStage(cb: (stage: ConnectStage | null, bytes?: number) => void): void {
     this.stageHandler = cb;
+  }
+
+  onSshAsk(cb: (ask: SshAsk | null) => void): void {
+    this.askHandler = cb;
   }
 
   /** 인증 거부(close 4401) 구독 — 웹 셸만 붙인다 (host.ts). 앱은 주입 토큰이라 이 경로가

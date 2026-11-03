@@ -649,9 +649,11 @@ export async function loadPlugins(): Promise<void> {
 /** 로드한(또는 로드를 시도한) 원격 머신 */
 const machines = new Set<string>();
 
-/** 창의 세션들이 붙은 원격 머신 */
+/** 창의 세션들이 붙은 원격 머신 — 그 세션이 한 번이라도 attach 된 머신만. 목록 조회는 relay 가 따로 띄우는 ssh 라, 접속 전에는
+ *  비밀번호를 묻는 서버에서 실패한다 — 접속 때 받은 비밀번호를 relay 가 기억해 그 뒤 조회에 쓴다 (ticket ssh-password-prompt) */
 function sessionMachines(): string[] {
-  return [...new Set(sessions.list.map((t) => remoteHost(t.root ?? '')).filter((h): h is string => h !== null))];
+  const hosts = sessions.list.filter((t) => sessionCtxOf(t.id)?.watch.connection.attached).map((t) => remoteHost(t.root ?? ''));
+  return [...new Set(hosts.filter((h): h is string => h !== null))];
 }
 
 /** 원격 머신 하나 — 목록 실패는 경고 한 건 (원격이 닿지 않으면 그 머신의 플러그인은 없다). announce 면 그 원격에 없는 이 PC 의

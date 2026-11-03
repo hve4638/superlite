@@ -6,6 +6,8 @@ import { followEditor } from '../model/files';
 import { sessionCtxOf, sessions } from '../model/sessions';
 import type { SessionCtx } from '../model/session';
 import { trackForeignDrag } from './editor/tabDnd';
+// 보이지 않는(배경 세션) iframe 이 포커스를 되가져가면 보이는 자리로 돌린다 (ticket session-switch-terminal-focus)
+import './editor/hiddenFrameFocus';
 import { answerConfirm, dialog } from '../model/dialog';
 import { linkDialog } from '../model/linked';
 import { gitAuth } from '../model/gitauth';
@@ -21,6 +23,8 @@ import Sash from './widgets/Sash.vue';
 import ConfirmDialog from './widgets/ConfirmDialog.vue';
 import PluginEnvDialog from './views/PluginEnvDialog.vue';
 import { envAsk } from '../model/pluginEnv';
+import SshAskDialog from './widgets/SshAskDialog.vue';
+import { sshAsk } from '../model/sshAsk';
 import LinkedDialog from './widgets/LinkedDialog.vue';
 import GitAuthDialog from './views/GitAuthDialog.vue';
 import AboutDialog from './widgets/AboutDialog.vue';
@@ -144,6 +148,8 @@ const editorAreas = computed(() =>
     />
     <!-- Install 직전 플러그인 env 경고 (ticket plugin-verb-env) — 앱·웹 같은 내장 모달 (OS 다이얼로그에는 스크롤 상자가 없다) -->
     <PluginEnvDialog v-if="envAsk.pending" />
+    <!-- 원격 접속 중 ssh 질문 (ticket ssh-password-prompt) — 앱·웹 같은 내장 모달, 줄 선 맨 앞 하나 -->
+    <SshAskDialog v-if="sshAsk.queue.length > 0" :ask="sshAsk.queue[0]" />
     <!-- Open Externally 연결 대화상자 (ticket external-shared-link) — 바깥 변경·끊긴 연결 항목을 누르면. 그 상태를 벗어나면 닫힌다 -->
     <LinkedDialog v-if="linkDialog.item && (linkDialog.item.state === 'conflict' || linkDialog.item.state === 'broken')" />
     <!-- git 자격 대화상자 (credential 프롬프트·GitHub device flow·수동 등록) — 사이드바가 아니라 여기서: 플로팅 사이드바 안에서는

@@ -15,6 +15,10 @@ cmd="$1"
 export HOME="@BASE@/home"
 case "$cmd" in
 *"cat >"*)
+  # 원격 쪽은 서브셸 — relay 가 abort 로 이 ssh 를 죽여도(kill_on_drop, ticket ssh-password-prompt) 실제 원격처럼 살아서 EOF 를
+  # 받고 끝난다. 비동기 목록의 stdin 은 /dev/null 로 바뀌므로(dash 는 <&0 도 그 뒤에 적용한다) fd 3 에 옮겨 물려준다
+  exec 3<&0
+  (
   if [ -e "@BASE@/gate" ]; then
     : > "@BASE@/waiting"
     python3 -c 'import select, time
@@ -25,7 +29,10 @@ while not any(e & select.POLLHUP for _, e in p.poll()):
   fi
   sh -c "$cmd"; s=$?
   echo $s > "@BASE@/exit.tmp" && mv "@BASE@/exit.tmp" "@BASE@/exit"
-  exit $s ;;
+  exit $s
+  ) <&3 3<&- &
+  wait $!
+  exit $? ;;
 esac
 exec sh -c "$cmd"
 "#;

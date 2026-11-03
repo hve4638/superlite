@@ -13,7 +13,8 @@ import { trackEditorKeys } from './keyDiag';
 const props = defineProps<{ holder: TabHolder; active: boolean }>();
 // 자기 세션의 editors·scm·모델 캐시 (ticket session-tab-editor-persist) — 세션 전환에도 인스턴스가 살아 있으므로
 // 활성 세션 shim 을 읽으면 배경 세션의 편집기가 활성 세션의 문서를 올린다
-const { ctx } = useSessionScope();
+const scope = useSessionScope();
+const { ctx } = scope;
 const { editors, indentOf } = ctx.editors;
 const scm = ctx.scm.scm;
 
@@ -229,6 +230,19 @@ onMounted(() => {
   // 이미 활성인 탭에 다시 온 포커스 요청(사이드바 더블클릭 등)도 바로 소비한다 — 남겨 두면 다음 탭 전환이 뒤늦게 포커스를
   // 가져간다 (UrlView·FolderView·TerminalView 의 pendingFocus 워처와 같은 몫)
   watch(() => editors.pendingFocus && props.active, (want) => { if (want) void sync(); }, { flush: 'post' });
+  // 세션 탭 전환으로 이 세션이 다시 활성이 되면 보이는 편집기에 포커스 — TerminalView 의 같은 감시와 짝 (ticket session-switch-terminal-focus).
+  // 편집기는 세션 전환을 넘어 살아 있어(v-show) 재마운트도 포커스 요청도 없다. 오버레이(터미널·URL·이미지 등)가 가린 동안은
+  // 컨테이너가 보이지 않으므로 건너뛴다 — 그쪽 뷰의 몫이다
+  watch(
+    () => scope.active() && props.active,
+    (on) => {
+      if (!on) return;
+      void nextTick(() => {
+        const ed = mode.value === 'diff' ? diffEditor?.getModifiedEditor() : codeEditor;
+        if (ed && ed.getContainerDomNode().getClientRects().length > 0) ed.focus();
+      });
+    },
+  );
   // HEAD 가 움직이면(앱 밖 커밋 포함) 열려 있는 diff 탭의 original 도 갈아끼운다 —
   // 탭 재활성화를 기다리지 않는다. 파일 탭이면 sync 는 모델 동일성 검사로 no-op
   watch(() => scm.head, () => void sync(), { flush: 'post' });

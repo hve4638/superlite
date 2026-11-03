@@ -321,8 +321,13 @@ fn conn_count(k: &str) -> usize {
 
 /// 원장 전부 — tmux 면 ENV_APP 표식 세션(root 무관), 폴백은 CHILDREN
 async fn all_recs() -> Result<Vec<Rec>, String> {
+    recs_of(false).await
+}
+
+/// reuse 는 폴링(serviceList)만 켠다 — 시작·중지·연결 판단은 새로 읽은 목록으로 한다
+async fn recs_of(reuse: bool) -> Result<Vec<Rec>, String> {
     if let tmux::Mode::Tmux { bin } = tmux::mode() {
-        let recs: Vec<Rec> = tmux::list_apps(bin, None).await?.iter().filter_map(rec_of).collect();
+        let recs: Vec<Rec> = tmux::list_apps(bin, None, reuse).await?.iter().filter_map(rec_of).collect();
         let exited = lock(&EXITED);
         return Ok(recs.into_iter().filter(|r| !exited.as_ref().is_some_and(|e| e.contains(&r.sid))).collect());
     }
@@ -407,7 +412,7 @@ pub(crate) async fn request(method: &str, p: &Value, root: &Path, sessions: &Ses
         }
         "serviceList" => {
             let all = p["all"].as_bool() == Some(true);
-            let recs = all_recs().await?;
+            let recs = recs_of(true).await?;
             for r in &recs {
                 ensure_link(r, sessions).await;
             }

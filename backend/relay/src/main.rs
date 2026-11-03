@@ -19,6 +19,10 @@ use std::path::PathBuf;
 use tokio::net::TcpListener;
 
 fn main() {
+    // ssh 가 SSH_ASKPASS 로 띄운 것 — 질문을 relay 로 넘기고 끝난다 (ticket ssh-password-prompt)
+    if std::env::var_os(superlite_backend::ASKPASS_ENV).is_some() {
+        std::process::exit(superlite_backend::askpass_main());
+    }
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--version") {
         println!("{}", superlite_common::version_line("superlite-backend"));
