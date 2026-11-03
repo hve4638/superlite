@@ -10,21 +10,22 @@
 // 머신별 인스턴스 (ticket plugin-placement-local-remote): 등록부는 인스턴스 키(이 PC 는 id, 원격은 `id@host`)로 나뉘고, 보이는 것은 그
 // 세션의 머신에서 켜지는 인스턴스의 것이다 (plugin.instanceKey) — 탭·카드는 자기 세션, 사이드바·팔레트·설정 절은 활성 세션. 탭의 pluginId 와
 // 사이드바 뷰릿 id 는 머신과 무관해서 세션을 바꾸면 같은 자리에 그 머신의 인스턴스가 그린다.
-import { reactive, watch } from '@vue/reactivity';
+import { reactive, toRaw, watch } from '@vue/reactivity';
 import type {
-  NotifyAction, OpenViewOpts, PluginCommands, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, Severity, SettingItem, SettingsSection, SidebarItem,
+  NotifyAction, OpenViewOpts, PluginCommands, PluginViewCtx, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, Severity, SettingItem, SettingsSection, SidebarItem,
 } from '../../../plugin-api';
 import { activeMachine, createStorage, inScope, instanceKey, machineOf, onPluginDeactivate, plugins, recordOf, scopeSessions, sessionFor, type PluginRecord } from './plugin';
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
 import { wakePlugins } from './pluginBus';
-import { baseName, cardLabel, editors, setViewOpener, type PluginTab, type Tab, type TabHolder } from './editors';
+import { baseName, cardLabel, editors, setViewOpener, type Card, type PluginTab, type Tab, type TabHolder } from './editors';
 import { registerCommand, unregisterCommands } from './commands';
 import { globToRegExp } from './glob';
 import { showViewlet, workbench } from './workbench';
 import { errText, notify } from './notifications';
 import { pushCardNotice, type CardNotice, type CardNoticeAction } from './terminal';
 import { activateSession, allSessionCtxs, sessionCtxOf, sessions } from './sessions';
+import { freshCardId } from './decks';
 
 // ---- 뷰 레지스트리
 
@@ -117,6 +118,7 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
   const def = viewDef(pluginId, viewId, machineOf(at));
   if (def === undefined) throw new Error(`plugin "${pluginId}" has no view "${viewId}"`);
   const id = pluginTabId(pluginId, viewId, opts?.key);
+  if (opts?.replace !== undefined) return replaceView(pluginId, viewId, id, state, opts, at);
   const open = findOpen(id, [at, ...others]);
   if (open !== null) {
     if (state !== undefined && open.loc.tab.kind === 'plugin') open.loc.tab.state = state;
@@ -160,6 +162,108 @@ function openAfter(tab: PluginTab, opener: string, at: SessionCtx, end: boolean,
     }
   }
   return true;
+}
+
+// ---- 교체 (ticket plugin-card-replace, 사용자 확정 2026-11-02) — views.open replace(즉시)·replace+staged(숨긴 채 준비 → 확정·취소).
+//      대상은 터미널 card(tmux id)와 이 플러그인의 card 뿐 — 다른 플러그인의 card(오케스트레이터 카드 등)·서비스 card 안의 셸은 바꾸지
+//      않는다. 숨긴 교체 card 는 대상 하나에 하나, 화면·card 목록·보관소 밖에서 TabBody 가 대상 옆에 숨긴 채 그린다 (stagedOf)
+
+/** 교체 대상 — 터미널 card(tmux id) 또는 플러그인 pluginId 의 card(탭 id), 덱 안의 것만. 그 밖은 throw */
+function replaceTarget(ref: string, pluginId: string, at: SessionCtx): TabLoc & { hostTabId: string } {
+  const term = at.terminals.terminals.list.find((t) => t.tmux?.id === ref);
+  const loc = findTab(term ? `terminal:${term.id}` : ref, at.editors.editors.groups);
+  if (loc === null) throw new Error(`없는 카드: ${ref}`);
+  if (!term && (loc.tab.kind !== 'plugin' || loc.tab.pluginId !== pluginId)) throw new Error(`바꿀 수 없는 카드 (이 플러그인의 카드·터미널 카드만): ${ref}`);
+  if (loc.hostTabId === undefined) throw new Error(`덱 밖의 탭은 바꿀 수 없다: ${ref}`);
+  return loc as TabLoc & { hostTabId: string };
+}
+
+function replaceView(pluginId: string, viewId: string, id: string, state: unknown, opts: OpenViewOpts & { title?: string }, at: SessionCtx): void {
+  if (opts.as !== 'card') throw new Error("replace 는 as:'card' 와 함께 쓴다");
+  const loc = replaceTarget(opts.replace!, pluginId, at);
+  if (loc.tab.id === id) throw new Error(`대상과 같은 카드다 — 다른 key 로 연다: ${id}`);
+  if (findTab(id, at.editors.editors.groups) !== null || [...staged.values()].some((s) => s.tab.id === id)) throw new Error(`이미 열린 카드: ${id}`);
+  const def = viewDef(pluginId, viewId, machineOf(at))!;
+  const tab: PluginTab = {
+    kind: 'plugin', id, path: '', name: opts.title ?? def.title ?? viewId, dirty: false, preview: false,
+    pluginId, viewId, ...(state !== undefined ? { state } : {}), ...(def.icon !== undefined ? { icon: def.icon } : {}), ...(opts.preserve ? { preserve: true } : {}),
+  };
+  if (!opts.staged) {
+    void replaceAt(loc, tab, at).catch((e: unknown) => notify('error', `Replace card: ${errText(e)}`));
+    return;
+  }
+  const target = toRaw(loc.tab);
+  if (stagedTabs.has(target)) throw new Error(`이미 준비 중인 교체가 있다: ${loc.tab.id}`);
+  // 보존 card 는 보관소 id 를 지금 정한다 — ctx.card(서비스 owner)가 확정 전후로 같아야 준비하며 띄운 서비스가 이어진다
+  if (tab.preserve) tab.card = freshCardId();
+  const host = at.editors.hostOf(loc.hostTabId, loc.groupId)?.tab;
+  staged.set(target, { tab, at, deck: (host?.kind === 'deck' ? host.key : undefined) ?? loc.hostTabId, replacing: at.decks.sidOf(loc.tab as Card) ?? loc.tab.id });
+  stagedTabs.set(target, tab);
+}
+
+/** 대상 자리에서 바꾼다 — 대상이 보이던 card 이고 그 그룹에 포커스가 있었으면 새 card 가 포커스도 받는다 */
+async function replaceAt(loc: TabLoc & { hostTabId: string }, tab: PluginTab, at: SessionCtx): Promise<void> {
+  const ed = at.editors;
+  const group = ed.editors.groups.find((g) => g.id === loc.groupId);
+  const focus = at === activeCtx.value && ed.editors.activeGroupId === loc.groupId && group?.activeTabId === loc.hostTabId && loc.holder.activeTabId === loc.tab.id;
+  const done = at.decks.replaceCard(loc.groupId, loc.hostTabId, loc.tab.id, tab);
+  if (focus) ed.setActiveCard(loc.groupId, loc.hostTabId, tab.id);
+  await done;
+}
+
+interface Staged {
+  tab: PluginTab;
+  at: SessionCtx;
+  /** 대상 card 의 deck 과 card id — 취소 알림(card.removed cancelled)에 싣는다 */
+  deck: string;
+  replacing: string;
+}
+/** 대상 탭(raw) → 숨긴 교체 card. 그리기용(stagedTabs, 반응형)과 나머지(staged)를 나눈다 — SessionCtx 를 반응형으로 감싸지 않게 */
+const staged = new Map<Tab, Staged>();
+const stagedTabs = reactive(new Map<Tab, PluginTab>());
+
+/** 그 탭을 대상으로 숨긴 채 준비 중인 교체 card (TabBody 가 대상 옆에 숨긴 채 그린다) */
+export function stagedOf(target: Tab): PluginTab | undefined {
+  return stagedTabs.get(toRaw(target));
+}
+
+function targetOfStaged(tab: Tab): Tab | undefined {
+  const raw = toRaw(tab);
+  for (const [target, s] of staged) if (s.tab === raw) return target;
+  return undefined;
+}
+
+/** 숨긴 교체 card 를 끝낸다 — card.removed cancelled */
+function endStaged(target: Tab): void {
+  const s = staged.get(target);
+  if (s === undefined) return;
+  staged.delete(target);
+  stagedTabs.delete(target);
+  s.at.decks.endStaged(s.tab, s.deck, s.replacing);
+}
+
+/** ctx 의 교체 멤버 (PluginView ctxFor) — tab 이 없으면(사이드바) 숨긴 card 가 아니고 무동작 */
+export function replaceCtx(tab: PluginTab | undefined): Pick<PluginViewCtx, 'staged' | 'commitReplace' | 'cancelReplace' | 'cancelStaged'> {
+  return {
+    staged: tab !== undefined && targetOfStaged(tab) !== undefined,
+    commitReplace() {
+      const target = tab && targetOfStaged(tab);
+      const s = target && staged.get(target);
+      if (target === undefined || s === undefined) throw new Error('숨긴 교체 카드가 아니다');
+      const loc = findTab(target.id, s.at.editors.editors.groups);
+      if (loc === null || toRaw(loc.tab) !== target || loc.hostTabId === undefined) throw new Error('교체 대상 카드가 사라졌다');
+      staged.delete(target);
+      stagedTabs.delete(target);
+      void replaceAt(loc as TabLoc & { hostTabId: string }, s.tab, s.at).catch((e: unknown) => notify('error', `Replace card: ${errText(e)}`));
+    },
+    cancelReplace() {
+      const target = tab && targetOfStaged(tab);
+      if (target !== undefined) endStaged(target);
+    },
+    cancelStaged() {
+      if (tab) endStaged(toRaw(tab));
+    },
+  };
 }
 
 /** files glob 이 맞는 뷰로 path 를 연다 (탭, state {path}, key path) — editors.openFile 의 훅이자 api.views.openFor */
@@ -420,6 +524,17 @@ function ensureHooked(): void {
     }
   });
   watch(() => activeMachine(), leaveHiddenViewlet);
+  // 대상 card 가 그 세션의 자리에서 사라지면(닫힘·deck 숨김) 숨긴 교체 card 도 끝난다
+  // 반응형 Map 의 키는 감싼 값으로 나온다 — staged(일반 Map)는 raw 로 찾는다
+  watch(() => [...stagedTabs.keys()].map((k) => toRaw(k)).filter((target) => {
+    const s = staged.get(target);
+    return s === undefined || toRaw(findTab(target.id, s.at.editors.editors.groups)?.tab) !== target;
+  }), (gone) => {
+    for (const target of gone) endStaged(target);
+  });
+  // 창이 내려가면(닫기·새로고침) 숨긴 card 는 돌아오지 않는다 — 데몬은 주인 없는 owned 서비스를 치우지 않아 여기서 release 를 보낸다.
+  // ponytail: 내려가는 창의 마지막 전송이라 닿지 않을 수 있다
+  if (typeof window !== 'undefined') window.addEventListener('pagehide', () => { for (const target of [...staged.keys()]) endStaged(target); });
 }
 
 // ---- api 조립 (plugin.ts createApi)
@@ -444,8 +559,9 @@ export function createViewsApi(rec: PluginRecord): PluginViews {
     // 탭·카드를 그 머신의 세션들에서 찾아 그 자리에서 활성화한다 — near 로 연 뒤 같은 key 로 다시 여는 활성화가 다른 세션에 사본을 만들지
     // 않게. ui 인스턴스는 대상 세션에서만 찾는다
     open(id, state, opts) {
-      const ref = opts?.opener ?? opts?.near;
+      const ref = opts?.replace ?? opts?.opener ?? opts?.near;
       const near = ref !== undefined ? sessionWithOpener(ref) : null;
+      if (opts?.replace !== undefined && (near === null || !inScope(rec.key, near))) throw new Error(`없는 카드: ${opts.replace}`);
       const at = near !== null && inScope(rec.key, near) ? near : sessionFor(rec);
       const others = rec.type === 'workspace' ? scopeSessions(rec.key).filter((c) => c !== at) : [];
       openView(rec.id, id, state, opts, at, others);

@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { isMarkdown, isPdf, type Doc, type TabHolder } from '../../model/editors';
 import { remoteHost, sessionsKind } from '../../model/sessions';
+import { stagedOf } from '../../model/pluginViews';
 import { useSessionScope } from './sessionScope';
 import { canOpenExternally, openExternally } from '../../model/linked';
 import { downloadNow } from '../../model/downloads';
@@ -28,6 +29,12 @@ const sessionCtx = useSessionScope().ctx;
 const { editors, openHex } = sessionCtx.editors;
 
 const activeTab = computed(() => props.holder.tabs.find((t) => t.id === props.holder.activeTabId) ?? null);
+/** 그리는 탭 — 목록의 탭과, 숨긴 교체 card 는 그 대상 바로 뒤에 (ticket plugin-card-replace). 활성이 될 수 없어 숨은 채 돈다. 확정하면
+ *  대상 자리에 들어가 순서가 그대로라 Vue 가 DOM 을 옮기지 않는다 — iframe 이 다시 로드되지 않는다 */
+const rendered = computed(() => props.holder.tabs.flatMap((t) => {
+  const s = stagedOf(t);
+  return s ? [t, s] : [t];
+}));
 /** holder 가 그룹인가(아니면 덱·탭의 카드 목록) — 플러그인 뷰의 자리 종류 */
 const isGroup = computed(() => editors.groups.some((g) => g === props.holder));
 
@@ -109,7 +116,7 @@ const downloadLabel = computed(() => {
   <div class="tab-body">
   <!-- URL·preview 탭은 목록의 모든 해당 탭을 마운트한 채 v-show 로 활성 것만 보인다 — v-if 로 갈아 끼우면 탭을 오갈
        때마다 iframe 이 파괴되어 페이지를 처음부터 다시 로드한다 (browser-tab-iframe, tab-switch-view-reload) -->
-  <template v-for="t in holder.tabs" :key="t.id">
+  <template v-for="t in rendered" :key="t.id">
     <UrlView v-if="t.kind === 'url'" v-show="t.id === holder.activeTabId" :group-id="groupId" :tab-id="t.id" :url="t.url" :proxy="t.proxy" @focus="emit('focus')" />
     <MarkdownPreview v-else-if="t.kind === 'preview' && isMarkdown(t.path)" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
     <HtmlPreview v-else-if="t.kind === 'preview'" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />

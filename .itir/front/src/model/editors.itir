@@ -186,6 +186,7 @@ export fn moveCards(groupId, hostTabId, cardIds, target?, to?) {
 export fn closeCard(groupId, hostTabId, cardId, force?) {
   role: 카드 닫기 (목록 ×·셸 종료·삭제) — closeTab 과 같은 확인 규칙(closeIn 공유). 덱 탭은 마지막 카드가 닫히면 탭이 사라지고(closeTab force) 남으면 제목만 다시(refreshDeckTitle), 보통 탭은 마지막 카드가 닫히면 cards 가 사라진다
 }
+// card 교체 (ticket plugin-card-replace) — createEditors 의 swapCard(groupId, hostTabId, oldId, card) -> Card? 는 덱의 oldId 자리에 card 를 넣는다. 보이던 card 면 card 가 보이고, card 수가 그대로라 single 덱은 single 로 남는다. 옛 card 는 정리 없이 빠지고 이벤트도 없다 (정리·보관소는 decks.replaceCard). 활성 세션 shim 은 두지 않는다
 export fn insertTab(tab) {
   role: 문서 없는 탭(플러그인 뷰)을 열기 자리(openTarget·openIndex)에 끼우고 활성화 — 같은 id 가 그 그룹에 있으면 활성화만 (ticket plugin-views)
 }

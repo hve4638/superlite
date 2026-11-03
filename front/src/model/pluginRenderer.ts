@@ -274,7 +274,7 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
   put(m, 'services', ctx.services, ['start', 'stop', 'list', 'send', 'connect', 'open', 'onMessage']);
   putFolder(m, ctx.folder);
   m.set('platform', loose(ctx.platform));
-  for (const n of ['setState', 'setTitle', 'setIcon', 'setBadge'] as const) m.set(n, loose(ctx[n], ctx));
+  for (const n of ['setState', 'setTitle', 'setIcon', 'setBadge', 'commitReplace', 'cancelReplace', 'cancelStaged'] as const) m.set(n, loose(ctx[n], ctx));
   if (ctx.shared !== null) put(m, 'shared', ctx.shared, ['get', 'all', 'set', 'on']);
   m.set('notify', (severity, message, action, opts) => notifyFromPlugin(rec.id, severity as never, String(message), action as never, opts as never));
   m.set('main.call', (iface, method, ...args) => mainCall(rec, iface, method, args));
@@ -289,7 +289,7 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
   const frame = new PluginFrame({
     kind: 'view', entry, code, calls: m,
     // state 는 탭의 반응형 값이라 그대로는 복제되지 않는다 — JSON 값이 계약이다
-    values: () => ({ slot: ctx.slot, tabId: ctx.tabId, card: ctx.card, state: JSON.parse(JSON.stringify(state() ?? null)) as unknown, shared: ctx.shared === null ? null : {}, folder: { path: ctx.folder.path } }),
+    values: () => ({ slot: ctx.slot, tabId: ctx.tabId, card: ctx.card, staged: ctx.staged, state: JSON.parse(JSON.stringify(state() ?? null)) as unknown, shared: ctx.shared === null ? null : {}, folder: { path: ctx.folder.path } }),
     chords: keybindingChords(), priority: priorityChords(), codeKeys: CODE_KEYS,
     onKey: (k) => runKeybinding(k),
     onFocus,

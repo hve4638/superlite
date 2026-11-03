@@ -2,7 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { PluginViewCtx, PluginViewDef, ViewSlot } from '../../../../plugin-api';
 import type { PluginTab } from '../../model/editors';
-import { missingOnRemote, missingViewNote, viewDef } from '../../model/pluginViews';
+import { missingOnRemote, missingViewNote, replaceCtx, viewDef } from '../../model/pluginViews';
 import { frameEntry, openFrameView } from '../../model/pluginRenderer';
 import type { PluginFrame } from '../../model/pluginFrame';
 import { activeMachine, copyToRemote, machineOf, viewSessionApi } from '../../model/plugin';
@@ -62,6 +62,7 @@ function ctxFor(): PluginViewCtx {
     tabId: tab?.id ?? null,
     card: tab ? (decks?.sidOf(tab) ?? tab.id) : null,
     shared: tab && decks ? decks.sharedFor(tab) : null,
+    ...replaceCtx(tab),
     state: tab?.state,
     setState(state) {
       if (!tab) return;

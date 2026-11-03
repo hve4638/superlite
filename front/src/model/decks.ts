@@ -19,7 +19,7 @@ import { emitEvent } from './pluginBus';
 import { ctx } from './ctx';
 import { errText, notify } from './notifications';
 
-export type CardRemoveReason = 'close' | 'deck-close' | 'cleanup' | 'exited';
+export type CardRemoveReason = 'close' | 'deck-close' | 'cleanup' | 'exited' | 'replaced' | 'cancelled';
 
 /** card 제거 알림 — card 는 창과 무관한 id(서비스 owner: 보존 card 는 보관소 id·터미널은 tmux 세션 id, 비보존은 탭 id), deck 은 보관소
  *  열쇠(비보존 card 만 든 덱은 덱 탭 id). preserved 면 데몬이 이미 owned 서비스를 release 했다 */
@@ -29,6 +29,8 @@ export interface CardRemoved {
   cardKind: string;
   pluginId?: string;
   reason: CardRemoveReason;
+  /** cancelled — 끝난 숨긴 교체 card 의 대상 card id (ticket plugin-card-replace) */
+  replacing?: string;
   preserved: boolean;
 }
 
@@ -51,6 +53,11 @@ export interface SharedState {
 }
 
 type Place = { groupId: number; tab: DeckTab };
+
+/** 보존 플러그인 card 의 보관소 id — 프런트가 만든다 (보관소 알림이 등록 응답보다 먼저 와도 같은 card 로 알아보게) */
+export function freshCardId(): string {
+  return `c${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+}
 
 export function createDecks(
   backend: ThinBackend,
@@ -132,6 +139,7 @@ export function createDecks(
       const card = store.cards.get(ev.card);
       store.cards.delete(ev.card);
       moving.delete(ev.card);
+      replaced.delete(ev.card);
       sharedLocal.delete(ev.card);
       for (const p of places()) for (const c of [...p.tab.cards.tabs]) if (sidOf(c) === ev.card) dropCard(p, c);
       if (ev.reason !== 'unpreserve') {
@@ -241,7 +249,17 @@ export function createDecks(
       return;
     }
     // 다른 deck 으로 옮기는 중인 card 는 알림이 올 때까지 옛 deck 의 자리에 다시 붙이지 않는다
-    for (const id of want) if (!p.tab.cards.tabs.some((c) => sidOf(c) === id) && (moving.get(id) ?? key) === key) addFromStore(p, id);
+    for (const id of want) {
+      if (p.tab.cards.tabs.some((c) => sidOf(c) === id) || (moving.get(id) ?? key) !== key || replaced.has(id)) continue;
+      // 다른 자리가 교체로 등록한 card 는 그 대상 자리에 (replaceCard — desc.replaces)
+      const rep = store.cards.get(id)?.desc.replaces;
+      const old = typeof rep === 'string' ? p.tab.cards.tabs.find((c) => sidOf(c) === rep) : undefined;
+      const tab = old !== undefined ? pluginTabFromStore(id) : null;
+      if (old !== undefined && tab !== null && editorsM.swapCard(p.groupId, p.tab.id, old.id, tab) !== null) {
+        replaced.add(rep as string);
+        if (old.kind === 'terminal') termsM.disposeTerminal(old.term);
+      } else addFromStore(p, id);
+    }
     reorder(p.tab, want);
     // 이름·multi·연동 (와이어 v36) — 보존 card 의 표시 이름은 보관소 것. multi·unlinked 는 켜기만 (일방향)
     p.tab.deckName = deck.name;
@@ -259,6 +277,8 @@ export function createDecks(
   /** 이 세션이 다른 deck 으로 옮기는 중인 card id → 목적 deck 열쇠 ('' = 열쇠를 받는 중). 그 deck 으로 옮겨졌다는 card 알림이 올 때
    *  내린다 — 그 사이의 맞추기가 목적 자리에서 빼거나 옛 deck 의 자리에 다시 붙이지 않게 (다른 사유의 card 알림에는 내리지 않는다) */
   const moving = new Map<string, string>();
+  /** 교체로 자리에서 빠진 보존 card id — 'replaced' 제거 알림이 올 때까지 맞추기가 다시 붙이지 않게 (ticket plugin-card-replace) */
+  const replaced = new Set<string>();
 
   function alive(p: Place): boolean {
     return editorsM.editors.groups.some((g) => g.tabs.includes(p.tab));
@@ -272,17 +292,21 @@ export function createDecks(
       if (termsM.storeOn()) termsM.attachCard(id, { groupId: p.groupId, host: p.tab.id, quiet: true });
       return;
     }
-    if (c.kind === 'plugin' && typeof c.desc.pluginId === 'string' && typeof c.desc.viewId === 'string') {
-      const key = typeof c.desc.key === 'string' ? c.desc.key : undefined;
-      const tab: PluginTab = {
-        kind: 'plugin', id: `plugin:${c.desc.pluginId}/${c.desc.viewId}${key !== undefined ? `:${key}` : ''}`, path: '',
-        name: typeof c.desc.title === 'string' ? c.desc.title : c.desc.viewId, dirty: false, preview: false,
-        pluginId: c.desc.pluginId, viewId: c.desc.viewId, preserve: true, card: id,
-        ...(c.desc.state !== undefined ? { state: c.desc.state } : {}), ...(typeof c.desc.icon === 'string' ? { icon: c.desc.icon } : {}),
-      };
-      editorsM.addCard(p.tab.id, tab, { groupId: p.groupId, quiet: true });
-    }
+    const tab = pluginTabFromStore(id);
+    if (tab !== null) editorsM.addCard(p.tab.id, tab, { groupId: p.groupId, quiet: true });
     // 그 밖의 종류(file·url — 보존 켜기 후속)는 아직 만들 줄 모른다
+  }
+  /** 보관소의 플러그인 card 로 탭을 만든다 — 플러그인 card 가 아니면 null */
+  function pluginTabFromStore(id: string): PluginTab | null {
+    const c = store.cards.get(id);
+    if (c?.kind !== 'plugin' || typeof c.desc.pluginId !== 'string' || typeof c.desc.viewId !== 'string') return null;
+    const key = typeof c.desc.key === 'string' ? c.desc.key : undefined;
+    return {
+      kind: 'plugin', id: `plugin:${c.desc.pluginId}/${c.desc.viewId}${key !== undefined ? `:${key}` : ''}`, path: '',
+      name: typeof c.desc.title === 'string' ? c.desc.title : c.desc.viewId, dirty: false, preview: false,
+      pluginId: c.desc.pluginId, viewId: c.desc.viewId, preserve: true, card: id,
+      ...(c.desc.state !== undefined ? { state: c.desc.state } : {}), ...(typeof c.desc.icon === 'string' ? { icon: c.desc.icon } : {}),
+    };
   }
 
   /** 보존 card 를 보관소 순서로 — 비보존 card 는 바로 앞 보존 card 에 붙어 따라간다 (앞에 보존 card 가 없으면 맨 앞) */
@@ -400,14 +424,17 @@ export function createDecks(
    *  알림이 응답보다 먼저 와도 맞추기가 같은 card 로 알아본다. 뷰 key 는 탭 id(pluginTabId 꼴)의 꼬리 */
   function preservePluginCard(p: Place, card: PluginTab): void {
     if (!store.live || !backend.storeCardAdd) return;
-    const id = `c${Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    const id = freshCardId();
     card.card = id;
+    void register(p, card, id, 'plugin', pluginDesc(card)).catch((e: unknown) => notify('error', `Register card: ${errText(e)}`));
+  }
+  function pluginDesc(card: PluginTab): Record<string, unknown> {
     const base = `plugin:${card.pluginId}/${card.viewId}`;
     const key = card.id.length > base.length ? card.id.slice(base.length + 1) : undefined;
-    void register(p, card, id, 'plugin', {
+    return {
       pluginId: card.pluginId, viewId: card.viewId, title: card.name,
       ...(key !== undefined ? { key } : {}), ...(card.state !== undefined ? { state: card.state } : {}), ...(card.icon !== undefined ? { icon: card.icon } : {}),
-    }).catch((e: unknown) => notify('error', `Register card: ${errText(e)}`));
+    };
   }
   /** 보존 플러그인 card 의 state·제목을 보관소 desc 에 (ctx.setState·setTitle) — Sessions 뷰로 다시 열거나 다른 자리에서 붙여도 마지막
    *  값으로 선다. desc 는 통째로 교체되어 합쳐 보낸다. ponytail: 등록 응답 전의 바꿈은 등록 desc 에 실린 값까지만 남는다 */
@@ -562,6 +589,42 @@ export function createDecks(
     }
   }
 
+  // ---- 교체 (ticket plugin-card-replace, 사용자 확정 2026-11-02) — views.open replace·숨긴 교체 card 의 확정
+
+  /** 덱의 oldId 자리에 플러그인 card 를 넣고 옛 card 를 끝낸다 — 같은 자리·순서, 보이던 card 면 새 card 가 보인다(editors.swapCard). 새 card 가
+   *  보존이면 desc.replaces 를 실어 등록한 뒤 옛 보존 card 를 'replaced' 로 제거한다: 다른 자리는 등록 알림을 받아 옛 card 자리에서 바꾸고
+   *  (syncPlace), 데몬이 옛 card 의 tmux 세션·owned 서비스를 끝낸다. 옛 card 가 비보존이면 이 프런트가 끝낸다 — 터미널은 tmux 세션 종료,
+   *  그 밖은 card.removed 'replaced'(services 훅이 release). 덱이 아니거나 oldId 가 없으면 throw */
+  async function replaceCard(groupId: number, hostTabId: string, oldId: string, card: PluginTab): Promise<void> {
+    const host = editorsM.hostOf(hostTabId, groupId)?.tab;
+    const old = host?.kind === 'deck' ? host.cards.tabs.find((c) => c.id === oldId) : undefined;
+    if (host?.kind !== 'deck' || old === undefined) throw new Error(`없는 카드: ${oldId}`);
+    const oldSid = sidOf(old);
+    const storeOld = store.live && oldSid !== undefined && preserved(old) && store.cards.has(oldSid) ? oldSid : undefined;
+    const tmux = old.kind === 'terminal' ? termsM.tmuxIdOf(old.term) : undefined;
+    if (storeOld !== undefined) replaced.add(storeOld);
+    const placed = editorsM.swapCard(groupId, host.id, oldId, card) as PluginTab;
+    if (old.kind === 'terminal') termsM.disposeTerminal(old.term);
+    if (placed.preserve === true && store.live && backend.storeCardAdd) {
+      placed.card ??= freshCardId();
+      await register({ groupId, tab: host }, placed, placed.card, 'plugin', { ...pluginDesc(placed), ...(storeOld !== undefined ? { replaces: storeOld } : {}) })
+        .catch((e: unknown) => notify('error', `Register card: ${errText(e)}`));
+    }
+    if (storeOld !== undefined) {
+      await backend.storeCardRemove!(storeOld, 'replaced').catch((e: unknown) => notify('error', `Remove card: ${errText(e)}`));
+    } else if (old.kind === 'terminal') {
+      if (tmux !== undefined) await backend.killTerminal?.(tmux).catch((e: unknown) => notify('error', `Kill terminal: ${errText(e)}`));
+    } else {
+      emitLocal(old, host.key ?? host.id, 'replaced');
+    }
+  }
+
+  /** 숨긴 교체 card 가 확정 없이 끝났다 — card.removed 'cancelled' (owned 서비스는 services 훅이 release). deck 은 대상 card 의 자리 */
+  function endStaged(card: PluginTab, deck: string, replacing: string): void {
+    sharedLocal.delete(card.card ?? card.id);
+    emitRemoved({ card: card.card ?? card.id, deck, cardKind: 'plugin', pluginId: card.pluginId, reason: 'cancelled', replacing, preserved: false });
+  }
+
   /** 보관소 deck 을 이 창에 연다 (Sessions 뷰) — 이미 열린 자리가 있으면 그 자리로(newPlace 면 오른쪽 새 그룹에 자리 하나 더). focus 는
    *  보일 card 의 보관소 id */
   function openDeck(key: string, opts: { focus?: string; newPlace?: boolean } = {}): void {
@@ -683,7 +746,7 @@ export function createDecks(
   }
 
   return {
-    store, load, places, sidOf, preserved, removeCard, closeDeck, openDeck, updatePluginDesc, sharedFor,
+    store, load, places, sidOf, preserved, removeCard, closeDeck, openDeck, updatePluginDesc, sharedFor, replaceCard, endStaged,
     deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard,
   };
 }

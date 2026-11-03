@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import type { DeckTab, EditorGroup, SplitSide } from '../../model/editors';
 import { cardBarShown } from '../../model/editors';
 import { deferOpenUntilMirror, requestTabsMove } from '../../model/sessions';
+import { stagedOf } from '../../model/pluginViews';
 import { useSessionScope } from './sessionScope';
 import { editorDrag, endEditorDrag, foreignDrag, isForeignDrag, readForeignDrop, tabDragCard } from './tabDnd';
 import TabBar from './TabBar.vue';
@@ -109,7 +110,7 @@ const cardActive = computed(() => deck.value !== null);
 // iframe 이 파괴되어 처음부터 다시 로드된다 (agent-plugin-card, 사용자 2026-10-04). ponytail: 그 덱의 다른 카드(monaco·터미널)도
 // 숨은 채 살아 있다, 무거우면 iframe 카드만 따로 들어 올리는 층으로
 const keptDecks = computed(() =>
-  props.group.tabs.filter((t): t is DeckTab => t.kind === 'deck' && (t === deck.value || t.cards.tabs.some((c) => c.kind === 'url' || c.kind === 'plugin'))),
+  props.group.tabs.filter((t): t is DeckTab => t.kind === 'deck' && (t === deck.value || t.cards.tabs.some((c) => c.kind === 'url' || c.kind === 'plugin' || stagedOf(c) !== undefined))),
 );
 // card 바가 받는 끌기(탭 바의 card 한 장짜리 탭·탐색기 파일·폴더)면 drop-layer 가 card 바를 덮지 않는다 — card 바 위는 card 넣기,
 // 분할 존은 card 바 왼쪽 본문의 가장자리 (ticket deck-card-drag-add, 사용자 결정 2026-10-15). 받지 않는 끌기(card 가 여럿인 덱 탭·

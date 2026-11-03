@@ -392,7 +392,7 @@ export type StoreDeck
 export type StoreCard
 // storeSnapshot 결과 {rev, decks, cards, open}
 export type StoreSnapshot
-// card 제거 사유 close·deck-close·exited·unpreserve
+// card 제거 사유 close·deck-close·exited·unpreserve·replaced (replaced — 프런트의 card 교체, 와이어 v51, ticket plugin-card-replace. 데몬은 사유를 그대로 방송하고 unpreserve 가 아니라 tmux 세션을 끝낸다)
 export type StoreRemoveReason
 // 상태 보관소 이벤트 — type 으로 가른다: deck·card·cardRemoved·open·state·resync
 export type StoreEvent

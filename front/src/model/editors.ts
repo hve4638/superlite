@@ -1043,6 +1043,21 @@ export function createEditors(backend: ThinBackend) {
     else refreshDeckTitle(found.tab);
   }
 
+  /** card 교체 (ticket plugin-card-replace) — 덱의 oldId 자리에 card 를 넣는다. 보이던 card 면 card 가 보인다. card 수가 그대로라 single
+   *  덱은 single 로 남는다. 옛 card 는 정리 없이 빠진다 (터미널 detach·서비스·보관소는 model/decks.replaceCard). 이벤트는 내지 않는다.
+   *  덱 안에 넣은 card(반응형)를 돌려준다 — 덱이 아니거나 oldId 가 없으면 null */
+  function swapCard(groupId: number, hostTabId: string, oldId: string, card: Card): Card | null {
+    const found = hostOf(hostTabId, groupId);
+    if (found?.tab.kind !== 'deck') return null;
+    const cards = found.tab.cards;
+    const i = cards.tabs.findIndex((c) => c.id === oldId);
+    if (i < 0) return null;
+    cards.tabs.splice(i, 1, card);
+    if (cards.activeTabId === oldId) cards.activeTabId = card.id;
+    refreshDeckTitle(found.tab);
+    return cards.tabs[i]!;
+  }
+
   /** 활성 탭이 덱이면 그 활성 카드, 아니면 활성 탭 — 실제로 본문에 보이는 것 (statusbar·저장·terminal 의 포커스 이력이 본다) */
   function activeLeaf(): Tab | null {
     const t = activeTab();
@@ -2498,7 +2513,7 @@ export function createEditors(backend: ThinBackend) {
     reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, indentOf,
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
     openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
-    addCard, attachCards, setActiveCard, moveCards, closeCard, pathCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
+    addCard, attachCards, setActiveCard, moveCards, closeCard, swapCard, pathCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
     renameDeck, renameCard, applyDeckMeta, locate, openCardsDeck, onCardEvent,
   };
 }

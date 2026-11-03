@@ -344,8 +344,9 @@ export interface StoreSnapshot {
 }
 
 /** card 제거 사유 — close(card x)·deck-close(Ctrl+x)·exited(감싼 프로세스가 스스로 끝남 — 데몬이 낸다)·unpreserve(보존 끄기 —
- *  cardRemoved 가 나가지 않고 터미널 세션도 끝내지 않는다) */
-export type StoreRemoveReason = 'close' | 'deck-close' | 'exited' | 'unpreserve';
+ *  cardRemoved 가 나가지 않고 터미널 세션도 끝내지 않는다)·replaced(프런트의 card 교체 — 데몬은 close 와 같게 처리하고 사유를 그대로
+ *  방송한다, 와이어 v51, ticket plugin-card-replace) */
+export type StoreRemoveReason = 'close' | 'deck-close' | 'exited' | 'unpreserve' | 'replaced';
 
 /** 상태 보관소 이벤트 (와이어 v34 `store`) — 같은 root 의 모든 프런트에 온다 (요청한 프런트 포함, 응답과의 순서는 계약이 아니다).
  *  deck·card·cardRemoved 의 rev 는 알림 하나마다 1 씩 오른다 — 건너뛰면 storeSnapshot 을 다시 받는다. open 은 rev 를 올리지 않고

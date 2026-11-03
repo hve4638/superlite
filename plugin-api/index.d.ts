@@ -356,6 +356,14 @@ export interface PluginViewCtx {
    *  card 가 제거되면 지워진다. 비보존 card 는 그 창 안 메모리라 창이 닫히면 사라진다 — 복원해야 할 값은 setState 에 둔다. value null 은
    *  삭제, JSON 값만. 사이드바는 null */
   shared: SharedState | null;
+  /** 이 card 가 숨긴 채 준비하는 교체 card 로 열렸는가 (OpenViewOpts.staged) — 열릴 때의 값이라 확정한 뒤에도 바뀌지 않는다 */
+  staged: boolean;
+  /** 숨긴 교체 card 의 확정 — 대상 card 자리에 나타나고 대상 card 는 'replaced' 로 끝난다. 숨긴 card 가 아니거나 대상이 사라졌으면 throw */
+  commitReplace(): void;
+  /** 숨긴 교체 card 의 취소 — 이 card 만 'cancelled' 로 끝나고 대상 card 는 그대로다. 숨긴 card 가 아니면 무동작 */
+  cancelReplace(): void;
+  /** 이 card 를 대상으로 준비 중인 숨긴 교체 card 를 끝낸다 ('cancelled') — 정해 둔 시간 안에 확정되지 않을 때 대상 card 가 부른다. 없으면 무동작 */
+  cancelStaged(): void;
 }
 
 /** PluginViewCtx.shared — card 단위 공유 state */
@@ -404,6 +412,16 @@ export interface OpenViewOpts {
    *  닫아도 남는다 (Sessions 뷰에서 다시 연다). 화면은 보관하지 않는다 — card.hidden·card.shown 을 듣고 다시 그린다. 제거는 사용자의
    *  card x·deck Ctrl+x 뿐이다 */
   preserve?: boolean;
+  /** as:'card' — 교체 (ticket plugin-card-replace): 이 card 를 대상 card 의 자리(같은 덱·같은 순서)에 넣고 대상 card 를 끝낸다. 대상은 opener 와
+   *  같은 꼴 — 터미널 card 의 tmux id(동사 run 이 받은 VerbContext.tmux) 또는 이 플러그인의 card 의 PluginViewCtx.tabId. 그 밖(다른
+   *  플러그인의 card·서비스 card 안의 셸·덱 밖의 탭·숨긴 deck)은 throw. 대상이 보이던 card 면 새 card 가 보이고(다른 창의 같은 deck 도),
+   *  card 수가 그대로라 single 덱은 single 로 남는다. 대상 card 는 닫을 때와 같게 끝난다 — 터미널은 tmux 세션 종료(확인창 없음), owned
+   *  서비스는 release — 그리고 card.removed reason 'replaced' 가 난다. 대상과 같은 id(같은 view·key)는 throw. deck·opener·end·focus 는 무시 */
+  replace?: string;
+  /** replace 와 함께 — 지연 교체: 새 card 를 숨긴 채 띄우고(화면·card 목록에 없다, 보관소 등록 없음) 대상 card 는 그대로 둔다. 새 card 가
+   *  ctx.commitReplace() 로 확정하면 그때 교체가 일어나고, ctx.cancelReplace()·대상 card 의 ctx.cancelStaged()·대상 card 가 사라짐(닫힘·deck
+   *  숨김·창 새로고침)이면 새 card 만 card.removed reason 'cancelled'(replacing = 대상 card id)로 끝난다. 대상 하나에 하나만 — 이미 있으면 throw */
+  staged?: boolean;
 }
 
 export interface PluginViews {
@@ -599,8 +617,9 @@ export type PluginEvent =
   | { kind: 'app.stopped'; id: string }
   /** card 제거 (ticket deck-card-model) — card 는 창과 무관한 id(서비스 owner), deck 은 보관소 deck 열쇠(보존 card 가 없는 deck 은 덱 탭
    *  id). reason: close(card x)·deck-close(deck Ctrl+x)·cleanup(deck 을 x 로 닫아 그 자리의 비보존 card 가 사라짐)·exited(card 가 감싼
-   *  프로세스 — 터미널의 tmux 세션 등 — 가 스스로 끝남) */
-  | { kind: 'card.removed'; card: string; deck: string; cardKind: string; pluginId?: string; reason: 'close' | 'deck-close' | 'cleanup' | 'exited' }
+   *  프로세스 — 터미널의 tmux 세션 등 — 가 스스로 끝남)·replaced(views.open replace 로 다른 card 가 그 자리에 들어옴, 와이어 v51)·cancelled(숨긴 교체
+   *  card 가 확정 없이 끝남 — replacing 은 그 교체의 대상 card id, 대상 card 가 ctx.card 와 견주어 알아챈다) */
+  | { kind: 'card.removed'; card: string; deck: string; cardKind: string; pluginId?: string; reason: 'close' | 'deck-close' | 'cleanup' | 'exited' | 'replaced' | 'cancelled'; replacing?: string }
   /** 보존 card 의 deck 이 어느 창·탭에도 열려 있지 않게 됨 / 다시 열림 — superlite 는 화면을 보관하지 않는다 */
   | { kind: 'card.hidden'; card: string; deck: string; cardKind: string; pluginId?: string }
   | { kind: 'card.shown'; card: string; deck: string; cardKind: string; pluginId?: string };
@@ -874,6 +893,10 @@ export interface ViewCtx {
   setIcon(codicon: string): Promise<void>;
   setBadge(badge: string | number | null): Promise<void>;
   shared: Async<SharedState> | null;
+  staged: boolean;
+  commitReplace(): Promise<void>;
+  cancelReplace(): Promise<void>;
+  cancelStaged(): Promise<void>;
   notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): Promise<void>;
   main: { call<T = unknown>(name: string, method: string, ...args: unknown[]): Promise<T> };
   /** renderer 에 메시지 (RendererApi.views.onMessage) — renderer 가 없으면 버려진다 */
