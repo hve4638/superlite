@@ -151,7 +151,7 @@ enum Direct {
 }
 
 async fn direct(host: &str, dir: &str, dist: &Dist, tx: &Sender<String>) -> Direct {
-    let mut child = match rplugins::remote(host, None).and_then(|mut c| c.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))) {
+    let mut child = match rplugins::remote(host, None).await {
         Ok(c) => c,
         Err(e) => return Direct::Fail(e),
     };
@@ -173,14 +173,14 @@ async fn direct(host: &str, dir: &str, dist: &Dist, tx: &Sender<String>) -> Dire
             total = num(t).map_or(serde_json::Value::Null, serde_json::Value::from);
         } else if let Some(p) = l.strip_prefix("P ") {
             if send(tx, json!({ "phase": "download", "done": num(p).unwrap_or(0), "total": total })).await.is_err() {
-                let _ = child.kill().await;
+                drop(child);
                 return Direct::Fail("요청이 끊겨 중단했다".into());
             }
         }
     }
     let status = match child.wait().await {
         Ok(s) => s,
-        Err(e) => return Direct::Fail(e.to_string()),
+        Err(e) => return Direct::Fail(e),
     };
     let stderr = err_task.await.unwrap_or_default();
     match status.code() {
@@ -216,7 +216,7 @@ async fn forward(host: &str, dir: &str, dist: &Dist, tx: &Sender<String>) -> Res
         fetch::download(&fetch::client()?, &dist.url, &a, tx).await?;
         verify_off(&a, dist.sha256).await?;
         let total = std::fs::metadata(&a).map_err(|e| e.to_string())?.len();
-        let mut child = rplugins::remote(host, Some(&upload_script(dir, &dist.name)))?.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
+        let mut child = rplugins::remote(host, Some(&upload_script(dir, &dist.name))).await?;
         let mut si = child.stdin.take().unwrap();
         let mut f = tokio::fs::File::open(&a).await.map_err(|e| e.to_string())?;
         let (mut buf, mut done, mut sent) = (vec![0u8; 1 << 16], 0u64, 0u64);
@@ -237,7 +237,7 @@ async fn forward(host: &str, dir: &str, dist: &Dist, tx: &Sender<String>) -> Res
         }
         let _ = si.shutdown().await;
         drop(si);
-        let out = rplugins::conn(host, child.wait_with_output().await.map_err(|e| e.to_string())?)?;
+        let out = rplugins::conn(host, child.wait_with_output().await?)?;
         if !out.status.success() {
             return Err(format!("원격 node 설치 실패: {}", rplugins::failed(&out)));
         }

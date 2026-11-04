@@ -23,7 +23,7 @@ export fn fnv64(data) -> u64 {
   role: FNV-1a 64 — build_id·원격 배치 디렉터리 키. 비적대적 용도라 충분, 의존성 없음
 }
 export fn ipc_dir() -> PathBuf {
-  role: (unix) 0700 전용 IPC 디렉터리 <runtime>/<SLUG>-<user> — 데몬 소켓·락·pid 와 relay 의 ssh ControlMaster 소켓이 산다. /tmp fallback 의 권한 이상은 assert 로 죽는다 (소켓 하이재킹 방지). SUPERLITE_SOCK 우회 시 그 파일의 디렉터리
+  role: (unix) 0700 전용 IPC 디렉터리 <runtime>/<SLUG>-<user> — 데몬 소켓·락·pid 가 산다. /tmp fallback 의 권한 이상은 assert 로 죽는다 (소켓 하이재킹 방지). SUPERLITE_SOCK 우회 시 그 파일의 디렉터리
 }
 export fn statestore_path() -> PathBuf {
   role: 상태 보관소 IPC 주소 (ticket card-ledger-daemon, 사용자 결정 2026-09-30) — 본 데몬과 달리 빌드로 갈리지 않는 채널별 고정 주소라 옛·새 빌드의 본 데몬이 모두 이 하나에 붙는다. 이름은 SLUG 가 아니라 TMUX_SERVER 에서 파생 (채널 미지정 빌드의 SLUG 는 stable 과 같아 워커 데모가 사용자 보관소에 붙는다). unix 는 ipc_dir 밑 statestore-<TMUX_SERVER>.sock (SUPERLITE_SOCK 우회면 그 폴더), Windows 는 named pipe <TMUX_SERVER>-<user>-statestore
@@ -59,7 +59,7 @@ export val DEMO_OWNER_LOCK
 export val DEMO_RELAY_PID
 export val DEMO_REMOTES
 export fn demo_dir(tag) -> PathBuf? {
-  role: 데모 폴더 /tmp/superlite-demo/<tag> (unix) — `superlite-backend --demo` 하나의 데몬·tmux 서버·락이 모이는 자리, 원격 헬퍼(`--pipe --demo`)도 원격 머신 안에 같은 규칙으로. /tmp 고정: 정리가 tmux 서버를 내리고 폴더를 지우므로 env(XDG_RUNTIME_DIR·TMPDIR)를 따르지 않는다 (사용자 지시 2026-10-25). tag 는 영숫자·-_. 한 칸, '.' 시작 금지 — 원격 명령줄로 오는 값이라 경로 구분자·`..` 는 None
+  role: 데모 폴더 /tmp/superlite-demo/<tag> (unix) — `superlite-backend --demo` 하나의 데몬·tmux 서버·락이 모이는 자리, 원격 헬퍼(`--tunnel --demo`)도 원격 머신 안에 같은 규칙으로. /tmp 고정: 정리가 tmux 서버를 내리고 폴더를 지우므로 env(XDG_RUNTIME_DIR·TMPDIR)를 따르지 않는다 (사용자 지시 2026-10-25). tag 는 영숫자·-_. 한 칸, '.' 시작 금지 — 원격 명령줄로 오는 값이라 경로 구분자·`..` 는 None
 }
 export fn demo_create(dir, exclusive) {
   role: (unix) 상위 superlite-demo 와 폴더를 0700 으로 만들고 demo_verify. exclusive 면 이미 있을 때 AlreadyExists — relay 가 빈 번호를 고르는 판정 (잔여 폴더도 쓰는 중으로 본다, 치우지 않는다 — 사용자 결정 2026-10-25)

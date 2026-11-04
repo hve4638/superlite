@@ -1,9 +1,6 @@
-//! 헬퍼 업로드 도중 접속 태스크 abort (ticket remote-attach-drop-clean-fails). 업로드 중 프론트 WS 가 닫히면 relay 는 접속 태스크를
-//! abort 하고 ssh 의 stdin 이 닫힌다 — 원격 cat 은 그 EOF 를 정상 종료로 받으므로, 검증 없이 옮기면 잘린 헬퍼가 정상 경로에 남았다.
-//! 진짜 ssh 대신 PATH 앞에 둔 가짜 `ssh`(sh) 가 명령을 격리 HOME 에서 sh -c 로 돌린다. gate 파일이 있으면 업로드 명령은 relay 가
-//! stdin 을 닫을 때(POLLHUP)까지 읽지 않는다 — relay 의 쓰기는 파이프 버퍼에서 멈춘 채 abort 되고, 원격은 abort 뒤에야 앞부분만
-//! 받는다. 고정 sleep 없이 순서가 정해진다 (부하 상황 실패, 2026-10-09). POLLHUP(쓰는 쪽이 모두 닫히면 남은 데이터와 무관하게
-//! 켜짐)은 Linux 동작으로 확인했다
+//! 헬퍼 업로드 도중 접속 시도 abort (ticket remote-attach-drop-clean-fails). 업로드 중 프런트 WS 가 끊기면 시도가 ssh 를 죽이고 원격 stdin 이 닫힌다 — 검증 없이 옮기면 잘린
+//! 헬퍼가 정상 경로에 남는다. 진짜 ssh 대신 PATH 앞에 둔 가짜 `ssh`(sh) 가 명령을 격리 HOME 에서 돌린다. gate 파일이 있으면 가짜 head 가 stdin 이 닫힐 때(POLLHUP)까지 읽지 않아
+//! relay 의 쓰기가 파이프 버퍼에서 멈춘 채 abort 를 받는다. 고정 sleep 없이 순서가 정해진다 (부하 상황 실패, 2026-10-09). POLLHUP 은 Linux 동작으로 확인했다
 #![cfg(target_os = "linux")]
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -13,28 +10,29 @@ while [ "$1" = "-o" ]; do shift 2; done
 shift
 cmd="$1"
 export HOME="@BASE@/home"
-case "$cmd" in
-*"cat >"*)
-  # 원격 쪽은 서브셸 — relay 가 abort 로 이 ssh 를 죽여도(kill_on_drop, ticket ssh-password-prompt) 실제 원격처럼 살아서 EOF 를
-  # 받고 끝난다. 비동기 목록의 stdin 은 /dev/null 로 바뀌므로(dash 는 <&0 도 그 뒤에 적용한다) fd 3 에 옮겨 물려준다
-  exec 3<&0
-  (
-  if [ -e "@BASE@/gate" ]; then
-    : > "@BASE@/waiting"
-    python3 -c 'import select, time
+# 원격 쪽은 서브셸 — relay 가 abort 로 이 ssh 를 죽여도(kill_on_drop, ticket ssh-password-prompt) 실제 원격처럼 stdin EOF 를 받고 끝난다. 비동기 목록의 stdin 은
+# /dev/null 로 바뀌므로(dash 는 <&0 도 그 뒤에 적용한다) fd 로 넘긴다
+exec 3<&0
+(
+sh -c "$cmd"; s=$?
+echo $s > "@BASE@/exit.tmp" && mv "@BASE@/exit.tmp" "@BASE@/exit"
+exit $s
+) <&3 3<&- &
+wait $!
+exit $?
+"#;
+
+/// 원격 head 대역 — gate 파일이 있으면 relay 가 stdin 을 닫을 때(POLLHUP)까지 읽지 않는다. relay 의 쓰기가 파이프 버퍼에서 멈춘 채 abort 를 받는다
+const FAKE_HEAD: &str = r#"#!/bin/sh
+if [ -e "@BASE@/gate" ]; then
+  : > "@BASE@/waiting"
+  python3 -c 'import select, time
 p = select.poll()
 p.register(0, select.POLLIN)
 while not any(e & select.POLLHUP for _, e in p.poll()):
     time.sleep(0.05)'
-  fi
-  sh -c "$cmd"; s=$?
-  echo $s > "@BASE@/exit.tmp" && mv "@BASE@/exit.tmp" "@BASE@/exit"
-  exit $s
-  ) <&3 3<&- &
-  wait $!
-  exit $? ;;
-esac
-exec sh -c "$cmd"
+fi
+exec /usr/bin/env -i PATH=/usr/bin:/bin head "$@"
 "#;
 
 /// 가짜 HOME 아래 superlite-daemon 으로 시작하는 파일 전부 (정상본·임시 파일)
@@ -92,22 +90,24 @@ async fn aborted_upload_leaves_no_truncated_helper() {
     std::fs::create_dir_all(base.join("home")).unwrap();
     let ssh = base.join("bin/ssh");
     std::fs::write(&ssh, FAKE_SSH.replace("@BASE@", base.to_str().unwrap())).unwrap();
-    // 가짜 데몬 — relay 가 응답을 읽기 전에 쓰는 두 줄(attach·tmuxConf)을 받고 exit 3 하는 스크립트에 파이프 버퍼(64 KiB)보다
-    // 큰 채움을 붙인다. 곧바로 죽으면 부하 상황에서 relay 의 attach 쓰기가 EPIPE 로 실패해 사유 없이 닫힌다
-    let mut daemon = b"#!/bin/sh\nread a; read b; exit 3\n".to_vec();
+    let head = base.join("bin/head");
+    std::fs::write(&head, FAKE_HEAD.replace("@BASE@", base.to_str().unwrap())).unwrap();
+    // 가짜 헬퍼 — 시작하자마자 exit 3. 크기는 업로드가 파이프 버퍼에서 멈출 만큼
+    let mut daemon = b"#!/bin/sh
+exit 3
+".to_vec();
     daemon.resize(1 << 20, b'#');
     let daemon_path = base.join("daemon");
     std::fs::write(&daemon_path, &daemon).unwrap();
     {
         use std::os::unix::fs::PermissionsExt;
-        for p in [&ssh, &daemon_path] {
+        for p in [&ssh, &head, &daemon_path] {
             std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
     }
     let path = std::env::var("PATH").unwrap_or_default();
     std::env::set_var("PATH", format!("{}:{path}", base.join("bin").display()));
     std::env::set_var("SUPERLITE_DAEMON_BIN", &daemon_path);
-    // ControlPath 디렉터리를 실 환경과 분리
     std::env::set_var("SUPERLITE_SOCK", base.join("none.sock"));
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -122,8 +122,6 @@ async fn aborted_upload_leaves_no_truncated_helper() {
     wait_file(&base.join("waiting")).await;
     drop(s);
     wait_file(&base.join("exit")).await;
-    let code = std::fs::read_to_string(base.join("exit")).unwrap();
-    assert_ne!(code.trim(), "0", "잘린 업로드는 원격에서 실패로 끝난다");
     let mut found = Vec::new();
     helpers(&base.join("home"), &mut found);
     assert!(found.is_empty(), "정상 경로에도 임시 파일로도 남지 않는다: {found:?}");
@@ -134,7 +132,7 @@ async fn aborted_upload_leaves_no_truncated_helper() {
     let (_s, buf) = ws_until(port, None).await;
     let text = String::from_utf8_lossy(&buf);
     assert!(text.contains(r#""stage":"upload""#), "{text}");
-    assert!(text.contains("데몬이 attach 전에 끊김: 원격 명령 실패 (exit 3)"), "{text}");
+    assert!(text.contains("원격 명령 실패 (exit 3)"), "{text}");
     let mut found = Vec::new();
     helpers(&base.join("home"), &mut found);
     assert_eq!(found.len(), 1, "{found:?}");

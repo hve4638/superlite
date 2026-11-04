@@ -5,7 +5,7 @@
 //!   끝남 — SIGKILL 포함) 원격 데모와 이 머신의 데모 폴더를 정리한다. relay 의 정리 경로는 이것 하나다 — relay 가 직접
 //!   정리하지 않는 이유: 그러면 신호마다 경로가 갈리고, SIGKILL 은 어차피 relay 가 못 받는다
 //! - `--demo-clean <tag>`: 이 머신의 데모 폴더 정리 — 감시 프로세스가 원격 머신에 ssh 로 부른다
-//! - `--pipe --demo <tag>`: 원격 헬퍼가 데몬 소켓·tmux 소켓을 원격 머신의 데모 폴더로 돌린다 (pipe_env)
+//! - `--tunnel --demo <tag>`: 원격 헬퍼가 데몬 소켓·tmux 소켓을 원격 머신의 데모 폴더로 돌린다 (pipe_env)
 //!
 //! unix 전용 — tmux 가 없는 Windows 는 데모 모드가 없다 (main.rs 가 cfg 로 가른다)
 
@@ -17,7 +17,7 @@ use superlite_common::{demo_dir, DEMO_DAEMON_SOCK, DEMO_OWNER_LOCK, DEMO_REMOTES
 
 use crate::log_line;
 
-/// `--pipe --demo <tag>` — 이 프로세스와 이것이 띄울 데몬(spawn_self_daemon 이 env 를 물려받는다)의 데몬 소켓·tmux 소켓을
+/// `--tunnel --demo <tag>` — 이 프로세스와 이것이 띄울 데몬(spawn_self_daemon 이 env 를 물려받는다)의 데몬 소켓·tmux 소켓을
 /// 데모 폴더로. 소켓을 읽기(sock()·tmux::socket()) 전에 불러야 한다
 pub(crate) fn pipe_env(tag: &str) -> Result<(), String> {
     let dir = demo_dir(tag).ok_or_else(|| format!("잘못된 데모 이름: {tag}"))?;

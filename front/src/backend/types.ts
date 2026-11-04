@@ -703,6 +703,8 @@ export interface ThinBackend {
   onConnectStage?(cb: (stage: ConnectStage | null, bytes?: number) => void): void;
   /** 원격 접속 중 ssh 질문 구독 (옵셔널 — WsBackend 만). null = 이 백엔드의 질문이 모두 무효 (연결이 닫혔다) */
   onSshAsk?(cb: (ask: SshAsk | null) => void): void;
+  /** 원격 통로의 침묵 — true 면 몇 초째 답이 없고 아직 끊겼다고 판정하지 않았다 (옵셔널 — WsBackend 만) */
+  onLinkState?(cb: (unstable: boolean) => void): void;
   /** 영구 실패(onConnection error) 뒤 사용자 주도 재접속 — 실패 전 상태로 돌아가 다시 연다.
    *  (옵셔널 — WsBackend 만). 실패하지 않은 연결에는 무동작 */
   reconnect?(): void;

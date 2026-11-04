@@ -72,8 +72,7 @@ pub fn version_line(bin: &str) -> String {
     format!("{bin} {VERSION}{ch} ({COMMIT}, built {BUILT_AT})")
 }
 
-/// 0700 전용 IPC 디렉터리 `<runtime>/<SLUG>-<user>` — 데몬 소켓·락·pid 파일과 relay 의 ssh
-/// ControlMaster 소켓이 산다. SUPERLITE_SOCK 우회 시 그 파일의 디렉터리
+/// 0700 전용 IPC 디렉터리 `<runtime>/<SLUG>-<user>` — 데몬 소켓·락·pid 파일이 산다. SUPERLITE_SOCK 우회 시 그 파일의 디렉터리
 #[cfg(unix)]
 pub fn ipc_dir() -> PathBuf {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
@@ -220,7 +219,7 @@ pub fn log_file(name: &str) -> Option<std::fs::File> {
 }
 
 /// 데모 폴더 (ticket demo-tmux-server-lifecycle) — `superlite-backend --demo` 하나의 데몬 소켓·tmux 소켓·락이 모이는
-/// `/tmp/superlite-demo/<tag>`. 원격 헬퍼(`--pipe --demo <tag>`)도 같은 규칙으로 원격 머신 안에 만든다.
+/// `/tmp/superlite-demo/<tag>`. 원격 헬퍼(`--tunnel --demo <tag>`)도 같은 규칙으로 원격 머신 안에 만든다.
 /// tag 는 폴더 이름 한 칸 — 원격 명령줄로 오는 값이라 경로 구분자·`..` 가 든 값은 None.
 /// WHY /tmp 고정: 정리가 tmux 서버를 내리고 폴더를 지운다 — env(XDG_RUNTIME_DIR·TMPDIR)를 따르면 그 대상이 env 값에 따라
 ///      어디로든 갈 수 있다 (사용자 지시 2026-10-25). Windows 는 데모 모드가 없어 쓰이지 않는다

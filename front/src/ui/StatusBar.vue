@@ -136,7 +136,7 @@ const remoteLabel = computed(() => {
     return `${stageLabel(connection.stage, connection.uploadBytes)}${secs >= 3 ? ` ${secs}s` : ''}`;
   }
   if (connection.error !== null) return failureLabel(connection.failedStage);
-  return 'Reconnecting…';
+  return connection.ok && connection.unstable ? 'Connection unstable' : 'Reconnecting…';
 });
 
 // 편집기 줌 팝오버 — 배율 항목 클릭으로 열고, 바깥 클릭·Escape 로 닫는다. 슬라이더는 10% 단위(step).
@@ -224,13 +224,13 @@ function fmtSize(bytes: number): string {
       <!-- 진행 중은 오류색이 아니라 원격 표시등 기본색 + 회전 아이콘 — 빨간색은 실패·끊김에만 -->
       <div
         class="statusbar-item remote"
-        :class="{ offline: !connection.ok && connection.stage === null, connecting: connection.stage !== null }"
-        :title="connection.stage !== null ? remoteLabel : connection.ok ? 'Open a Remote Window' : connection.error ?? 'Reconnecting…'"
+        :class="{ offline: !connection.ok && connection.stage === null, connecting: connection.stage !== null, unstable: connection.ok && connection.stage === null && connection.unstable }"
+        :title="connection.stage !== null ? remoteLabel : !connection.ok ? connection.error ?? 'Reconnecting…' : connection.unstable ? 'The remote machine has not answered for a few seconds. Input may be delayed. Superlite reconnects on its own if it does not come back.' : 'Open a Remote Window'"
       >
         <span v-if="connection.stage !== null" class="codicon codicon-loading codicon-modifier-spin" />
         <span v-else class="codicon codicon-remote" />
         <!-- 영구 실패(원격 ssh)는 재연결하지 않는다 — Reconnecting 대신 실패 단계 표시 -->
-        <span v-if="!connection.ok || connection.stage !== null">{{ remoteLabel }}</span>
+        <span v-if="!connection.ok || connection.stage !== null || connection.unstable">{{ remoteLabel }}</span>
       </div>
       <!-- 원격 파일 전송(다운로드·업로드) 진행 — 한 번에 하나 (ticket explorer-download) -->
       <div v-if="transfer.active" class="statusbar-item" :title="transferLabel">
@@ -402,6 +402,10 @@ function fmtSize(bytes: number): string {
   height: 6px;
   border-radius: 50%;
   background: var(--vscode-editorWarning-foreground, #cca700);
+}
+.statusbar-item.unstable {
+  background: #a16207;
+  color: var(--vscode-statusBarItem-warningForeground);
 }
 .statusbar-item.connecting {
   background: var(--vscode-statusBarItem-remoteBackground);

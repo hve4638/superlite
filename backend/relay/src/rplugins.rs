@@ -20,7 +20,6 @@ use std::task::{Context, Poll};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::process::Command;
 use tokio::sync::mpsc::Sender;
 
 use crate::conf::{PluginEntry, SOURCE_RECORD};
@@ -57,19 +56,18 @@ pub fn spot(host: &str, rel: &str) -> PathBuf {
     PathBuf::from(format!("ssh:{host}")).join(rel)
 }
 
-/// 원격 명령 — script 가 None 이면 `sh -s`(스크립트는 호출자가 stdin 으로), Some 이면 `sh -c '<스크립트>'`(stdin 은 tar)
-pub(crate) fn remote(host: &str, script: Option<&str>) -> Result<Command, String> {
+/// 원격 명령 — script 가 None 이면 `sh -s`(스크립트는 호출자가 stdin 으로), Some 이면 `sh -c '<스크립트>'`(stdin 은 호출자 몫). 통로 안에서 돈다
+pub(crate) async fn remote(host: &str, script: Option<&str>) -> Result<crate::tunnel::Proc, String> {
     #[cfg(not(test))]
     {
-        let mut c = ssh::command(host)?;
-        c.arg(match script {
+        let cmd = match script {
             None => "sh -s".to_string(),
             Some(s) => format!("sh -c {}", sq(s)),
-        });
-        Ok(c)
+        };
+        crate::tunnel::proc(host, &cmd).await.map_err(|e| format!("{host} 에 접속하지 못했다: {e}"))
     }
     #[cfg(test)]
-    tests::local(host, script)
+    tests::local(host, script).and_then(|mut c: tokio::process::Command| c.spawn().map_err(|e| e.to_string())).map(crate::tunnel::Proc::local)
 }
 
 pub(crate) fn last_line(b: &[u8]) -> String {
@@ -96,12 +94,12 @@ pub(crate) fn failed(out: &Output) -> String {
 
 /// 원격 sh 스크립트 1회 — stdin 으로 보내고 끝까지 기다린다
 async fn run(host: &str, script: &str) -> Result<Output, String> {
-    let mut child = remote(host, None)?.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
+    let mut child = remote(host, None).await?;
     let mut si = child.stdin.take().unwrap();
     let _ = si.write_all(script.as_bytes()).await;
     let _ = si.shutdown().await;
     drop(si);
-    conn(host, child.wait_with_output().await.map_err(|e| e.to_string())?)
+    conn(host, child.wait_with_output().await?)
 }
 
 // ---------------------------------------------------------------- 목록·파일
@@ -381,12 +379,12 @@ exit 0
 async fn upload(host: &str, script: &str, entries: &[Entry], mark: &str, tx: &Sender<String>) -> Result<Vec<u8>, String> {
     let total: u64 = entries.iter().map(|e| 512 + if e.md.is_dir() { 0 } else { e.md.len().div_ceil(512) * 512 }).sum::<u64>() + 2048 + 1024;
     send(tx, json!({ "phase": "upload", "done": 0, "total": total })).await?;
-    let mut child = remote(host, Some(script))?.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
+    let mut child = remote(host, Some(script)).await?;
     let mut w = Progress { inner: child.stdin.take().unwrap(), done: 0, last: 0, total, tx: tx.clone() };
     let sent = ssh::write_tar(&mut w, entries, mark).await;
     let _ = w.inner.shutdown().await;
     drop(w);
-    let out = conn(host, child.wait_with_output().await.map_err(|e| e.to_string())?)?;
+    let out = conn(host, child.wait_with_output().await?)?;
     match (sent, out.status.success()) {
         (Ok(n), true) => {
             send(tx, json!({ "phase": "upload", "done": n, "total": n })).await?;
@@ -569,7 +567,7 @@ fn manifest_of(b: &[u8]) -> Value {
 
 /// 원격이 직접 받는다 — stdout 을 줄 단위로 읽어 진행을 흘린다
 async fn direct(job: &Job, url: &str, tx: &Sender<String>) -> Direct {
-    let mut child = match remote(&job.host, None).and_then(|mut c| c.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))) {
+    let mut child = match remote(&job.host, None).await {
         Ok(c) => c,
         Err(e) => return Direct::Fail(e),
     };
@@ -612,13 +610,13 @@ async fn direct(job: &Job, url: &str, tx: &Sender<String>) -> Direct {
             Ok(())
         };
         if sent.is_err() {
-            let _ = child.kill().await; // 받는 쪽이 끊겼다 — 원격 받기도 멈춘다
+            drop(child); // 받는 쪽이 끊겼다 — 원격 받기도 멈춘다
             return Direct::Fail("요청이 끊겨 중단했다".into());
         }
     }
     let status = match child.wait().await {
         Ok(s) => s,
-        Err(e) => return Direct::Fail(e.to_string()),
+        Err(e) => return Direct::Fail(e),
     };
     let stderr = err_task.await.unwrap_or_default();
     match status.code() {
@@ -705,7 +703,8 @@ pub(crate) mod tests {
         std::env::temp_dir().join(format!("superlite-rplug-{}-{host}", std::process::id()))
     }
 
-    pub(crate) fn local(host: &str, script: Option<&str>) -> Result<Command, String> {
+    pub(crate) fn local(host: &str, script: Option<&str>) -> Result<tokio::process::Command, String> {
+        use tokio::process::Command;
         let mut c = Command::new("/bin/sh"); // PATH 를 바꾸는 nonet- 원격에서도 찾게
         match script {
             None => c.arg("-s"),

@@ -1,0 +1,12 @@
+[package]
+name = "superlite-tunnel"
+version.workspace = true
+edition = "2021"
+
+[dependencies]
+tokio = { version = "1", features = ["rt", "macros", "net", "process", "sync", "io-util", "time"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+futures-util = "0.3"
+serde_json = "1"
+# ssh 통로 하나 안에서 스트림을 나눈다 (스트림별 흐름 제어·조각 나눠 보내기). 직접 짜지 않는다 — ticket remote-ssh-robust
+yamux = "0.14"

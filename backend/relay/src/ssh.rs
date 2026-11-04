@@ -1,18 +1,18 @@
 //! SSH 원격 접속 — 시스템 OpenSSH subprocess 로 원격 데몬에 닿는 통로
 //! (ws docs/decision/remote-ssh.md). SSH 프로토콜을 직접 구현하지 않는다: 인증·
-//! ~/.ssh/config·ProxyJump 는 ssh 바이너리에 위임하고, exec 채널(원격 명령의
-//! stdin/stdout) 위에서 데몬 와이어를 그대로 말한다 — 포트 포워딩 불요.
+//! ~/.ssh/config·ProxyJump 는 ssh 바이너리에 위임하고, exec 채널 하나(원격 명령의
+//! stdin/stdout) 위에 통로를 연다 (open_tunnel → tunnel 모듈, ticket remote-ssh-robust).
 //!
-//! 원격 요구: sshd + 인증(키·agent, 또는 접속을 시작한 창에 묻는 비밀번호·2FA 코드 — askpass.rs, ticket ssh-password-prompt) +
+//! 원격 요구: sshd + 인증(키·agent, 또는 접속을 기다리는 창에 묻는 비밀번호·2FA 코드 — askpass.rs, ticket ssh-password-prompt) +
 //! 바이너리 업로드·실행 가능한 unix 원격. 헬퍼는 별도 바이너리가 아니라 데몬 자신의
-//! --pipe 모드다 — "헬퍼가 곧 원격의 데몬" 대칭 (decision 2026-08-31). 데몬 바이너리는
+//! --tunnel 모드다 — "헬퍼가 곧 원격의 데몬" 대칭 (decision 2026-08-31). 데몬 바이너리는
 //! 원격 OS·아키텍처에 맞는 것을 고른다 — 로컬 조회와 같은 규칙으로 앱 옆
 //! daemon/<os>-<arch> (remote_daemon_bin → lib daemon_bin_for).
 
 use std::path::PathBuf;
 use std::process::Stdio;
 
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::process::{Child, Command};
 
 /// `ssh://<host>/<절대경로>` 파싱 — 원격 워크스페이스 root 표기 (프론트·레지스트리 공용).
@@ -431,47 +431,33 @@ pub(crate) fn home_dir() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// 공통 ssh 명령 골격 — 질문 통로(askpass::configure — 창에 묻거나 기억한 비밀번호로 답하고, 둘 다 아니면 BatchMode) + unix 는 ControlMaster 연결 공유
-/// (같은 호스트 두 번째부터 핸드셰이크 없이 즉시 — 수명 자체 구현 대신 OpenSSH 위임,
-/// decision/process-topology.md 개정). Windows OpenSSH 는 ControlMaster 미지원이라 뺀다
-/// — 접속마다 인증할 뿐 동작은 같다. opts 는 ssh_opts 로 접속 시작 시 한 번 읽어 넘긴다
+/// 공통 ssh 명령 골격 — 질문 통로(askpass::configure — 창에 묻거나 기억한 비밀번호로 답하고, 둘 다 아니면 BatchMode). 원격 머신마다 ssh 는 통로
+/// 하나(tunnel 모듈)라 ControlMaster 를 쓰지 않는다 — 망 변화 뒤 멈춘 마스터가 새 접속까지 막는다 (ticket remote-ssh-robust). opts 는 ssh_opts 로
+/// 접속 시작 시 한 번 읽어 넘긴다. kill_on_drop — 접속 태스크 abort(대화상자 취소·창 닫기)가 곧 ssh 종료여야 askpass 실패 뒤 ssh 가 빈 비밀번호를
+/// 보내는 일이 없다
 fn ssh_cmd(host: &str, opts: &[String]) -> Command {
-    let mut c = ssh_base(host, opts, true);
-    c.arg(host);
-    c
-}
-
-/// ssh_cmd 에서 host 인자를 뺀 골격 — host 뒤는 원격 명령이라 `-N -L` 같은 옵션은 host 앞에 와야
-/// 한다 (forward_cmd). 옵션·stdio·Windows 콘솔 처리는 여기 하나. mux 가 false 면 마스터를 쓰지 않는
-/// 자기 연결 (forward_cmd). host 는 질문 통로가 기억한 비밀번호를 찾는 키다. kill_on_drop — 접속 태스크 abort(대화상자 취소·창 닫기)가
-/// 곧 ssh 종료여야 askpass 실패 뒤 ssh 가 빈 비밀번호를 보내는 일이 없다
-fn ssh_base(host: &str, opts: &[String], mux: bool) -> Command {
     let mut c = Command::new("ssh");
     crate::askpass::configure(&mut c, host);
+    // 사용자 ~/.ssh/config 의 ControlPath 도 막는다 — 명령줄 -o 가 먼저 읽혀 이긴다. Windows OpenSSH 는 ControlMaster 미지원이라 그럴 일이 없다
     #[cfg(unix)]
-    {
-        if mux {
-            // 마스터 소켓은 데몬 IPC 와 같은 0700 디렉터리 — 타 사용자 탈취 방지가 이미 돼 있다
-            let dir = superlite_common::ipc_dir();
-            c.arg("-o").arg("ControlMaster=auto");
-            c.arg("-o").arg(format!("ControlPath={}/ssh-%C", dir.display()));
-            c.arg("-o").arg("ControlPersist=60");
-        } else {
-            // 사용자 ~/.ssh/config 의 ControlPath 도 막는다 — 명령줄 -o 가 먼저 읽혀 이긴다
-            c.arg("-o").arg("ControlPath=none");
-        }
-    }
-    #[cfg(windows)]
-    let _ = mux; // Windows OpenSSH 는 ControlMaster 미지원 — 늘 자기 연결
+    c.arg("-o").arg("ControlPath=none");
     for line in opts {
         c.arg("-o").arg(line);
     }
+    // 응답 없이 멈춘 연결(망 변화 뒤 FIN·RST 가 오지 않는 TCP)을 ssh 가 끝내게 한다. relay 는 ssh 가 끝나야 끊김을 알고, 그래야 프런트
+    // 재시도가 돈다 (ticket remote-ssh-robust). 이 곱(60초)은 인증 중 서버 응답 대기 상한이기도 해서 (실측 OpenSSH 9.6) 더 줄이면 푸시
+    // 2FA 처럼 답이 늦는 서버가 접속에 실패한다. ConnectTimeout 은 TCP·배너까지인데 ProxyJump 면 경유지 인증이 그 안에 들어 입력할
+    // 시간을 둔다. 고정 저장본 옵션이 먼저라 그쪽이 이긴다
+    c.arg("-o").arg("ServerAliveInterval=15");
+    c.arg("-o").arg("ServerAliveCountMax=4");
+    c.arg("-o").arg("ConnectTimeout=60");
     // CREATE_NO_WINDOW(0x08000000) — GUI 앱(콘솔 없음)이 콘솔 프로그램을 spawn 하면 Windows 가
     // 새 콘솔 창을 만들어 접속마다 빈 창이 깜빡인다. stdio 는 전부 파이프라 콘솔이 필요 없다
     #[cfg(windows)]
     c.creation_flags(0x0800_0000);
     c.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     c.kill_on_drop(true);
+    c.arg(host);
     c
 }
 
@@ -482,39 +468,19 @@ pub fn ssh_opts(host: &str) -> Vec<String> {
     load_state().favorites.into_iter().find(|f| f.host == host).and_then(|f| f.options).unwrap_or_default()
 }
 
-/// 원격 명령 1회 실행 — stdin 을 다 써넣고 닫은 뒤 종료를 기다린다.
-/// write 실패는 무시한다: 원격이 stdin 을 안 읽고 죽는 경로인데, 그때는 어차피
-/// status 가 실패라 에러가 그쪽에서 드러난다.
-async fn run_ssh(host: &str, opts: &[String], cmd: &str, stdin_data: &[u8]) -> Result<std::process::Output, String> {
-    let mut child = ssh_cmd(host, opts).arg(cmd).spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
-    let mut si = child.stdin.take().unwrap();
-    let _ = si.write_all(stdin_data).await;
-    let _ = si.shutdown().await;
-    drop(si);
-    child.wait_with_output().await.map_err(|e| e.to_string())
-}
-
-/// 원격에서 sh 스크립트 1회 — `ssh <host> sh -s` 의 stdin 으로 보낸다 (로그인 셸이 sh 계열이 아니어도 같은 문법, 인자 인용은
-/// 스크립트 안에서). 고정 저장본 옵션(ssh_opts)으로, 접속은 10초 안에 — 닿지 않는 호스트의 플러그인 출처 확인이 오래 붙잡히지
-/// 않게 (ticket plugin-remote-source-install). 종료 코드 255 는 ssh 자신의 실패(접속·인증)다
+/// 원격에서 sh 스크립트 1회 — stdin 으로 보낸다 (로그인 셸이 sh 계열이 아니어도 같은 문법, 인자 인용은 스크립트 안에서). 통로가 없으면 창 없이
+/// 연다 (tunnel::proc). 접속 실패는 Err 이고, 원격 명령은 끝까지 돈다
 #[cfg_attr(test, allow(dead_code))] // remote.rs 테스트는 ssh 없이 sh 로 돈다
 pub async fn exec(host: &str, script: &str) -> Result<std::process::Output, String> {
     if !host_ok(host) {
         return Err("잘못된 host".into());
     }
-    let mut opts = vec!["ConnectTimeout=10".to_string()];
-    opts.extend(ssh_opts(host));
-    run_ssh(host, &opts, "sh -s", script.as_bytes()).await
-}
-
-fn ssh_err(out: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    let last = stderr.lines().last().unwrap_or("").trim();
-    if last.is_empty() {
-        silent_exit(out.status)
-    } else {
-        last.to_string()
+    let mut p = crate::tunnel::proc(host, "sh -s").await?;
+    if let Some(mut si) = p.stdin.take() {
+        let _ = si.write_all(script.as_bytes()).await;
+        let _ = si.shutdown().await;
     }
+    p.wait_with_output().await
 }
 
 /// stderr 없이 끝난 ssh 의 종료 사유. 원격 명령이 시그널로 죽으면 sshd 는 exit-status 대신 exit-signal 을 보내고
@@ -529,8 +495,7 @@ pub(crate) fn silent_exit(status: std::process::ExitStatus) -> String {
     }
 }
 
-/// 원격 기본 정보 — 홈 경로와 OS·아키텍처. 접속마다 exec 한 번 (ControlMaster 덕에 왕복
-/// 하나 값, Windows 는 핸드셰이크 하나). os/arch 는 데몬 바이너리 선택 키.
+/// 원격 기본 정보 — 홈 경로와 OS·아키텍처 (통로를 열 때 한 번 읽는다). os/arch 는 데몬 바이너리 선택 키.
 #[derive(Clone)]
 pub struct RemoteInfo {
     pub home: String,
@@ -550,38 +515,8 @@ fn stage(tx: Option<&StageTx>, s: &'static str, bytes: Option<u64>) {
     }
 }
 
-pub async fn probe_remote(host: &str, opts: &[String], tx: Option<&StageTx>) -> Result<RemoteInfo, String> {
-    if !host_ok(host) {
-        return Err("잘못된 host".into());
-    }
-    stage(tx, "ssh", None);
-    let out = run_ssh(host, opts, r#"printf '%s
-' "$HOME" "$(uname -s)" "$(uname -m)""#, b"").await?;
-    if !out.status.success() {
-        return Err(ssh_err(&out));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let mut lines = text.lines();
-    let home = lines.next().unwrap_or("").trim_end_matches('/').to_string();
-    let os = lines.next().unwrap_or("").trim().to_ascii_lowercase();
-    let arch = lines.next().unwrap_or("").trim().to_string();
-    if home.is_empty() || os.is_empty() || arch.is_empty() {
-        return Err("원격 정보($HOME·uname) 확인 실패".into());
-    }
-    let os = match os.as_str() {
-        "darwin" => "macos".into(),
-        o => o.to_string(),
-    };
-    let arch = match arch.as_str() {
-        "arm64" => "aarch64".into(),
-        "amd64" => "x86_64".into(),
-        a => a.to_string(),
-    };
-    Ok(RemoteInfo { home, os, arch })
-}
-
 /// `~` 표기 해석 — 프론트는 원격 홈 경로를 모르므로 세션 root 를 `ssh://host/~`(홈) 또는
-/// `ssh://host/~/sub` 로 적는다. attach 직전 원격 $HOME(probe_remote)으로 치환한다.
+/// `ssh://host/~/sub` 로 적는다. attach 직전 원격 $HOME(RemoteInfo.home)으로 치환한다.
 /// '~' 가 아니면 그대로.
 pub fn expand_home(home: &str, path: &str) -> String {
     match path.strip_prefix("/~").filter(|r| r.is_empty() || r.starts_with('/')) {
@@ -597,7 +532,7 @@ fn remote_daemon_bin(info: &RemoteInfo) -> Result<PathBuf, String> {
     crate::daemon_bin_for(&info.os, &info.arch)
 }
 
-/// 파일 업로드 명령 — stdin 을 임시 파일(.$$ — 원격 셸 pid, 동시 접속 둘이 같은 파일을 쓰지 않게)로 받고, 내용이 data 와 같을
+/// 파일 업로드 명령 — stdin 의 정확히 len 바이트를 임시 파일(.$$ — 원격 셸 pid, 동시 접속 둘이 같은 파일을 쓰지 않게)로 받고, 내용이 data 와 같을
 /// 때만 실행 비트를 붙여 t 로 옮긴다. 다르면 임시 파일을 지우고 실패. 업로드 중 접속 태스크가 abort 되면(프론트 WS 닫힘 — lib
 /// connect_remote) ssh 의 stdin 이 닫히고 원격 cat 은 그 EOF 를 정상 종료로 받는다 — 검증 없이 옮기면 잘린 파일이 정상 경로에
 /// 들어가고, 폴더가 내용 해시라 다시는 올리지 않는다 (ticket remote-attach-drop-clean-fails: lab 에 6 MB 중 2 MiB, 실행 시
@@ -607,97 +542,211 @@ fn upload_cmd(t: &str, data: &[u8]) -> String {
     use sha2::Digest;
     let sha: String = sha2::Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect();
     let len = data.len();
+    // 폴더가 내용 해시라 이미 있는 파일은 같은 내용이다 — 덮으면 떠 있는 데몬의 실행 파일이 바뀐다 (ticket relay-remote-bin-upload-race)
     // set -- <기대값> <받은 값> — sha256sum·shasum 은 "<해시>  -", wc -c 는 앞 공백이 붙어도 단어 분리로 첫 단어만 남는다
     format!(
-        r#"mkdir -p "$(dirname "{t}")" && cat > "{t}.$$" && {{ if command -v sha256sum >/dev/null 2>&1; then set -- {sha} $(sha256sum < "{t}.$$"); elif command -v shasum >/dev/null 2>&1; then set -- {sha} $(shasum -a 256 < "{t}.$$"); else set -- {len} $(wc -c < "{t}.$$"); fi; [ "$1" = "$2" ] || {{ rm -f "{t}.$$"; echo "받은 내용이 보낸 것과 다름 (전송 끊김?)" >&2; false; }}; }} && chmod +x "{t}.$$" && mv "{t}.$$" "{t}""#
+        r#"mkdir -p "$(dirname "{t}")" && head -c {len} > "{t}.$$" && {{ if command -v sha256sum >/dev/null 2>&1; then set -- {sha} $(sha256sum < "{t}.$$"); elif command -v shasum >/dev/null 2>&1; then set -- {sha} $(shasum -a 256 < "{t}.$$"); else set -- {len} $(wc -c < "{t}.$$"); fi; [ "$1" = "$2" ] || {{ rm -f "{t}.$$"; echo "받은 내용이 보낸 것과 다름 (전송 끊김?)" >&2; false; }}; }} && chmod +x "{t}.$$" && {{ [ -x "{t}" ] && rm -f "{t}.$$" || mv "{t}.$$" "{t}"; }}"#
     )
 }
 
-/// 원격 헬퍼(=데몬 바이너리) 배치 보장 — 없으면 로컬 산출물을 ssh stdin 으로 업로드.
-/// 디렉터리 키는 버전이 아니라 바이너리 내용 해시(common build_id — 원격 데몬의 IPC 주소 키와 같은
-/// 값) — 개발 중 재빌드가 곧 재배포이고, 다른 빌드끼리 섞이지 않는다.
-/// 반환: 원격 셸이 해석할 경로 식 ("$HOME/..." — 원격 홈 경로를 이쪽에서 모른다).
-/// 올리는 바이너리는 원격 OS·아키텍처에 맞춘다 (remote_daemon_bin).
-pub async fn ensure_remote_bin(
-    host: &str,
-    opts: &[String],
-    info: &RemoteInfo,
-    tx: Option<&StageTx>,
-) -> Result<String, String> {
-    let bin = remote_daemon_bin(info)?;
-    let data = std::fs::read(&bin)
-        .map_err(|e| format!("데몬 바이너리 읽기 실패 {}: {e}", bin.display()))?;
+/// ssh 프로세스 하나로 연 통로 — 원격 쪽에서 헬퍼가 HELLO 를 낸 뒤의 상태. reader·writer 위에서 tunnel 모듈이 멀티플렉서를 시작한다
+pub struct Opened {
+    pub child: Child,
+    pub reader: tokio::io::BufReader<tokio::process::ChildStdout>,
+    pub writer: tokio::process::ChildStdin,
+    pub info: RemoteInfo,
+    /// 원격 헬퍼 경로 식 ("$HOME/...")
+    pub bin: String,
+    /// ssh·헬퍼 stderr 의 마지막 줄
+    pub stderr_last: std::sync::Arc<std::sync::Mutex<String>>,
+}
+
+/// 통로 부트스트랩의 원격 셸 — `ssh <원격> sh -s` 의 stdin 으로 한 단계씩 보내고 표식 줄을 받는다. 단계마다 답을 받은 뒤 다음을 보내므로 셸이 stdin
+/// 을 미리 읽어도(dash 등) 뒤따르는 바이트를 삼키지 않는다
+struct Boot {
+    child: Child,
+    si: tokio::process::ChildStdin,
+    so: tokio::io::BufReader<tokio::process::ChildStdout>,
+    last: std::sync::Arc<std::sync::Mutex<String>>,
+    stderr: tokio::task::JoinHandle<()>,
+}
+
+const MARK_A: &str = "SL-BOOT-A";
+const MARK_B: &str = "SL-BOOT-B";
+
+impl Boot {
+    async fn send(&mut self, line: &str) -> Result<(), String> {
+        if self.si.write_all(format!("{line}\n").as_bytes()).await.is_err() {
+            return Err(self.failure().await);
+        }
+        Ok(())
+    }
+
+    /// ssh 가 끝난 사유 — stderr 마지막 줄, 비었으면 종료 코드
+    async fn failure(&mut self) -> String {
+        let status = tokio::time::timeout(std::time::Duration::from_secs(2), self.child.wait()).await;
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(500), &mut self.stderr).await;
+        let last = self.last.lock().unwrap().clone();
+        if !last.is_empty() {
+            return last;
+        }
+        match status {
+            Ok(Ok(st)) => silent_exit(st),
+            _ => "ssh 가 응답 없이 끊겼다".into(),
+        }
+    }
+
+    /// MARK_A 앞의 줄(로그인 스크립트 출력)을 버리고 MARK_A 와 MARK_B 사이의 줄을 돌려준다
+    async fn answer(&mut self) -> Result<Vec<String>, String> {
+        let mut out = Vec::new();
+        let mut inside = false;
+        loop {
+            let mut l = String::new();
+            match self.so.read_line(&mut l).await {
+                Ok(0) | Err(_) => return Err(self.failure().await),
+                Ok(_) => {}
+            }
+            let l = l.trim_end_matches(['\n', '\r']);
+            match (inside, l) {
+                (false, MARK_A) => inside = true,
+                (true, MARK_B) => return Ok(out),
+                (true, _) => out.push(l.to_string()),
+                (false, _) => {}
+            }
+        }
+    }
+
+    /// 파일 하나 올리기 — 명령을 보내고 원격이 받을 준비가 된 뒤(표식)에 내용을 보낸다. after 는 받은 뒤 이어 할 셸 명령
+    async fn upload(&mut self, target: &str, data: &[u8], after: &str) -> Result<(), String> {
+        self.send(&format!(r#"printf '{MARK_A}\n{MARK_B}\n'; {}{after}; printf '{MARK_A}\n%s\n{MARK_B}\n' "$?""#, upload_cmd(target, data))).await?;
+        self.answer().await?;
+        if self.si.write_all(data).await.is_err() {
+            return Err(self.failure().await);
+        }
+        let rc = self.answer().await?;
+        if rc.first().map(String::as_str) != Some("0") {
+            return Err(self.last.lock().unwrap().clone());
+        }
+        Ok(())
+    }
+}
+
+/// 통로 열기 — ssh 프로세스 하나 안에서 원격 정보 조회·헬퍼 배치·헬퍼 시작까지 한다. 인증이 한 번이다 (ControlMaster 가 없는 Windows 에서 2FA 를
+/// 거듭 묻지 않는다). 헬퍼는 원격 OS·아키텍처에 맞춘다 (remote_daemon_bin). 폴더 키는 버전이 아니라 바이너리 내용 해시 (common build_id — 원격
+/// 데몬의 IPC 주소 키와 같은 값) 라 재빌드가 곧 재배포이고 다른 빌드끼리 섞이지 않는다
+/// 이 PC 에서 원격 머신의 sshd 까지 지금 닿는가 — 인증은 하지 않는다. PreferredAuthentications=none 이면 ssh 가 키 교환까지 하고 거부를 받아 끝나므로 ProxyJump 까지 실제
+/// 접속과 같은 경로를 보면서 인증 실패가 쌓이지 않고(sshd 는 첫 none 을 실패로 세지 않는다) 2FA 도 울리지 않는다. 입력이 필요한 경유지는 BatchMode 로 실패한다 — 그때는 false 라 판정이 늦어질 뿐이다
+pub async fn path_ok(host: &str, opts: &[String]) -> bool {
+    let mut o = vec!["ConnectTimeout=3".to_string(), "BatchMode=yes".to_string(), "PreferredAuthentications=none".to_string()];
+    o.extend_from_slice(opts);
+    let mut c = ssh_cmd(host, &o);
+    c.arg("true").stdin(Stdio::null());
+    match tokio::time::timeout(std::time::Duration::from_secs(4), c.output()).await {
+        Ok(Ok(out)) => out.status.success() || String::from_utf8_lossy(&out.stderr).contains("Permission denied ("),
+        _ => false,
+    }
+}
+
+pub async fn open_tunnel(host: &str, opts: &[String], tx: Option<&StageTx>) -> Result<Opened, String> {
+    if !host_ok(host) {
+        return Err("잘못된 host".into());
+    }
+    stage(tx, "ssh", None);
+    let mut child = ssh_cmd(host, opts).arg("sh -s").spawn().map_err(|e| format!("ssh 실행 실패: {e}"))?;
+    let si = child.stdin.take().unwrap();
+    let so = tokio::io::BufReader::new(child.stdout.take().unwrap());
+    let stderr = child.stderr.take().unwrap();
+    let last = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let (h, l) = (host.to_string(), last.clone());
+    // stderr 는 백엔드 로그로 흘리면서 마지막 줄을 남긴다. 통로가 사는 동안 계속 읽는다 (안 읽으면 ssh 가 막힌다)
+    let stderr = tokio::spawn(async move {
+        let mut lines = tokio::io::BufReader::new(stderr).lines();
+        while let Ok(Some(line)) = lines.next_line().await {
+            eprintln!("backend: ssh {h}: {line}");
+            if !line.trim().is_empty() {
+                *l.lock().unwrap() = line;
+            }
+        }
+    });
+    let mut b = Boot { child, si, so, last: last.clone(), stderr };
+
+    b.send(&format!(r#"printf '{MARK_A}\n%s\n%s\n%s\n{MARK_B}\n' "$HOME" "$(uname -s)" "$(uname -m)""#)).await?;
+    let a = b.answer().await?;
+    let info = parse_info(&a).ok_or("원격 정보($HOME·uname) 확인 실패")?;
+
+    let bin = remote_daemon_bin(&info)?;
+    let data = std::fs::read(&bin).map_err(|e| format!("데몬 바이너리 읽기 실패 {}: {e}", bin.display()))?;
     let dir = format!("$HOME/.cache/{}/bin/{:016x}", superlite_common::SLUG, superlite_common::fnv64(&data));
     let target = format!("{dir}/superlite-daemon");
-    // 동봉 tmux (와이어 v17) 도 같은 폴더에 `tmux` 로 — 데몬이 자기 옆에서 먼저 찾는다. 동봉본이
-    // 없으면 원격의 tmux 에 맡긴다
+    // 동봉 tmux (와이어 v17) 도 같은 폴더에 `tmux` 로 — 데몬이 자기 옆에서 먼저 찾는다. 동봉본이 없으면 원격의 tmux 에 맡긴다
     let tmux = crate::tmux_bin_for(&info.os, &info.arch).and_then(|p| std::fs::read(p).ok());
     let tmux_target = format!("{dir}/tmux");
-    // 셸 심(ticket cli-control-discussion)은 하위 폴더 cli/ 에 `superlite` + `sl` 링크로 — 데몬이 그
-    // 폴더만 PATH 앞에 넣는다 (데몬 폴더째 넣으면 동봉 tmux 가 사용자 tmux 를 가린다). 폴더 키는
-    // 데몬 해시 그대로 — 심만 바뀐 빌드는 데몬이 같은 폴더의 옛 심을 쓴다 (데몬과 함께 바뀌는 게 보통)
+    // 셸 심(ticket cli-control-discussion)은 하위 폴더 cli/ 에 `superlite` + `sl` 링크로 — 데몬이 그 폴더만 PATH 앞에 넣는다 (데몬 폴더째 넣으면 동봉
+    // tmux 가 사용자 tmux 를 가린다). 폴더 키는 데몬 해시 그대로 — 심만 바뀐 빌드는 데몬이 같은 폴더의 옛 심을 쓴다 (데몬과 함께 바뀌는 게 보통)
     let cli = crate::cli_bin_for(&info.os, &info.arch).and_then(|p| std::fs::read(p).ok());
     let cli_target = format!("{dir}/cli/superlite");
     stage(tx, "helper", None);
-    // 존재 검사와 업로드를 나눈다 — 한 번에 하면 이미 있을 때도 stdin 으로 바이너리를 다
-    // 보내게 된다 (원격이 안 읽으면 전송이 어중간히 끊긴다). ControlMaster 덕에 두 번째
-    // exec 는 왕복 하나 값이다. 검사 하나로 둘 다 — stdout 에 있는 것의 표식을 찍는다
-    let probe = run_ssh(host, opts, &format!(r#"test -x "{target}" && echo D; test -x "{tmux_target}" && echo T; test -x "{cli_target}" && echo C; true"#), b"").await?;
-    if !probe.status.success() {
-        return Err(ssh_err(&probe)); // true 로 끝나므로 실패는 접속 실패(255 등)뿐
-    }
-    let have = String::from_utf8_lossy(&probe.stdout);
+    b.send(&format!(
+        r#"printf '{MARK_A}\n'; test -x "{target}" && echo D; test -x "{tmux_target}" && echo T; test -x "{cli_target}" && echo C; printf '{MARK_B}\n'"#
+    ))
+    .await?;
+    let have = b.answer().await?.concat();
     if !have.contains('D') {
         stage(tx, "upload", Some(data.len() as u64));
-        let out = run_ssh(host, opts, &upload_cmd(&target, &data), &data).await?;
-        if !out.status.success() {
-            return Err(format!("헬퍼 업로드 실패: {}", ssh_err(&out)));
-        }
+        b.upload(&target, &data, "").await.map_err(|e| format!("헬퍼 업로드 실패: {e}"))?;
         eprintln!("backend: ssh {host} — 헬퍼 업로드 완료 ({} bytes)", data.len());
     }
     if let Some(t) = tmux.filter(|_| !have.contains('T')) {
         stage(tx, "upload", Some(t.len() as u64));
-        let out = run_ssh(host, opts, &upload_cmd(&tmux_target, &t), &t).await?;
-        if !out.status.success() {
-            return Err(format!("tmux 업로드 실패: {}", ssh_err(&out)));
-        }
+        b.upload(&tmux_target, &t, "").await.map_err(|e| format!("tmux 업로드 실패: {e}"))?;
         eprintln!("backend: ssh {host} — tmux 업로드 완료 ({} bytes)", t.len());
     }
     if let Some(c) = cli.filter(|_| !have.contains('C')) {
         stage(tx, "upload", Some(c.len() as u64));
-        let cmd = format!(r#"{} && ln -sfn superlite "{dir}/cli/sl""#, upload_cmd(&cli_target, &c));
-        let out = run_ssh(host, opts, &cmd, &c).await?;
-        if !out.status.success() {
-            return Err(format!("셸 심 업로드 실패: {}", ssh_err(&out)));
-        }
+        let link = format!(r#" && ln -sfn superlite "{dir}/cli/sl""#);
+        b.upload(&cli_target, &c, &link).await.map_err(|e| format!("셸 심 업로드 실패: {e}"))?;
         eprintln!("backend: ssh {host} — 셸 심 업로드 완료 ({} bytes)", c.len());
     }
-    Ok(target)
+
+    stage(tx, "daemon", None);
+    b.send(&helper_start(host, opts, &target)).await?;
+    let mut hello = String::new();
+    match b.so.read_line(&mut hello).await {
+        Ok(n) if n > 0 && hello.trim_end() == superlite_tunnel::HELLO => {}
+        _ => return Err(b.failure().await),
+    }
+    let Boot { child, si, so, last, .. } = b;
+    Ok(Opened { child, reader: so, writer: si, info, bin: target, stderr_last: last })
 }
 
-/// 원격 데몬으로의 파이프 연결 — 배치된 헬퍼 경로(ensure_remote_bin 결과)로
-/// `ssh host superlite-daemon --pipe`. 반환된 child 의 stdin/stdout 이 데몬 와이어다
-/// (relay 가 로컬 소켓 자리에 물린다). kill_on_drop: relay 종료 = ssh 종료 → 원격 --pipe 가
-/// EOF 로 물러나고 원격 데몬은 세션을 detach 로 돌린다 (재접속 약속은 원격 데몬의 세션
-/// grace 가 지킨다). attach 를 보내기 전까지는 어느 경로·세션에도 묶이지 않는다 — Spares 가
-/// 미리 만들어 두는 근거.
-pub fn pipe_conn(host: &str, opts: &[String], bin: &str, tx: Option<&StageTx>) -> Result<Child, String> {
-    if !host_ok(host) {
-        return Err("잘못된 host".into());
-    }
-    stage(tx, "daemon", None);
-    let mut c = ssh_cmd(host, opts);
-    let mut cmd = format!(r#""{bin}" --pipe"#);
-    // 데모 relay 면 원격 데몬도 원격 머신의 데모 폴더로 (ticket demo-tmux-server-lifecycle)
+/// 헬퍼 시작 줄 — 이 줄 이후 stdin·stdout 은 통로다. 데모 relay 면 원격 데몬도 원격 머신의 데모 폴더로 (ticket demo-tmux-server-lifecycle)
+fn helper_start(host: &str, opts: &[String], bin: &str) -> String {
+    let mut cmd = format!(r#"exec "{bin}" --tunnel"#);
     if let Some(d) = crate::demo() {
         cmd.push_str(&format!(" --demo {}", d.remote_tag));
         demo_record_remote(d, host, opts, bin);
     }
-    c.arg(cmd);
-    // 헬퍼 stderr 는 relay 가 읽어 백엔드 로그로 흘리고 마지막 줄을 실패 사유로 쓴다 (lib.rs relay)
-    c.stderr(Stdio::piped());
-    c.kill_on_drop(true);
-    c.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))
+    cmd
+}
+
+/// 원격 답 세 줄 (홈·uname -s·uname -m) — darwin→macos·arm64→aarch64 정규화
+fn parse_info(lines: &[String]) -> Option<RemoteInfo> {
+    let home = lines.first()?.trim_end_matches('/').to_string();
+    let os = lines.get(1)?.trim().to_ascii_lowercase();
+    let arch = lines.get(2)?.trim().to_string();
+    if home.is_empty() || os.is_empty() || arch.is_empty() {
+        return None;
+    }
+    let os = match os.as_str() {
+        "darwin" => "macos".into(),
+        o => o.to_string(),
+    };
+    let arch = match arch.as_str() {
+        "arm64" => "aarch64".into(),
+        "amd64" => "x86_64".into(),
+        a => a.to_string(),
+    };
+    Some(RemoteInfo { home, os, arch })
 }
 
 /// 데모가 접속한 원격 머신을 데모 폴더의 remotes 에 한 줄씩 (같은 줄은 한 번만) — 데몬 `--demo-guard` 가 relay 종료 뒤 읽어
@@ -715,172 +764,9 @@ fn demo_record_remote(d: &crate::Demo, host: &str, opts: &[String], bin: &str) {
     }
 }
 
-/// 로컬 포트 포워드 (ticket remote-port-forward) — `ssh -N -L 127.0.0.1:<local>:<host>:<port> <ssh host>`.
-/// 대상 host 는 원격 sshd 가 자기 네트워크에서 해석·접속하므로 localhost 뿐 아니라 원격에서만 닿는
-/// 내부망 주소·호스트명도 그대로 넣는다. 빈 포트는 호출자(forward.rs)가 얻어 명시한다 — `-L` 의 포트 0 은
-/// 할당 포트를 알려 주지 않는다 ("Allocated port" 는 -R 전용). `-N` 이라 성공하면 출력 없이 산다 —
-/// 준비 판정은 로컬 포트 접속 여부 (forward.rs). kill_on_drop — 레지스트리에서 빠지면 곧 프로세스 종료.
-///
-/// ControlMaster 를 쓰지 않는 자기 연결이다 (ticket url-tab-forward-unreliable). 마스터를 거치면 리스너가 마스터 안에
-/// 생겨 이 프로세스의 수명과 포워드의 수명이 갈린다 — 실측(OpenSSH 9.6): 이 프로세스를 죽여도 포트가 계속 열려 있고,
-/// 마스터가 없을 때는 이 프로세스가 마스터로 갈라져 나가며 0 으로 끝나 준비 판정이 실패하고 포워드가 고아로 남는다.
-/// 프로세스 = 포워드여야 forward.rs 의 생존 확인(try_wait)과 close 가 맞는다. 비용은 열 때 핸드셰이크 한 번 (Windows 와 같다)
-pub fn forward_cmd(ssh_host: &str, opts: &[String], local_port: u16, host: &str, port: u16) -> Result<Child, String> {
-    if !host_ok(ssh_host) {
-        return Err("잘못된 ssh host".into());
-    }
-    if host.is_empty() || host.starts_with('-') || host.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/' || c == '[' || c == ']') {
-        return Err(format!("잘못된 대상 host: {host}"));
-    }
-    // IPv6 리터럴은 -L 표기에서 대괄호로 감싼다
-    let host = if host.contains(':') { format!("[{host}]") } else { host.to_string() };
-    let mut c = ssh_base(ssh_host, opts, false);
-    c.arg("-N").arg("-L").arg(format!("127.0.0.1:{local_port}:{host}:{port}"));
-    c.arg("-o").arg("ExitOnForwardFailure=yes");
-    // 조용히 끊긴 연결(NAT·방화벽 유휴 만료 등)을 1분 안에 알아채 ssh 가 끝나게 한다 — 그래야 forward.rs 가 다음 open
-    // 에서 죽은 포워드를 걸러 다시 띄운다. 오가는 keepalive 가 유휴 만료 자체도 늦춘다. 고정 저장본 옵션이 먼저라 그쪽이 이긴다
-    c.arg("-o").arg("ServerAliveInterval=15");
-    c.arg("-o").arg("ServerAliveCountMax=3");
-    c.arg(ssh_host);
-    c.kill_on_drop(true);
-    c.spawn().map_err(|e| format!("ssh 실행 실패: {e}"))
-}
-
-// ---------------------------------------------------------------- 예비 파이프
-
-/// 호스트별 예비 파이프 (ticket ssh-spare-pipe). 같은 호스트 두 번째 접속도 ~500ms 걸렸다 —
-/// ControlMaster 가 아끼는 것은 인증뿐이고 relay 는 접속마다 ssh exec 3회(probe·test -x·
-/// --pipe)를 직렬로 새로 했다 (각각 로컬 ssh spawn + 원격 sshd 셸 fork, 마지막은 원격 헬퍼
-/// 기동까지). 그래서 접속 결과(attach 전 ssh child + 원격 정보 + 헬퍼 경로)를 호스트마다
-/// 하나씩 미리 만들어 둔다. attach 는 소비자가 보내므로 경로·세션·watch 와 무관하게 어떤
-/// 접속이든 소비할 수 있다 (재-attach 는 데몬이 거부 — 예비는 attach 없이 보관).
-///
-/// 만료: 예비가 살아 있는 동안 원격 데몬은 연결 수 ≥1 이라 유휴 종료하지 않는다
-/// (daemon-cleanup 의 취지와 충돌). 그 호스트의 실제 접속이 0 이 된 뒤 SPARE_SECS 가 지나면
-/// 항목을 버린다 — kill_on_drop → 원격 헬퍼 EOF 종료 → 원격 데몬은 기존 grace 규칙으로
-/// 물러난다. 기본 300초 = 원격 세션 grace 와 같은 "재접속 약속" 창.
-#[derive(Default)]
-pub struct Spares(std::sync::Mutex<std::collections::HashMap<String, HostState>>);
-
-#[derive(Default)]
-struct HostState {
-    spare: Option<Held>,
-    /// 이 호스트의 실제 접속 수 (enter 가드)
-    active: usize,
-    /// active 가 0 이 된 시각 — 만료 태스크는 이 값이 그대로일 때만 버린다
-    idle_since: Option<std::time::Instant>,
-}
-
-/// 소비자에게 넘기는 예비 — child 는 stdin/stdout 이 온전한 attach 전 ssh
-pub struct Spare {
-    pub child: Child,
-    pub info: RemoteInfo,
-    pub bin: String,
-}
-
-/// 보관 중인 예비 — stdin 은 ping 태스크가 쥔다. 데몬은 10분 무입력 연결을 죽은 것으로 보고
-/// 닫으므로 예비도 relay 처럼 30초 ping 을 보낸다. take 가 stop 으로 멈추고 stdin 을 돌려받는다
-struct Held {
-    spare: Spare,
-    stop: tokio::sync::oneshot::Sender<()>,
-    stdin: tokio::sync::oneshot::Receiver<tokio::process::ChildStdin>,
-}
-
-impl Held {
-    fn new(mut child: Child, info: RemoteInfo, bin: String) -> Held {
-        let mut si = child.stdin.take().unwrap();
-        let (stop, mut stop_rx) = tokio::sync::oneshot::channel();
-        let (back, stdin) = tokio::sync::oneshot::channel();
-        tokio::spawn(async move {
-            let mut ping = tokio::time::interval(crate::PING_INTERVAL);
-            ping.tick().await;
-            loop {
-                tokio::select! {
-                    _ = &mut stop_rx => break,
-                    _ = ping.tick() => {
-                        if si.write_all(format!("{}\n", crate::PING_LINE).as_bytes()).await.is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-            let _ = back.send(si);
-        });
-        Held { spare: Spare { child, info, bin }, stop, stdin }
-    }
-}
-
-/// enter 의 반환 가드 — drop 이 leave (relay 의 어느 반환 경로든 놓치지 않게)
-pub struct Enter {
-    spares: std::sync::Arc<Spares>,
-    host: String,
-}
-
-impl Drop for Enter {
-    fn drop(&mut self) {
-        let mut map = self.spares.0.lock().unwrap();
-        let Some(st) = map.get_mut(&self.host) else { return };
-        st.active -= 1;
-        if st.active > 0 {
-            return;
-        }
-        let now = std::time::Instant::now();
-        st.idle_since = Some(now);
-        drop(map);
-        let (spares, host) = (self.spares.clone(), self.host.clone());
-        tokio::spawn(async move {
-            tokio::time::sleep(spare_secs()).await;
-            let mut map = spares.0.lock().unwrap();
-            // 사이에 접속이 있었으면(idle_since 갱신·해제) 그쪽의 만료 태스크가 맡는다
-            if map.get(&host).is_some_and(|st| st.idle_since == Some(now)) {
-                map.remove(&host);
-                eprintln!("backend: ssh {host} — 예비 파이프 만료");
-            }
-        });
-    }
-}
-
-fn spare_secs() -> std::time::Duration {
-    let secs = std::env::var("SUPERLITE_SPARE_SECS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
-    std::time::Duration::from_secs(secs)
-}
-
-impl Spares {
-    /// 실제 접속 시작 — 가드가 살아 있는 동안 이 호스트의 예비는 만료되지 않는다
-    pub fn enter(self: &std::sync::Arc<Self>, host: &str) -> Enter {
-        let mut map = self.0.lock().unwrap();
-        let st = map.entry(host.to_string()).or_default();
-        st.active += 1;
-        st.idle_since = None;
-        Enter { spares: self.clone(), host: host.to_string() }
-    }
-
-    /// 예비 소비 — ssh 가 이미 죽었으면(네트워크 단절·원격 데몬 종료) None: 호출자는 기존
-    /// 접속 경로로 간다. ping 태스크를 멈추고 stdin 을 child 에 되돌려 온전한 child 로 넘긴다
-    pub async fn take(&self, host: &str) -> Option<Spare> {
-        let Held { mut spare, stop, stdin } = self.0.lock().unwrap().get_mut(host)?.spare.take()?;
-        if !matches!(spare.child.try_wait(), Ok(None)) {
-            return None;
-        }
-        let _ = stop.send(());
-        spare.child.stdin = Some(stdin.await.ok()?);
-        Some(spare)
-    }
-
-    /// 예비 보충 — 슬롯이 비어 있을 때만 pipe_conn 한 번. spawn 은 fork 만이라 즉시 돌아오고
-    /// 원격 헬퍼 기동은 뒤에서 진행된다 (소비가 먼저 오면 attach 줄이 파이프에서 기다릴 뿐).
-    /// 접속 성립 직후 부른다
-    pub fn fill(&self, host: &str, opts: &[String], info: RemoteInfo, bin: String) {
-        let mut map = self.0.lock().unwrap();
-        let st = map.entry(host.to_string()).or_default();
-        if st.spare.is_some() {
-            return;
-        }
-        match pipe_conn(host, opts, &bin, None) {
-            Ok(c) => st.spare = Some(Held::new(c, info, bin)),
-            Err(e) => eprintln!("backend: ssh {host} — 예비 파이프 실패: {e}"),
-        }
-    }
+/// 포트 포워드 대상 host 검사 — 원격 쪽 tcp 스트림의 접속 대상이 된다 (forward.rs)
+pub fn forward_target_ok(host: &str) -> bool {
+    !(host.is_empty() || host.starts_with('-') || host.contains(|c: char| c.is_whitespace() || c.is_control() || c == '/'))
 }
 
 /// 원격 문제 데몬 정리 — 헬퍼 배치 보장 후 `ssh host superlite-daemon --clean`. 헬퍼가
@@ -889,29 +775,15 @@ pub async fn clean_remote(host: &str) -> Result<String, String> {
     if !host_ok(host) {
         return Err("잘못된 host".into());
     }
-    let opts = ssh_opts(host);
     // 정리 명령 전 단계(접속·헬퍼 배치)의 실패와 정리 명령 자체의 실패를 가른다 — 앞쪽이면 원격에 손이 닿지 않았다
     let not_run = |e: String| format!("정리 명령을 실행하지 못함 (정리 안 됨): {e}");
-    let info = probe_remote(host, &opts, None).await.map_err(not_run)?;
-    let bin = ensure_remote_bin(host, &opts, &info, None).await.map_err(not_run)?;
-    let out = run_ssh(host, &opts, &format!(r#""{bin}" --clean"#), b"").await.map_err(not_run)?;
+    let bin = crate::tunnel::get(host).await.map_err(not_run)?.bin.clone();
+    let p = crate::tunnel::proc(host, &format!(r#""{bin}" --clean"#)).await.map_err(not_run)?;
+    let out = p.wait_with_output().await.map_err(not_run)?;
     if !out.status.success() {
-        return Err(format!("정리 명령이 원격에서 끝까지 실행되지 못함: {}", ssh_err(&out)));
+        return Err(format!("정리 명령이 원격에서 끝까지 실행되지 못함: {}", crate::rplugins::failed(&out)));
     }
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-}
-
-// ---------------------------------------------------------------- 플러그인 폴더 업로드 (ticket plugin-placement-local-remote)
-
-/// 플러그인 원격 작업(rplugins.rs — 원격 설치 폴더의 목록·파일·설치·받기)의 ssh 명령 골격. host 검사, 접속 10초(닿지 않는 원격이
-/// 플러그인 목록을 오래 붙잡지 않게 — exec 와 같다), 고정 저장본 옵션. 원격 명령은 호출자가 붙인다 (`sh -s` 또는 tar 를 받는 명령)
-pub(crate) fn command(host: &str) -> Result<Command, String> {
-    if !host_ok(host) {
-        return Err("잘못된 host".into());
-    }
-    let mut opts = vec!["ConnectTimeout=10".to_string()];
-    opts.extend(ssh_opts(host));
-    Ok(ssh_cmd(host, &opts))
 }
 
 /// 올릴 항목 하나 — 상대 경로, 실제 경로, 메타데이터(심링크는 대상의 것)
@@ -1043,6 +915,17 @@ fn tar_header(rel: &str, mode: u32, is_dir: bool, size: u64, mtime: u64) -> Resu
 mod backend_tests {
     use super::*;
 
+    /// 모든 ssh 가 keepalive 를 갖고, 고정 저장본 옵션이 앞에 있어 그쪽이 이긴다 (ssh 는 먼저 읽은 값을 쓴다)
+    #[tokio::test]
+    async fn every_ssh_has_keepalive_after_pinned_options() {
+        let c = ssh_cmd("h", &["ServerAliveInterval=5".to_string()]);
+        let args: Vec<String> = c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        let at = |o: &str| args.iter().position(|a| a == o).unwrap_or_else(|| panic!("{o} 없음: {args:?}"));
+        assert!(at("ServerAliveInterval=5") < at("ServerAliveInterval=15"));
+        at("ServerAliveCountMax=4");
+        at("ConnectTimeout=60");
+    }
+
     /// 만든 tar 를 시스템 tar 가 풀 수 있다 — .git 은 싣지 않고, 마지막 항목은 끝 표식
     #[cfg(unix)]
     #[test]
@@ -1099,7 +982,7 @@ mod backend_tests {
         let base = std::env::temp_dir().join(format!("superlite-up-{}", std::process::id()));
         let bare = base.join("bare-bin");
         std::fs::create_dir_all(&bare).unwrap();
-        for tool in ["mkdir", "dirname", "cat", "wc", "rm", "chmod", "mv"] {
+        for tool in ["mkdir", "dirname", "head", "wc", "rm", "chmod", "mv", "test"] {
             let found = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(tool)).find(|p| p.is_file()).unwrap();
             std::os::unix::fs::symlink(found, bare.join(tool)).unwrap();
         }

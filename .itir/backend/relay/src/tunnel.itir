@@ -1,0 +1,49 @@
+import { open_tunnel, path_ok, ssh_opts, Opened, RemoteInfo } from './ssh'
+import { ConvGuard } from './askpass'
+
+role: 원격 머신마다 ssh 통로 하나 (ticket remote-ssh-robust, ws docs/decision/remote-ssh.md 2026-11-03 개정). 세션의 데몬 연결·포트 포워드·플러그인 원격 작업이 모두 이 통로 안의 스트림이다 (superlite_tunnel). 여는 시도는 원격마다 하나이고, 끊기면(ping 침묵 20초 또는 ssh 종료) 스트림이 모두 끝나 세션들의 /ws 가 닫히고 프런트 재접속이 새 시도를 부른다. 통로 자체는 스스로 다시 붙지 않는다 — 쓰는 세션이 없으면 다시 붙을 이유가 없다. 원격 표는 프로세스 전역 (relay 하나 = 앱 하나라 창들이 통로를 함께 쓴다)
+
+export val KEEP
+export class Tunnel {
+  role: 열린 통로 — client(superlite_tunnel)·RemoteInfo·헬퍼 경로·ssh stderr 마지막 줄. 마지막 Arc 가 사라지면 감시 태스크가 ssh 를 죽인다
+}
+export class Event {
+  role: 여는 시도의 소식 — Stage(접속 단계)·Ask(질문)·AskDone(누군가 답함·취소)·Done(통로 또는 Failure)
+}
+export class Failure {
+  role: 시도 실패 — 사유, auth(서버가 인증을 거부 — 자동 재시도 금지, 프런트 close 4503), interactive(창이 기다린 시도인가 — 아니면 물을 수 없어 실패했을 수 있어 호출자가 물을 수 있는 시도를 다시 연다), restart(망이 돌아와 멈춘 시도를 접었다 — 실패가 아니라 곧바로 다시 합류한다)
+}
+export class Join {
+  role: 시도에 합류한 표 — next 로 소식을 받는다 (늦게 합류해도 지금 단계·떠 있는 질문이 먼저 온다). answer 가 사용자 답을 넘기고 먼저 온 것을 쓴다. drop 이 합류 해제 — 아무도 안 남으면 시도를 접는다 (abort = ssh kill)
+  fn next() -> event
+  fn answer(id, answer)
+}
+export class Enter {
+  role: 통로 사용 표시의 가드 — drop 이 leave. 사용이 0 이 되고 keep 이 지나면 통로를 닫는다
+}
+export fn enter(host, keep) -> Enter {
+  role: 통로 사용 시작 표시 (active += 1). keep 은 사용처가 준다 (KEEP 300초 = 사용자 결정 2026-11-03, 시험은 SUPERLITE_TUNNEL_KEEP_SECS)
+}
+export fn join(host, interactive) -> Join {
+  role: 통로 찾기 또는 여는 시도에 합류 — 없으면 시도를 시작한다
+}
+export fn get(host) -> tunnel {
+  role: 창 없이 통로 얻기 — 플러그인 조회·포워드. 기억한 비밀번호나 키로만 열리고 접속은 10초 안에
+}
+fn run_attempt(host, attempt, replies) {
+  role: 시도 태스크 — open_tunnel 을 돌리며 단계·질문을 기다리는 모두에게 알린다. 창이 기다리는 시도만 ConvGuard 로 묻는다. 먼저 온 답을 ssh 에 넘기고 AskDone 을 알린다. 취소면 ssh 를 죽인 뒤 질문 통로를 버린다 (먼저 버리면 askpass 실패를 받은 ssh 가 빈 비밀번호로 서버에 실패를 쌓는다)
+}
+fn start(host, attempt, opened) -> tunnel {
+  role: 열린 ssh 위에 멀티플렉서를 시작하고 자리에 올린다. 감시 태스크가 ssh 를 쥔다 — 통로가 끝나면 자리를 비우고 ssh 를 죽인다
+}
+fn is_auth_failure(reason) -> bool {
+  role: ssh 의 인증 거부 문구 — OpenSSH 는 번역하지 않는다. 원격 셸의 "Permission denied"(noexec 홈 등)와 가르려고 괄호까지 본다
+}
+export class Proc {
+  role: 원격 명령 하나 — tokio Child 와 같은 꼴 (stdin·stdout·stderr·wait·wait_with_output). rplugins 가 tar·스크립트를 흘린다. drop 하면 원격 명령이 끝난다. 통로가 끊겨 코드를 받지 못하면 255 (종전 ssh 가 접속 실패에 내던 값)
+  fn wait() -> status
+  fn wait_with_output() -> output
+}
+export fn proc(host, cmd) -> Proc {
+  role: 원격 명령 실행 — 통로가 없으면 창 없이 연다 (실패는 Err)
+}

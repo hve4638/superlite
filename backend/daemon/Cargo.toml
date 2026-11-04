@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 superlite-common = { path = "../common" }
+superlite-tunnel = { path = "../tunnel" }
 base64 = "0.22"
 flate2 = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "process", "sync", "io-util", "io-std", "time", "signal"] }

@@ -1,58 +1,26 @@
-//! /forward·/forward/close 와 포워드 레지스트리 검증 (ticket remote-port-forward).
-//! 진짜 ssh 대신 PATH 앞에 둔 가짜 `ssh`(python) 가 `-N -L 127.0.0.1:P:H:Q` 를 TCP 중계로 흉내 낸다 —
-//! 레지스트리(참조 수·공유·close·/ws 수명 회수)와 준비 판정(로컬 포트 접속)을 본다. 진짜 ssh 경로는
-//! 원격 호스트로 손검증. 가짜 ssh 는 자기 pid 와 인자를 `fwd-<로컬 포트>` 파일에 남긴다 — 포워드 ssh 를 죽이는
-//! 테스트(ticket url-tab-forward-unreliable)가 쓴다.
+//! /forward·/forward/close 와 포워드 레지스트리 검증 (ticket remote-port-forward, remote-ssh-robust).
+//! 진짜 ssh 대신 PATH 앞에 둔 가짜 `ssh`(sh) 가 원격 명령을 격리 HOME 에서 돌린다 — 통로 부트스트랩이 그대로 돌고, 헬퍼는 시험용 examples/tunnel_helper 다.
+//! 레지스트리(참조 수·공유·close·/ws 수명 회수)와 통로가 끊긴 뒤의 동작을 본다. 가짜 ssh 는 자기 pid 와 인자를 `ssh-<host>` 파일에 남긴다.
 
 use std::sync::Arc;
 use std::sync::Mutex;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const FAKE_SSH: &str = r#"#!/usr/bin/env python3
-import os, socket, sys, threading
-args = sys.argv[1:]
-host = args[-1]
-fwd = None
-i = 0
-while i < len(args):
-    if args[i] == '-L':
-        fwd = args[i + 1]
-        i += 2
-    else:
-        i += 1
-if host == 'bad':
-    sys.stderr.write('fake ssh: cannot connect to bad\n')
-    sys.exit(255)
-lh, lp, th, tp = fwd.rsplit(':', 3)
-with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'fwd-' + lp), 'w') as f:
-    f.write('\n'.join([str(os.getpid())] + args))
-srv = socket.socket()
-srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-srv.bind((lh, int(lp)))
-srv.listen(8)
-def pipe(a, b):
-    try:
-        while True:
-            d = a.recv(4096)
-            if not d:
-                break
-            b.sendall(d)
-    except OSError:
-        pass
-    try:
-        b.shutdown(socket.SHUT_WR)
-    except OSError:
-        pass
-while True:
-    c, _ = srv.accept()
-    try:
-        t = socket.create_connection((th, int(tp)), timeout=2)
-    except OSError:
-        c.close()
-        continue
-    threading.Thread(target=pipe, args=(c, t), daemon=True).start()
-    threading.Thread(target=pipe, args=(t, c), daemon=True).start()
+const FAKE_SSH: &str = r#"#!/bin/sh
+all="$*"
+while [ "$1" = "-o" ]; do shift 2; done
+host="$1"
+shift
+if [ "$host" = bad ]; then
+  echo 'fake ssh: cannot connect to bad' >&2
+  exit 255
+fi
+d="$(dirname "$0")"
+printf '%s\n%s\n' "$$" "$all" > "$d/ssh-$host"
+export HOME="$d/home-$host"
+mkdir -p "$HOME"
+exec sh -c "$1"
 "#;
 
 fn fake_dir() -> std::path::PathBuf {
@@ -76,8 +44,12 @@ fn install_fake_ssh() {
     }
     let path = std::env::var("PATH").unwrap_or_default();
     std::env::set_var("PATH", format!("{}:{path}", dir.display()));
-    // ControlPath 디렉터리·remote.json 을 실 환경과 분리
     std::env::set_var("SUPERLITE_SOCK", std::env::temp_dir().join("slt-none.sock"));
+    std::env::set_var("SUPERLITE_FORWARD_LINGER_SECS", "0");
+    // 통로 헬퍼 — cargo test 가 함께 빌드한 시험용 실행 파일 (relay 가 "원격" 에 올린다)
+    let helper = std::env::current_exe().unwrap().parent().unwrap().parent().unwrap().join("examples/tunnel_helper");
+    assert!(helper.is_file(), "{} 가 없다", helper.display());
+    std::env::set_var("SUPERLITE_DAEMON_BIN", helper);
     *done = true;
 }
 
@@ -159,7 +131,7 @@ async fn registry_local_session_is_400_and_ssh_failure_is_502() {
 
 #[tokio::test]
 async fn shares_by_key_and_closes_on_last_ref() {
-    let list = Arc::new(Mutex::new(vec![("r1".to_string(), Some(std::path::PathBuf::from("ssh://x/home/x")))]));
+    let list = Arc::new(Mutex::new(vec![("r1".to_string(), Some(std::path::PathBuf::from("ssh://share/home/x")))]));
     let port = spawn_serve(superlite_backend::SessionRoots::Registry(list)).await;
     let target = spawn_target().await;
     let q = format!("session=r1&host=127.0.0.1&port={target}");
@@ -178,7 +150,7 @@ async fn shares_by_key_and_closes_on_last_ref() {
     // 하나 반납 → 아직 산다
     assert_eq!(post(port, &format!("/forward/close?{q}"), true).await.0, 204);
     assert!(read_hello(p1).await);
-    // 마지막 반납 → 프로세스 종료, 포트 닫힘
+    // 마지막 반납 → 포트 닫힘
     assert_eq!(post(port, &format!("/forward/close?{q}"), true).await.0, 204);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!read_hello(p1).await, "마지막 참조 반납 뒤 포트가 닫힌다");
@@ -195,10 +167,10 @@ async fn ws_end_reaps_session_forwards() {
     // 그 세션의 포워드가 전부 거둬진다. 다른 세션의 포워드는 남는다
     let port = spawn_serve(superlite_backend::SessionRoots::Fixed(std::env::temp_dir())).await;
     let target = spawn_target().await;
-    let (st, body) = post(port, &format!("/forward?session=a&folder=ssh://x/home/x&host=127.0.0.1&port={target}"), true).await;
+    let (st, body) = post(port, &format!("/forward?session=a&folder=ssh://reap/home/x&host=127.0.0.1&port={target}"), true).await;
     assert_eq!(st, 200, "{body}");
     let pa = fwd_port(&body);
-    let (_, body) = post(port, &format!("/forward?session=b&folder=ssh://x/home/x&host=127.0.0.1&port={target}"), true).await;
+    let (_, body) = post(port, &format!("/forward?session=b&folder=ssh://reap/home/x&host=127.0.0.1&port={target}"), true).await;
     let pb = fwd_port(&body);
     assert!(read_hello(pa).await && read_hello(pb).await);
     let req = format!(
@@ -215,54 +187,36 @@ async fn ws_end_reaps_session_forwards() {
     assert!(read_hello(pb).await, "세션 b 는 그대로");
 }
 
-/// 로컬 포트 p 를 맡은 가짜 ssh 의 (pid, 인자)
-fn fake_fwd(p: u16) -> (String, Vec<String>) {
-    let text = std::fs::read_to_string(fake_dir().join(format!("fwd-{p}"))).unwrap();
+/// 그 원격의 가짜 ssh 의 (pid, 인자)
+fn fake_ssh(host: &str) -> (String, Vec<String>) {
+    let text = std::fs::read_to_string(fake_dir().join(format!("ssh-{host}"))).unwrap();
     let mut lines = text.lines().map(str::to_string);
-    (lines.next().unwrap(), lines.collect())
+    (lines.next().unwrap(), lines.next().unwrap().split(' ').map(str::to_string).collect())
 }
 
 #[tokio::test]
-async fn dead_forward_ssh_is_respawned_on_next_open() {
-    // ticket url-tab-forward-unreliable — 포워드 ssh 가 죽은 뒤 같은 대상을 다시 열면 죽은 포트가 아니라 새로 띄운
-    // 살아 있는 포트가 온다. 참조 수는 이어져 죽기 전에 쥔 참조의 close 도 맞는다
-    let list = Arc::new(Mutex::new(vec![("r2".to_string(), Some(std::path::PathBuf::from("ssh://x/home/x")))]));
+async fn same_port_works_after_tunnel_dies() {
+    // ticket url-tab-forward-unreliable·remote-ssh-robust — 통로가 끊겨도 포트는 그대로이고, 다음 연결이 통로를 다시 연다
+    let list = Arc::new(Mutex::new(vec![("r2".to_string(), Some(std::path::PathBuf::from("ssh://revive/home/x")))]));
     let port = spawn_serve(superlite_backend::SessionRoots::Registry(list)).await;
     let target = spawn_target().await;
     let q = format!("session=r2&host=127.0.0.1&port={target}");
     let (st, body) = post(port, &format!("/forward?{q}"), true).await;
     assert_eq!(st, 200, "{body}");
     let p1 = fwd_port(&body);
-    let (_, body) = post(port, &format!("/forward?{q}"), true).await;
-    assert_eq!(fwd_port(&body), p1, "살아 있으면 공유 (참조 2)");
     assert!(read_hello(p1).await);
-    // 포워드 ssh 는 keepalive 를 갖고 ControlMaster 를 거치지 않는 자기 연결이다
-    let (pid, args) = fake_fwd(p1);
+    // 모든 ssh 는 keepalive 를 갖고 ControlMaster 를 쓰지 않는다
+    let (pid, args) = fake_ssh("revive");
     assert!(args.iter().any(|a| a == "ServerAliveInterval=15"), "{args:?}");
-    assert!(args.iter().any(|a| a == "ServerAliveCountMax=3"), "{args:?}");
+    assert!(args.iter().any(|a| a == "ServerAliveCountMax=4"), "{args:?}");
     assert!(args.iter().all(|a| !a.starts_with("ControlMaster=")), "{args:?}");
     #[cfg(unix)]
     assert!(args.iter().any(|a| a == "ControlPath=none"), "{args:?}");
     // 연결 reset 등으로 ssh 가 죽는다
     assert!(std::process::Command::new("kill").arg(&pid).status().unwrap().success());
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(!read_hello(p1).await, "죽은 ssh 의 포트는 닫혀 있다");
-    // 다시 열면 새 ssh·새 포트 (참조 3)
-    let (st, body) = post(port, &format!("/forward?{q}"), true).await;
-    assert_eq!(st, 200, "{body}");
-    let p2 = fwd_port(&body);
-    assert_ne!(p2, p1, "죽은 포트를 돌려주지 않는다");
-    assert!(read_hello(p2).await, "새 포트는 대상에 닿는다");
-    // 되살린 항목은 다시 공유된다 (참조 4)
+    assert!(read_hello(p1).await, "같은 포트로 다시 닿는다");
+    assert_ne!(fake_ssh("revive").0, pid, "새 ssh 로 다시 열렸다");
     let (_, body) = post(port, &format!("/forward?{q}"), true).await;
-    assert_eq!(fwd_port(&body), p2);
-    // 죽기 전 참조 둘 + 새 참조 하나 반납 → 아직 산다
-    for _ in 0..3 {
-        assert_eq!(post(port, &format!("/forward/close?{q}"), true).await.0, 204);
-    }
-    assert!(read_hello(p2).await, "참조가 남아 있으면 산다");
-    // 마지막 반납 → 닫힘
-    assert_eq!(post(port, &format!("/forward/close?{q}"), true).await.0, 204);
-    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    assert!(!read_hello(p2).await, "마지막 참조 반납 뒤 포트가 닫힌다");
+    assert_eq!(fwd_port(&body), p1, "참조가 이어진다");
 }

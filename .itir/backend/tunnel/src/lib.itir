@@ -1,0 +1,30 @@
+role: ssh 통로 하나 안의 스트림 (ticket remote-ssh-robust) — relay 와 원격 헬퍼(데몬 --tunnel)가 ssh 의 stdin·stdout 위에서 yamux 로 스트림을 나눈다 (스트림별 흐름 제어·16KiB 조각 번갈아 보내기. 직접 짜지 않는다). 데몬·tcp·명령·ping 네 종류이고 열 때 JSON 한 줄로 고른다. 둘은 한 빌드로 배포되므로 규약 버전을 두지 않는다
+
+export val HELLO
+export type Stream
+export class Timing {
+  role: 끊김 판정 간격 (기본 ping 2초·불안정 5초·침묵 20초) — 시험에서만 줄인다
+}
+export class Client {
+  role: relay 쪽 통로 (복제해 나눠 쓴다). ping 스트림으로 왕복을 만들고 통로에 아무 바이트도 들어오지 않은 채 침묵이 차면 죽은 것으로 본다 — 큰 전송에 밀려 ping 답이 늦어도 다른 바이트가 오면 살아 있다. ssh keepalive 로 대신하지 않는 이유는 그 값이 인증 중 응답 대기 상한이기도 해 짧게 잡을 수 없기 때문이다. 이 PC 가 잠들었다 깨면 깨어난 뒤의 침묵만 센다
+  fn new(r, w, timing) -> Client
+  fn closed()
+  fn is_closed() -> bool
+  fn unstable() -> receiver {
+    role: 침묵이 Timing.unstable 을 넘었는가 — 답이 다시 오면 false 로 돌아온다
+  }
+  fn abandon() {
+    role: 판정을 기다리지 않고 통로를 끝낸다 — 침묵 중인데 같은 경로로 새 접속이 되는 것을 호출자가 확인했을 때
+  }
+  fn daemon() -> Stream
+  fn tcp(host, port) -> Stream
+  fn exec(cmd) -> RemoteChild
+}
+export class RemoteChild {
+  role: 원격 명령 하나 — stdin·stdout·stderr 를 뗄 수 있다. 명령 스트림은 양방향 프레임(kind+길이)이고 스트림이 끝나면 헬퍼가 명령을 죽인다 (drop = 종전의 ssh kill)
+  fn wait() -> code?
+  fn wait_with_output() -> output
+}
+export fn serve(r, w, connect, silent) {
+  role: 헬퍼 본체 — 통로가 끝날 때까지 돈다. connect 가 "데몬 스트림을 어디에 잇는가" 의 유일한 자리다. silent 동안 아무 바이트도 오지 않으면 끝낸다 (망이 끊기면 ssh 가 EOF 를 주지 않는다)
+}

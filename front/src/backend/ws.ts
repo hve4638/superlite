@@ -8,8 +8,8 @@
  * 쪽은 backend/daemon/src.
  *
  * 재연결: 끊기면 1초 뒤 재시도, 무한. 원격 접속 실패(close 4502)만 대기를 2배씩 늘려
- * 30초까지 (attach 성공이 1초로 되돌린다) — 불안정한 링크에서 ssh 를 1초마다 난타하지
- * 않으면서도 링크가 돌아오면 스스로 붙는다. WS URL 의 session id 로 데몬이 같은 세션
+ * 15초까지 (attach 성공이 1초로 되돌린다) — 불안정한 링크에서 ssh 를 1초마다 난타하지
+ * 않으면서도 링크가 돌아오면 스스로 붙는다. 서버가 인증을 거부하면(close 4503) 멈추고 Retry 를 기다린다. WS URL 의 session id 로 데몬이 같은 세션
  * (터미널·끊김 중 출력 버퍼)을 이어 붙인다. 끊김 중 요청은 큐에 남아 재연결 후 전송되고,
  * 끊기는 순간 진행 중이던 요청만 실패한다 (실행 여부 불명 — 네트워크 실패의 본질).
  */
@@ -42,7 +42,7 @@ function bytesToBase64(bytes: Uint8Array): string {
 
 /** 재연결 대기 — 기본값과 상한. 원격 접속 실패(4502)마다 2배로 늘고 attach 성공이 기본값으로 되돌린다 */
 const RECONNECT_BASE_MS = 1000;
-const RECONNECT_MAX_MS = 30_000;
+const RECONNECT_MAX_MS = 15_000;
 
 /** base64 → bytes — 서비스 소켓 연결의 serviceData (와이어 v33) */
 function base64ToBytes(b64: string): Uint8Array {
@@ -106,6 +106,7 @@ export class WsBackend implements ThinBackend {
   private connHandler: ((connected: boolean, error?: string) => void) | null = null;
   private stageHandler: ((stage: ConnectStage | null, bytes?: number) => void) | null = null;
   private askHandler: ((ask: SshAsk | null) => void) | null = null;
+  private linkHandler: ((unstable: boolean) => void) | null = null;
   /** 이 연결에서 사용자가 ssh 질문을 취소했다 — 이어지는 close 4502 는 자동 재시도하지 않는다 (2초 뒤 같은 대화상자가 다시 뜬다).
    *  연결마다 onopen 이 푼다 — 다시 붙는 길은 reconnect()(Retry) 뿐이다 */
   private askCancelled = false;
@@ -123,6 +124,8 @@ export class WsBackend implements ThinBackend {
   private authHandler: (() => void) | null = null;
   /** 다음 재연결까지의 대기 (ms) — 원격 접속 실패마다 2배, attach 응답이 기본값으로 되돌린다 */
   private retryDelay = RECONNECT_BASE_MS;
+  /** 이번 소켓을 연 시각 — 재시도 간격은 시작부터 시작까지로 잰다. 망이 끊겨 수십 초 걸린 시도 뒤에 또 기다리면 복구가 그만큼 늦는다 */
+  private connectAt = 0;
   /** 예약된 재연결 타이머 — reconnect()(사용자 Retry)가 대기를 건너뛰고 즉시 붙을 때 취소한다 */
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
   /** 열려 있던 소켓의 close 진단 (ticket app-ws-reconnect-blip) — 앱이 app.log 에 남긴다 */
@@ -137,6 +140,7 @@ export class WsBackend implements ThinBackend {
 
   private connect(): void {
     if (this.disposed || this.gaveUp) return; // dispose·포기 후 도착한 재시도 타이머
+    this.connectAt = Date.now();
     this.ws = new WebSocket(this.url);
     // 대형 payload 바이너리 프레임 (와이어 v6) — 기본 Blob 은 비동기 읽기가 한 겹 더 든다
     this.ws.binaryType = 'arraybuffer';
@@ -192,6 +196,17 @@ export class WsBackend implements ThinBackend {
             }
           },
         });
+        return;
+      }
+      if (msg.event === 'sshAskDone') {
+        // 같은 질문이 기다리는 모든 창·세션에 간다 (ticket remote-ssh-robust) — 어딘가에서 답했으니 이쪽 대화상자를 거둔다. 취소였다면 이쪽도 자동 재시도하지 않는다
+        if (msg.cancelled === true) this.askCancelled = true;
+        this.askHandler?.(null);
+        return;
+      }
+      if (msg.event === 'linkState') {
+        // 원격 통로가 잠시 답이 없다 (ticket remote-ssh-robust) — 끊김 판정 전의 상태. 소켓은 그대로 열려 있다
+        this.linkHandler?.(msg.unstable === true);
         return;
       }
       if (msg.event === 'termData') {
@@ -410,6 +425,17 @@ export class WsBackend implements ThinBackend {
         this.connHandler?.(false);
         return;
       }
+      // 4503 = 서버가 인증을 거부했다 (ticket remote-ssh-robust, 사용자 결정 2026-11-03). 다시 시도하면 서버에 실패만 쌓여 차단될 수 있다 — 자동 재시도를 멈추고
+      // Retry(reconnect())를 기다린다. 큐는 4502 처럼 남긴다
+      if (ev.code === 4503) {
+        this.gaveUp = true;
+        this.opened = false;
+        const reason = ev.reason || '인증이 거부됐다';
+        for (const p of this.pending.values()) p.reject(new Error(reason));
+        this.pending.clear();
+        this.connHandler?.(false, reason);
+        return;
+      }
       // 4502 = relay 의 접속 실패. 원인이 영구적일 수도(공개키 거부·바이너리 부재) 일시적일 수도
       // (링크 단절) 있는데, 종전에는 한 번에 영구 포기라 불안정한 링크에서 첫 1초 재시도가
       // 끊김 구간에 걸리면 그대로 얼어붙었다 — 앱 재시작 말고는 복구가 없었다
@@ -504,7 +530,7 @@ export class WsBackend implements ThinBackend {
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
       this.connect();
-    }, this.retryDelay);
+    }, Math.max(RECONNECT_BASE_MS, this.retryDelay - (Date.now() - this.connectAt)));
   }
 
   /** 사용자 주도 재접속 (Retry·로그인 통과) — 영구 포기(4401·4403)를 되돌리고, 백오프 대기 중이면 기다리지 않고 지금 붙는다 */
@@ -677,6 +703,10 @@ export class WsBackend implements ThinBackend {
 
   onSshAsk(cb: (ask: SshAsk | null) => void): void {
     this.askHandler = cb;
+  }
+
+  onLinkState(cb: (unstable: boolean) => void): void {
+    this.linkHandler = cb;
   }
 
   /** 인증 거부(close 4401) 구독 — 웹 셸만 붙인다 (host.ts). 앱은 주입 토큰이라 이 경로가

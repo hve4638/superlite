@@ -299,7 +299,7 @@ function onTitleBarDown(e: MouseEvent): void {
               <!-- 세션의 터미널 상태 요약 점 (ticket agent-hooks-status) — 노랑/초록 반반, 닫기 요청만 있으면 빨강 -->
               <TerminalBadge :dot="sessionDot(tab.id)" />
             </template>
-            <!-- 로딩 스피너 — 초기 로드(ctx.init) 중, X 바로 왼쪽. 예비 파이프 접속은 상태바 단계가
+            <!-- 로딩 스피너 — 초기 로드(ctx.init) 중, X 바로 왼쪽. 통로가 이미 있으면 상태바 단계가
                  안 보이므로 로드 완료의 유일한 시각 신호다 -->
             <span v-if="loading.has(tab.id)" class="session-loading codicon codicon-loading codicon-modifier-spin" />
             <!-- 서브 창은 전환만 — 닫기·+·이름·이동은 메인 창에서 (2026-09-08 사용자 결정) -->

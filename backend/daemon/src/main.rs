@@ -262,7 +262,7 @@ fn err<E: std::fmt::Display>(e: E) -> String {
 }
 
 /// 이 데몬 빌드의 식별 — 자기 실행 파일의 내용 해시 (common build_id). IPC 주소·락·pid 파일의 키라
-/// 모든 모드(본체·--pipe·--clean·--credential)가 같은 값을 쓴다. 한 번 계산. 자기 실행 파일을 읽지
+/// 모든 모드(본체·--tunnel·--clean·--credential)가 같은 값을 쓴다. 한 번 계산. 자기 실행 파일을 읽지
 /// 못하면 주소를 정할 수 없다 — 즉시 종료 (백엔드는 접속 실패 → 재시도로 드러낸다)
 fn build() -> &'static str {
     static BUILD: OnceLock<String> = OnceLock::new();
@@ -298,9 +298,9 @@ async fn main() {
         println!("{}", superlite_common::version_line("superlite-daemon"));
         return;
     }
-    // 데모 모드 (ticket demo-tmux-server-lifecycle) — `--demo-guard <tag>`·`--demo-clean <tag>`·`--pipe --demo <tag>`.
+    // 데모 모드 (ticket demo-tmux-server-lifecycle) — `--demo-guard <tag>`·`--demo-clean <tag>`·`--tunnel --demo <tag>`.
     // 값 인자라 위치로 읽는다. unix 전용 — Windows 는 --demo-clean 을 무동작 성공으로(원격이 Windows 인 데모의 정리 명령),
-    // --pipe --demo 는 데모 표시를 무시하고 보통 헬퍼로 뜬다 (tmux 가 없어 가를 서버가 없다)
+    // --tunnel --demo 는 데모 표시를 무시하고 보통 헬퍼로 뜬다 (tmux 가 없어 가를 서버가 없다)
     let demo_arg = |flag: &str| {
         let args: Vec<String> = std::env::args().collect();
         args.iter().position(|a| a == flag).and_then(|i| args.get(i + 1).cloned())
@@ -323,16 +323,16 @@ async fn main() {
             std::process::exit(0);
         }
     }
-    // --pipe: ssh 헬퍼 모드 — 데몬 본체가 아니라 stdio ↔ 데몬 소켓 중계자로 뜬다
-    if std::env::args().any(|a| a == "--pipe") {
+    // --tunnel: ssh 헬퍼 모드 — 데몬 본체가 아니라 ssh 통로의 원격 쪽 끝으로 뜬다 (ticket remote-ssh-robust)
+    if std::env::args().any(|a| a == "--tunnel") {
         #[cfg(unix)]
         if let Some(tag) = demo_arg("--demo") {
             if let Err(e) = demo::pipe_env(&tag) {
-                eprintln!("superlite-daemon --pipe: {e}");
+                eprintln!("superlite-daemon --tunnel: {e}");
                 std::process::exit(1);
             }
         }
-        pipe_main().await;
+        tunnel_main().await;
         return;
     }
     // --service-host: 서비스 헬퍼 모드 (와이어 v33, ticket background-service) — tmux pane 안에서 서비스 프로세스를 띄우고
@@ -531,49 +531,46 @@ fn log_line(s: &str) {
     let _ = writeln!(std::io::stderr(), "{s}");
 }
 
-/// ssh 헬퍼 모드 — 백엔드가 `ssh host superlite-daemon --pipe` 로 원격(=이 머신)에
-/// 이 프로세스를 띄운다 (ws docs/decision/remote-ssh.md). 이 머신의 데몬 소켓에 접속
-/// (부재 시 자기 자신을 데몬으로 spawn)해 stdin/stdout 과 양방향 중계만 한다 — 내용
-/// 해석 없음. 로컬 relay 의 daemon_conn+spawn 대응물이고, "헬퍼가 곧 원격의 데몬"
-/// 대칭의 접점이다 (relay 는 별개 크레이트 + common 은 tokio 무의존이라 소량 중복 수용).
+/// ssh 통로의 원격 쪽 끝 — relay 가 `ssh <원격> sh -s` 안에서 이 모드로 exec 한다 (ws docs/decision/remote-ssh.md 2026-11-03 개정). stdin·stdout 이
+/// 통로이고 그 안에서 스트림을 받는다 (superlite_tunnel). 데몬 스트림 하나가 이 머신의 데몬 소켓 연결 하나다 — 탭마다 따로라 데몬은 통로를
+/// 모른다. "헬퍼가 곧 원격의 데몬" 대칭의 접점이고, 내용을 해석하지 않는다.
 ///
-/// ssh 가 죽으면(네트워크 단절·창 닫기) stdin EOF → 종료. 데몬 쪽 연결 drop 이 세션을
-/// detach 로 돌리고, 세션 grace 안의 재접속(새 헬퍼)이 터미널을 이어받는다.
-async fn pipe_main() {
+/// 통로가 끝나면(ssh 종료 = stdin EOF, 또는 침묵 10분 — 망이 끊기면 sshd 가 한참 모른다) 프로세스를 끝낸다. 데몬 쪽 연결 drop 이 세션을
+/// detach 로 돌리고, 세션 grace 안의 재접속이 터미널을 이어받는다. 10분은 데몬의 무입력 판정과 같다
+async fn tunnel_main() {
+    let (in_r, mut out_w) = (tokio::io::stdin(), tokio::io::stdout());
+    // WHY: 이 줄이 나가기 전까지 relay 는 yamux 를 시작하지 않는다 — 앞선 셸이 stdin 을 미리 읽어 프레임을 삼키는 일이 없다
+    if out_w.write_all(format!("{}\n", superlite_tunnel::HELLO).as_bytes()).await.is_err() || out_w.flush().await.is_err() {
+        std::process::exit(1);
+    }
+    superlite_tunnel::serve(in_r, out_w, connect_daemon, Duration::from_secs(600)).await;
+    // WHY: return 으로 런타임을 내리면 stdin 을 읽는 블로킹 스레드가 끝나길 기다린다 (ssh 가 stdin 을 닫을 때까지 남는다)
+    std::process::exit(0);
+}
+
+#[cfg(unix)]
+type DaemonSock = tokio::net::UnixStream;
+#[cfg(windows)]
+type DaemonSock = tokio::net::windows::named_pipe::NamedPipeClient;
+
+/// 이 머신의 데몬 소켓에 접속 (없으면 자기 자신을 데몬으로 spawn) — 로컬 relay 의 daemon_conn+spawn 대응물 (relay 는 별개 크레이트 + common 은
+/// tokio 무의존이라 소량 중복 수용)
+async fn connect_daemon() -> Result<DaemonSock, String> {
     let sock = sock();
-    let mut stream = None;
     for i in 0..50 {
         #[cfg(unix)]
         let conn = tokio::net::UnixStream::connect(&sock).await;
         #[cfg(windows)]
         let conn = tokio::net::windows::named_pipe::ClientOptions::new().open(sock.as_os_str());
         if let Ok(s) = conn {
-            stream = Some(s);
-            break;
+            return Ok(s);
         }
         if i == 0 {
             spawn_self_daemon();
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    let Some(stream) = stream else {
-        eprintln!("superlite-daemon --pipe: 데몬 기동 실패 (5초): {}", sock.display());
-        std::process::exit(1);
-    };
-    let (mut sock_r, mut sock_w) = tokio::io::split(stream);
-    let (mut in_r, mut out_w) = (tokio::io::stdin(), tokio::io::stdout());
-    // 어느 방향이든 끝나면(EOF·에러) 즉시 프로세스 종료로 나머지를 정리한다.
-    // WHY: return 으로 런타임을 내리면 stdin 을 읽는 블로킹 스레드가 끝나길 기다린다 —
-    //      데몬이 먼저 끊은 경우(attach 실패) ssh 가 stdin 을 닫을 때까지 살아남고, relay 는
-    //      이 프로세스의 종료(EOF)를 기다려 서로 교착했다 (실측 2026-09-03)
-    tokio::select! {
-        _ = tokio::io::copy(&mut in_r, &mut sock_w) => {}
-        _ = tokio::io::copy(&mut sock_r, &mut out_w) => {}
-    }
-    // tokio Stdout 의 쓰기는 블로킹 스레드에서 끝난다 — flush 없이 exit 하면 데몬의 마지막
-    // 응답(attach 실패 사유)이 유실된다 (실측)
-    let _ = out_w.flush().await;
-    std::process::exit(0);
+    Err(format!("데몬 기동 실패 (5초): {}", sock.display()))
 }
 
 /// git 이 이 데몬을 credential helper 로 부르는 설정값 — `!'<exe>' --credential` (셸 명령 형식 —

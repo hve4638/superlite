@@ -3,7 +3,7 @@ role: 데모 수명 정리 (ticket demo-tmux-server-lifecycle, 사용자 결정 
 import { demo_dir, demo_create, demo_verify, lock_path, open_lock_file, pidfd_lock_holder, pidfd_signal, DEMO_DAEMON_SOCK, DEMO_TMUX_SOCK, DEMO_OWNER_LOCK, DEMO_RELAY_PID, DEMO_REMOTES } from '../../common/src'
 
 export fn pipe_env(tag) {
-  role: `--pipe --demo <tag>` — 원격 헬퍼가 데모 폴더를 만들고(demo_create, 있어도 된다) SUPERLITE_SOCK·SUPERLITE_TMUX_SOCK 을 그리로 돌린다. 소켓을 읽기 전에, 헬퍼가 띄울 데몬이 env 를 물려받도록 부른다
+  role: `--tunnel --demo <tag>` — 원격 헬퍼가 데모 폴더를 만들고(demo_create, 있어도 된다) SUPERLITE_SOCK·SUPERLITE_TMUX_SOCK 을 그리로 돌린다. 소켓을 읽기 전에, 헬퍼가 띄울 데몬이 env 를 물려받도록 부른다
 }
 export fn guard_main(tag) -> exit_code {
   role: `--demo-guard <tag>` 감시 프로세스 — SIGHUP·SIGINT 무시(relay 가 프로세스 그룹도 갈라 둔다), relay 가 쥔 owner.lock 을 lock() 으로 기다린다(어떻게 끝나든 커널이 푼다). 대기 오류면 정리하지 않는다 — 살아 있는 데모를 지울 수 있다. 풀리면 relay.pid 삭제(--demo-stop 이 끝난 relay 의 재사용 pid 를 보지 않게) → demo_verify → clean_remotes → clean

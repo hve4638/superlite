@@ -139,6 +139,37 @@ try {
   const res2 = await Promise.race([req2, sleep(1500).then(() => 'timeout')]);
   assert.deepStrictEqual(res2, { echo: 'stat' }, `4403 → reconnect 뒤 큐 전송: ${JSON.stringify(res2)}`);
 
+  // ---- 2a) 4503(ssh 인증 거부) — 사유를 알리고 멈춘다. Retry(reconnect())로만 다시 붙는다 (ticket remote-ssh-robust)
+  state.conns = 0;
+  state.received.length = 0;
+  policy = (n) => (n === 1 ? { close: { code: 4503, reason: 'Permission denied (publickey)' } } : null);
+  const b2d = new WsBackend(url, 's2d');
+  backends.push(b2d);
+  const conn2d = [];
+  b2d.onConnection((ok, err) => conn2d.push([ok, err]));
+  await sleep(2500); // 4502 였다면 이 사이에 자동 재연결이 붙었을 시간
+  assert.deepStrictEqual(conn2d.at(-1), [false, 'Permission denied (publickey)'], `4503 통보: ${JSON.stringify(conn2d)}`);
+  assert.strictEqual(state.conns, 1, `4503 뒤 자동 재연결이 없어야 한다 (conns=${state.conns})`);
+  const req2d = b2d.stat('/d');
+  b2d.reconnect();
+  assert.deepStrictEqual(await Promise.race([req2d, sleep(1500).then(() => 'timeout')]), { echo: 'stat' }, '4503 → reconnect 뒤 큐 전송');
+
+  // ---- 2a') linkState — 소켓은 열린 채 불안정을 알리고 되돌린다. 연결 상태 통보는 일어나지 않는다 (ticket remote-ssh-robust)
+  state.conns = 0;
+  policy = () => null;
+  const b2e = new WsBackend(url, 's2e');
+  backends.push(b2e);
+  const link2e = [];
+  const conn2e = [];
+  b2e.onLinkState((u) => link2e.push(u));
+  b2e.onConnection((ok) => conn2e.push(ok));
+  await b2e.stat('/e');
+  for (const s of sockets) s.write(frame(1, Buffer.from(JSON.stringify({ event: 'linkState', unstable: true }))));
+  for (const s of sockets) s.write(frame(1, Buffer.from(JSON.stringify({ event: 'linkState', unstable: false }))));
+  await sleep(200);
+  assert.deepStrictEqual(link2e, [true, false], `linkState 통보: ${JSON.stringify(link2e)}`);
+  assert.deepStrictEqual(conn2e, [], 'linkState 는 연결 상태를 바꾸지 않는다');
+
   // ---- 2b) 4401(인증 거부)도 영구 포기 — 구독자(onAuthRequired)에게 알리고 reconnect() 를 기다린다
   //          (ticket ws-auth-reject-reconnect-storm). 4502 의 백오프가 이 정지를 덮지 않아야 한다
   state.conns = 0;

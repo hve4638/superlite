@@ -167,6 +167,8 @@ export function createWatch(
     /** 한 번이라도 attach 됐다 — 원격 머신의 플러그인 목록은 그 뒤에 읽는다 (plugin.ts sessionMachines). 접속 전에 읽으면
      *  비밀번호를 아직 받지 못해 ssh 가 실패한다 (ticket ssh-password-prompt) */
     attached: false,
+    /** 원격 통로가 몇 초째 답이 없다 — 끊겼다고 판정하기 전의 상태. 연결이 닫히면 내린다 */
+    unstable: false,
   });
 
   /** 연결 상태 구독 — 초기 로드보다 먼저 (원격 ssh 실패는 첫 readDir 응답 자리에 오므로,
@@ -193,8 +195,10 @@ export function createWatch(
     });
     // ssh 질문(비밀번호·호스트 키·2FA)은 이 세션의 연결이 낸 것 — 연결이 닫히면(null) 남은 것을 거둔다 (ticket ssh-password-prompt)
     backend.onSshAsk?.((ask) => (ask ? pushSshAsk(backend, ask) : dropSshAsks(backend)));
+    backend.onLinkState?.((unstable) => (connection.unstable = unstable));
     backend.onConnection?.((ok, error) => {
       connection.ok = ok;
+      connection.unstable = false;
       connection.error = error ?? null;
       // 실패는 마지막으로 받은 단계에서 난 것 — 단계 이벤트가 없었으면(로컬·4403) null
       connection.failedStage = error ? connection.stage : null;

@@ -1,7 +1,7 @@
 import { PluginEntry, SOURCE_RECORD, plugin_file_path } from './conf'
 import { claim, client, download, extract, send, Claim, Refuse } from './fetch'
 import { manifest_id, name_ok, parse_record, read_record, Kind, Record } from './source'
-import { command, walk_dir, write_tar, Entry, DONE_MARK } from './ssh'
+import { walk_dir, write_tar, Entry, DONE_MARK } from './ssh'
 
 role: 원격 머신의 플러그인 설치 폴더 (ticket plugin-placement-local-remote, ws decision/plugin-architecture "플러그인 유형과 설치 위치") — workspace 플러그인은 세션 머신에 설치되고 그 머신의 세션에서만 켜진다. 원격의 설치 폴더는 데몬 설정 폴더와 같은 자리 `${XDG_CONFIG_HOME:-$HOME/.config}/<SLUG>/plugins/<id>/`(채널별)라 같은 채널의 superlite 는 어느 PC 에서 붙든 같은 폴더를 보고 그 원격에서는 한 벌만 돈다 (사용자 목표: 다른 PC 의 superlite 사이 버전·구성 불일치 제거). relay 가 ssh 로 목록·파일 읽기·놓기·제거·받기를 한다 — 와이어 변경 없음. 원격 명령은 `sh -s`(스크립트는 stdin) 또는 `sh -c '<스크립트>'`(stdin 은 tar) — 로그인 셸이 sh 계열이 아니어도 같은 문법. tar 를 받는 스크립트에는 역슬래시를 쓰지 않는다 (fish 의 작은따옴표가 `\\` 를 바꾼다). 테스트는 ssh 없이 이 머신의 sh 로 같은 스크립트를 돌린다 (host 이름이 XDG_CONFIG_HOME 을 고르고, `nonet-` 이면 PATH 에 curl·unzip 이 없다) 원격 명령·종료 코드 도구(sq·remote·conn·failed·last_line·NO_TOOLS·NO_NET·NO_DIRECT)는 noderun(플러그인 main 런타임의 node 설치, ticket plugin-main-renderer 2단계)도 쓴다
 
@@ -22,7 +22,7 @@ export fn spot(host, rel) -> path {
   role: 원격 자리의 작업 키(fetch::claim) — `ssh:<host>/<플러그인 폴더 이름>[/<sub>]`. 설치·제거는 폴더 통째, 받기는 그 안의 sub — 서로 막는다 (원격의 $HOME 은 이 PC 가 모르므로 폴더 이름으로 맞춘다)
 }
 export fn remote(host, script?) -> Command {
-  role: 원격 명령 — script 가 없으면 `sh -s`, 있으면 `sh -c '<스크립트>'` (ssh::command, 테스트는 이 머신의 /bin/sh)
+  role: 원격 명령 — script 가 없으면 `sh -s`, 있으면 `sh -c '<스크립트>'` (통로 안에서 — tunnel::proc, 테스트는 이 머신의 /bin/sh)
 }
 export fn conn(host, out) -> out {
   role: ssh 접속 실패(255)는 사람이 읽는 사유로, 그 밖의 종료는 호출자가 본다

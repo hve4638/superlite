@@ -1,13 +1,12 @@
 //! ssh 의 질문(비밀번호·호스트 키 확인·2FA 코드)을 창으로 넘기는 통로 (ticket ssh-password-prompt, 사용자 결정 2026-11-02:
 //! 입력 대화상자 + relay 메모리 기억). ssh 에 SSH_ASKPASS=이 실행 파일 + SSH_ASKPASS_REQUIRE=force 를 주면 ssh 는 물을 때마다
 //! `<exe> <질문>` 을 띄우고 그 stdout 한 줄을 답으로 쓴다. 띄워진 쪽(askpass_main)은 ASKPASS_ENV 의 주소로 이 relay 에
-//! 질문을 보내고, relay 는 접속을 시작한 창(connect_remote 의 WebSocket)에 묻거나 기억한 값으로 답한다.
+//! 질문을 보내고, relay 는 통로를 여는 시도를 기다리는 창들(tunnel::run_attempt)에 묻거나 기억한 값으로 답한다.
 //!
 //! 비밀번호는 relay 메모리에 (호스트, 질문 문구) 단위로 둔다. 앱에서는 OS 자격 증명 저장소에도 두어 재시작 뒤에 다시 읽는다
-//! (sshpass 모듈, ticket ssh-password-store). 웹 서빙은 메모리뿐이라 relay 를 끄면 사라진다. Windows OpenSSH 는 ControlMaster 가
-//! 없어 접속 한 번에 ssh 를 여러 번 띄우고 포트 포워드·플러그인 조회도 매번 새로 인증하는데, 그 질문에 기억한 값으로 답해
-//! 대화상자는 처음 한 번만 뜬다. 같은 ssh 프로세스(nonce)가 같은 질문을 다시 하면 앞의 답이 틀린 것이라 기억을 지우고 다시
-//! 묻는다. 묻는 창이 없는 ssh(예비 파이프 보충·포워드·플러그인 조회)는 기억한 값으로만 답하고, 기억한 값이 없는 호스트는
+//! (sshpass 모듈, ticket ssh-password-store). 웹 서빙은 메모리뿐이라 relay 를 끄면 사라진다. 원격 머신마다 ssh 는 하나지만
+//! (tunnel 모듈) 재접속마다 새로 인증하므로, 그 질문에 기억한 값으로 답해 대화상자는 처음 한 번만 뜬다. 같은 ssh 프로세스(nonce)가 같은 질문을 다시 하면 앞의 답이 틀린 것이라 기억을 지우고 다시
+//! 묻는다. 묻는 창이 없는 ssh(플러그인 조회·포워드가 연 통로)는 기억한 값으로만 답하고, 기억한 값이 없는 호스트는
 //! 종전처럼 BatchMode=yes 로 띄운다 — 키 인증 접속은 동작이 그대로다.
 
 use std::collections::{HashMap, HashSet};
@@ -33,7 +32,7 @@ pub struct Ask {
     pub reply: oneshot::Sender<Option<String>>,
 }
 
-/// 묻는 창이 있는 접속 하나 (connect_remote 부터 첫 프레임까지 — lib AskChannel)
+/// 묻는 창이 있는 시도 하나 (tunnel::run_attempt 동안 — 헬퍼 시작까지. 그 뒤에 물을 일이 없다)
 struct Conv {
     host: String,
     tx: mpsc::UnboundedSender<Ask>,
@@ -53,8 +52,7 @@ static STATE: OnceLock<Option<State>> = OnceLock::new();
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 tokio::task_local! {
-    /// 지금 태스크가 묻는 창이 있는 접속의 것인가 — connect_remote 가 접속 태스크를 scope 로 감싼다. probe·헬퍼 배치·
-    /// pipe_conn 이 모두 ssh_base 를 거치므로 함수마다 인자로 나르지 않는다
+    /// 지금 태스크가 묻는 창이 있는 시도의 것인가 — tunnel::run_attempt 가 open_tunnel 을 scope 로 감싸므로 인자로 나르지 않는다
     static CONV: u64;
 }
 
@@ -97,7 +95,7 @@ fn secret(prompt: &str) -> bool {
     !prompt.contains("(yes/no")
 }
 
-/// ssh 명령에 질문 통로를 붙인다 — ssh_base 가 부른다. 묻는 창이 있는 접속이거나 그 호스트의 비밀번호를 기억하고 있으면
+/// ssh 명령에 질문 통로를 붙인다 — ssh_cmd 가 부른다. 묻는 창이 있는 접속이거나 그 호스트의 비밀번호를 기억하고 있으면
 /// askpass, 아니면 BatchMode=yes (종전 동작). 창 없는 ssh 는 NumberOfPasswordPrompts=1 — 기억한 값이 틀렸을 때 서버에
 /// 실패를 거듭 쌓지 않게
 pub(crate) fn configure(c: &mut tokio::process::Command, host: &str) {

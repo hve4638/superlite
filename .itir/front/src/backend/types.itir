@@ -324,8 +324,11 @@ port ThinBackend {
   fn onSshAsk(cb) {
     role: 원격 접속 중 ssh 질문 구독 (옵셔널 — WsBackend 만; relay 자체 이벤트, 데몬 와이어 밖). null = 이 백엔드의 질문이 모두 무효 (연결이 닫혔다)
   }
+  fn onLinkState(cb) {
+    role: 원격 통로의 침묵 구독 (옵셔널 — WsBackend 만; relay 자체 이벤트 linkState, 데몬 와이어 밖). true = 몇 초째 답이 없고 아직 끊겼다고 판정하지 않았다
+  }
   fn reconnect() {
-    role: 영구 실패(4403·4502) 뒤 사용자 주도 재접속 (옵셔널 — WsBackend 만). 실패하지 않은 연결에는 무동작
+    role: 영구 실패(4403·4502·4503) 뒤 사용자 주도 재접속 (옵셔널 — WsBackend 만). 실패하지 않은 연결에는 무동작
   }
   fn onInputBlocked(cb) {
     role: 터미널 입력 배압 상태 구독 (옵셔널 — mock 은 즉시 소화라 미구현). 미소화 입력이 창(1M chars)을 넘어 전송을 멈추면 (TerminalSession.id, true), 대기분이 모두 나가면 false. 셸이 입력을 읽지 않는 상황을 사용자에게 표면화하는 통로
