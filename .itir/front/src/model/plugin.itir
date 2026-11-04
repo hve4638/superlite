@@ -33,9 +33,9 @@ export fn pluginsEnabled() -> bool {
   role: relay 가 닿을 때만 (mock·주입 없는 앱 창은 불가)
 }
 export fn loadPlugins() {
-  role: 전체 로드 — 부팅(main.ts 가 loadSettings 뒤)·설정 탭 재로드 버튼·개발 폴더 변경. 이미 로드된 것은 deactivate 뒤 다시 import. 목록 실패는 경고 알림. 목록 직후 installMissingDepends 가 무언가 설치했으면 목록을 다시 받는다 (설치마다 하나씩 늘어 유한). 항목의 source(외부 출처 설치본의 출처 기록)는 PluginRecord.source 로 싣고, 끝에서 pluginSources.checkSourceUpdates 로 새 버전을 확인한다 (ticket plugin-github-install — relay 가 6시간 간격으로 거른다)
+  role: 전체 로드 — 부팅(main.ts 가 loadSettings 뒤)·설정 탭 재로드 버튼·개발 폴더 변경. 이미 로드된 것은 deactivate 뒤 다시 import. 목록 실패는 경고 알림. 동봉판 갱신(refreshBundled) 뒤 installMissingDepends 가 무언가 설치했으면 목록을 다시 받는다 — 새 판이 의존을 더했을 수 있어 갱신 뒤에 본다, 원격 머신(loadMachine)도 같다 (설치마다 하나씩 늘어 유한). 항목의 source(외부 출처 설치본의 출처 기록)는 PluginRecord.source 로 싣고, 끝에서 pluginSources.checkSourceUpdates 로 새 버전을 확인한다 (ticket plugin-github-install — relay 가 6시간 간격으로 거른다)
 }
-fn installMissingDepends(index) -> bool {
+fn installMissingDepends(index, host?) -> bool {
   role: 의존 자동 설치 (ticket superlite-agent-skills, 사용자 확정 2026-10-10 — orchestration 을 설치하면 depends 의 superlite-for-agents 도 따라 설치) — 목록의 매니페스트 depends 중 목록에 없는 id 를 동봉 목록(fetchBundled)에서 같은 id·미설치로 찾아 POST /plugins/install. 동봉에 없는 의존은 그대로 둔다 (orderByDepends 가 error 로). 설치 실패는 경고 알림 뒤 false
 }
 fn fetchBundled(host?) -> BundledRecord[] {

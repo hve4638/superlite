@@ -23,22 +23,39 @@ fn main() {
     if std::env::var_os(superlite_backend::ASKPASS_ENV).is_some() {
         std::process::exit(superlite_backend::askpass_main());
     }
-    let args: Vec<String> = std::env::args().collect();
-    if args.iter().any(|a| a == "--version") {
-        println!("{}", superlite_common::version_line("superlite-backend"));
-        return;
-    }
-    if let Some(i) = args.iter().position(|a| a == "--demo-stop") {
-        #[cfg(unix)]
-        std::process::exit(demo_stop(args.get(i + 1).map(String::as_str)));
-        #[cfg(windows)]
-        {
-            let _ = i;
-            eprintln!("superlite-backend: --demo-stop 은 Windows 에서 지원되지 않는다");
-            std::process::exit(1);
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (demo, root) = match parse_args(&args) {
+        Some(Cli::Help) => {
+            println!("{USAGE}");
+            return;
         }
+        Some(Cli::Version) => {
+            println!("{}", superlite_common::version_line("superlite-backend"));
+            return;
+        }
+        Some(Cli::DemoStop(tag)) => {
+            #[cfg(unix)]
+            std::process::exit(demo_stop(tag));
+            #[cfg(windows)]
+            {
+                let _ = tag;
+                eprintln!("superlite-backend: --demo-stop 은 Windows 에서 지원되지 않는다");
+                std::process::exit(1);
+            }
+        }
+        Some(Cli::Serve { demo, root }) => (demo, root),
+        None => {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    };
+    let root = root.map(PathBuf::from).unwrap_or_else(|| std::env::current_dir().unwrap());
+    // 오타가 폴더 이름으로 읽힌 경우도 여기서 끝난다 — 데모 폴더·감시 프로세스를 만들기 전에
+    if !root.is_dir() {
+        eprintln!("superlite-backend: 워크스페이스 루트가 폴더가 아니다: {}\n\n{USAGE}", root.display());
+        std::process::exit(2);
     }
-    if args.iter().any(|a| a == "--demo") {
+    if demo {
         #[cfg(unix)]
         demo_setup();
         #[cfg(windows)]
@@ -47,12 +64,48 @@ fn main() {
             std::process::exit(1);
         }
     }
-    let root = args[1..]
-        .iter()
-        .find(|a| !a.starts_with("--"))
-        .map(PathBuf::from)
-        .unwrap_or_else(|| std::env::current_dir().unwrap());
     serve_main(root);
+}
+
+const USAGE: &str = "\
+사용법:
+  superlite-backend [워크스페이스루트]               웹 서버 (루트 기본값은 현재 폴더)
+  superlite-backend --demo [워크스페이스루트]        전용 데몬·tmux 서버를 쓰는 데모 (unix 전용)
+  superlite-backend --demo-stop <데모 이름>          데모 종료 (이름은 데모 기동 줄에 있다)
+  superlite-backend --version
+  superlite-backend --help | -h
+
+이름이 - 로 시작하는 폴더는 ./-이름 으로 쓴다.
+
+환경 변수:
+  SUPERLITE_HTTP=127.0.0.1:8795       바인딩 주소 (포트 0 이면 OS 가 고르고 기동 줄이 알린다)
+  SUPERLITE_DIST=front/dist           서빙할 프론트 빌드 폴더
+  SUPERLITE_PASSWORD=<비밀번호>       접속마다 비밀번호를 요구한다
+  SUPERLITE_PLUGINS_DIR=plugins       동봉 플러그인 폴더 (기본은 실행 파일 옆 plugins/)
+  SUPERLITE_SESSION_GRACE_SECS=43200  끊긴 세션의 터미널 유지 시간";
+
+enum Cli<'a> {
+    Help,
+    Version,
+    DemoStop(&'a str),
+    Serve { demo: bool, root: Option<&'a str> },
+}
+
+/// 사용법에 적힌 꼴만 받는다. 인자 순서·조합까지 엄격하다 — 모르는 인자를 흘려보내면 `--help` 한 번에 격리 없는 relay·데몬이
+/// 실제 HOME 으로 뜬다 (ticket backend-unknown-option-reject, 사용자 결정 2026-11-04 "최대한 strict")
+fn parse_args(args: &[String]) -> Option<Cli<'_>> {
+    let is_value = |s: &str| !s.is_empty() && !s.starts_with('-');
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    Some(match args[..] {
+        [] => Cli::Serve { demo: false, root: None },
+        ["--help" | "-h"] => Cli::Help,
+        ["--version"] => Cli::Version,
+        ["--demo-stop", tag] if is_value(tag) => Cli::DemoStop(tag),
+        ["--demo"] => Cli::Serve { demo: true, root: None },
+        ["--demo", root] if is_value(root) => Cli::Serve { demo: true, root: Some(root) },
+        [root] if is_value(root) => Cli::Serve { demo: false, root: Some(root) },
+        _ => return None,
+    })
 }
 
 #[tokio::main]
@@ -163,10 +216,10 @@ fn demo_setup() {
 /// `--demo-stop <데모 이름>` — 그 데모의 relay 에 SIGTERM 을 보내고 감시자가 데모 폴더를 지울 때까지 기다린다. 에이전트가
 /// pid 를 찾아 kill -9 하지 않도록 주는 종료 수단이다. 종료 코드 0 = 정리 끝
 #[cfg(unix)]
-fn demo_stop(tag: Option<&str>) -> i32 {
+fn demo_stop(tag: &str) -> i32 {
     use std::time::{Duration, Instant};
     use superlite_common::{demo_dir, DEMO_OWNER_LOCK, DEMO_RELAY_PID};
-    let Some((tag, dir)) = tag.and_then(|t| Some((t, demo_dir(t)?))) else {
+    let Some(dir) = demo_dir(tag) else {
         eprintln!("사용법: superlite-backend --demo-stop <데모 이름> — 이름은 데모 기동 줄과 `ls <데모 폴더의 상위>` 에 있다");
         return 2;
     };
@@ -197,4 +250,58 @@ fn demo_stop(tag: Option<&str>) -> i32 {
     }
     eprintln!("데모 {tag}: 90초 안에 정리되지 않았다 — 감시 프로세스가 없을 수 있다 ({})", dir.display());
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(args: &[&str]) -> Option<String> {
+        let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+        parse_args(&args).map(|c| match c {
+            Cli::Help => "help".into(),
+            Cli::Version => "version".into(),
+            Cli::DemoStop(t) => format!("stop {t}"),
+            Cli::Serve { demo, root } => format!("serve {demo} {root:?}"),
+        })
+    }
+
+    #[test]
+    fn accepts_only_documented_forms() {
+        assert_eq!(parse(&[]).unwrap(), "serve false None");
+        assert_eq!(parse(&["/ws"]).unwrap(), "serve false Some(\"/ws\")");
+        assert_eq!(parse(&["./-x"]).unwrap(), "serve false Some(\"./-x\")");
+        assert_eq!(parse(&["--demo"]).unwrap(), "serve true None");
+        assert_eq!(parse(&["--demo", "/ws"]).unwrap(), "serve true Some(\"/ws\")");
+        assert_eq!(parse(&["--demo-stop", "repo-1"]).unwrap(), "stop repo-1");
+        assert_eq!(parse(&["--version"]).unwrap(), "version");
+        assert_eq!(parse(&["--help"]).unwrap(), "help");
+        assert_eq!(parse(&["-h"]).unwrap(), "help");
+    }
+
+    #[test]
+    fn rejects_everything_else() {
+        for args in [
+            &["--dem"][..],
+            &["--unknown"],
+            &["--"],
+            &["-x"],
+            &["-"],
+            &[""],
+            &["a", "b"],
+            &["/ws", "--demo"],
+            &["--demo", "--demo"],
+            &["--demo", "a", "b"],
+            &["--demo", "--help"],
+            &["--demo", "-x"],
+            &["--demo-stop"],
+            &["--demo-stop", "--help"],
+            &["--demo-stop", "a", "b"],
+            &["--version", "--help"],
+            &["--help", "x"],
+            &["--demo=x"],
+        ] {
+            assert!(parse(args).is_none(), "{args:?}");
+        }
+    }
 }

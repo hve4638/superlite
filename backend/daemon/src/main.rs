@@ -286,6 +286,32 @@ fn wire_rel(s: &str) -> String {
     if cfg!(windows) { s.replace('\\', "/") } else { s.to_string() }
 }
 
+const USAGE: &str = "\
+사용법:
+  superlite-daemon                           데몬 본체 (보통 superlite-backend·앱이 띄운다)
+  superlite-daemon --version
+  superlite-daemon --help | -h
+
+superlite 내부에서 부르는 모드:
+  superlite-daemon --tunnel [--demo <데모 이름>]  ssh 헬퍼 (ssh 통로의 원격 쪽 끝)
+  superlite-daemon --demo-guard <데모 이름>       데모 감시 프로세스
+  superlite-daemon --demo-clean <데모 이름>       이 머신의 데모 폴더 정리
+  superlite-daemon --service-host                 백그라운드 서비스 헬퍼 (unix 전용)
+  superlite-daemon --statestore                   상태 보관소
+  superlite-daemon --clean                        문제 데몬 정리
+  superlite-daemon --credential <동작>            git credential helper";
+
+/// 사용법에 적힌 꼴인가 (--help 제외). 인자 순서·조합까지 엄격하다 (ticket backend-unknown-option-reject, 사용자 결정 2026-11-04)
+fn args_ok(args: &[&str]) -> bool {
+    let is_value = |s: &str| !s.is_empty() && !s.starts_with('-');
+    match *args {
+        [] | ["--version" | "--tunnel" | "--statestore" | "--clean"] => true,
+        ["--service-host"] => cfg!(unix),
+        ["--tunnel", "--demo", v] | ["--demo-guard" | "--demo-clean" | "--credential", v] => is_value(v),
+        _ => false,
+    }
+}
+
 #[tokio::main]
 async fn main() {
     // 데몬은 어떤 tmux 의 클라이언트도 아니다 — 앱을 tmux 안에서 띄웠으면 상속된 TMUX/TMUX_PANE 이
@@ -293,6 +319,19 @@ async fn main() {
     // 내장 tmux 서버 조작이 사용자의 바깥 tmux 서버와 섞인다. 프로세스 시작에서 지운다 (와이어 v17).
     std::env::remove_var("TMUX");
     std::env::remove_var("TMUX_PANE");
+    // 사용법에 없는 꼴은 어떤 모드로도 가지 않는다 — 아래 분기는 인자 하나만 보므로 그냥 두면 `--help` 가 데몬 본체를 띄운다
+    {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        if matches!(args[..], ["--help" | "-h"]) {
+            println!("{USAGE}");
+            return;
+        }
+        if !args_ok(&args) {
+            eprintln!("{USAGE}");
+            std::process::exit(2);
+        }
+    }
     // --version: 버전·커밋·빌드 시각 한 줄 (버그 리포트·헬퍼 업로드 로그용) — 데몬을 띄우지 않는다
     if std::env::args().any(|a| a == "--version") {
         println!("{}", superlite_common::version_line("superlite-daemon"));
@@ -1426,6 +1465,54 @@ async fn handle_conn(
         }
     }
     // 연결 종료 뒷정리는 cleanup(ConnCleanup)의 Drop 이 수행한다 — panic 경로와 통일
+}
+
+#[cfg(test)]
+mod args_tests {
+    use super::args_ok;
+
+    #[test]
+    fn args_ok_only_documented_forms() {
+        for args in [
+            &[][..],
+            &["--version"],
+            &["--tunnel"],
+            &["--tunnel", "--demo", "repo-1"],
+            &["--demo-guard", "repo-1"],
+            &["--demo-clean", "repo-1"],
+            &["--statestore"],
+            &["--clean"],
+            &["--credential", "get"],
+        ] {
+            assert!(args_ok(args), "{args:?}");
+        }
+        assert_eq!(args_ok(&["--service-host"]), cfg!(unix));
+        for args in [
+            &["--unknown"][..],
+            &["-x"],
+            &["x"],
+            &["--"],
+            &["--help", "x"],
+            &["--demo", "repo-1"],
+            &["--demo-guard"],
+            &["--demo-clean"],
+            &["--demo-clean", "--help"],
+            &["--credential"],
+            &["--credential", "get", "x"],
+            &["--tunnel", "--demo"],
+            &["--tunnel", "x"],
+            &["--tunnel", "-x"],
+            &["--tunnel", "--demo", "-x"],
+            &["--demo", "x", "--tunnel"],
+            &["--clean", "--tunnel"],
+            &["--pipe"],
+            &["--pipe", "--demo", "repo-1"],
+            &["--version", "--help"],
+            &["--statestore", "x"],
+        ] {
+            assert!(!args_ok(args), "{args:?}");
+        }
+    }
 }
 
 #[cfg(test)]

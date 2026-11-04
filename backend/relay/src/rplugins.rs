@@ -481,9 +481,9 @@ done
 pub async fn update_bundled(host: &str, name: &str, stage: &Path, tx: &Sender<String>) -> Result<(), String> {
     let _claim: Claim = fetch::claim(&spot(host, name)).ok_or_else(|| format!("{host} 의 {name} 폴더를 다른 작업이 쓰는 중입니다. 끝난 뒤 다시 시도하세요"))?;
     match existing(host, name).await? {
-        Existing::None => Err(format!("{host} 에 {name} 이 설치되어 있지 않다")),
         Existing::Recorded(r) => Err(format!("{host} 의 {name} 은 외부 출처({}:{}) 설치본이라 동봉판으로 갈아 끼우지 않는다", r.source, r.repo)),
-        Existing::Plain => place(host, name, stage, None, &[], tx).await,
+        // 없는 것은 새 동봉판이 더한 의존 — 프론트 installMissingDepends 가 이 길로 놓는다
+        Existing::None | Existing::Plain => place(host, name, stage, None, &[], tx).await,
     }
 }
 
@@ -784,7 +784,8 @@ pub(crate) mod tests {
 
         put(&t.join(SOURCE_RECORD), &serde_json::to_string(&rec(&["main.js"])).unwrap());
         assert!(update_bundled(host, "p", &stage, &tx).await.unwrap_err().contains("외부 출처"));
-        assert!(update_bundled(host, "q", &stage, &tx).await.unwrap_err().contains("설치되어 있지 않다"));
+        update_bundled(host, "q", &stage, &tx).await.unwrap();
+        assert!(plugins(host).join("q/main.js").is_file(), "없으면 새로 놓는다 (새 판이 더한 의존)");
         let _ = std::fs::remove_dir_all(home(host));
     }
 

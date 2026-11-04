@@ -1,11 +1,8 @@
 // 에이전트 연동 플러그인 (ticket superlite-agent-skills, 사용자 확정 2026-10-10) — superlite 와 에이전트 CLI(Claude Code·Codex)를
-// 잇는 바탕. 에이전트 쪽에 넣을 것(훅·나중의 스킬)은 slcode 에이전트 플러그인 원본 agent/ 에 두고, 이 플러그인에 넣어 온
-// slcode-plugin 사본으로 설치·export 한다 (ticket sfa-slcode-agent-plugin — slcode 설치 여부·판과 무관, superlite 의 node 로 돈다).
+// 잇는 바탕. 에이전트 쪽에 넣을 것(훅·나중의 스킬)은 slcode 에이전트 플러그인 원본 agent/ 에 두고, 의존하는 superlite 플러그인
+// slcode-plugin 으로 설치·export 한다 (ticket sfa-slcode-agent-plugin). 다른 플러그인은 이 에이전트 플러그인에 애드온으로 붙는다 — 여기서는 그들을 모른다.
 //
 //   agent/slcode-plugin.json + agent/main/hooks/hooks.json  → slcode 플러그인 superlite → claude·codex 에 superlite@slcode
-//   agent/orchestration/hooks/hooks.json  orchestration 플러그인의 역할 안내 part (기본 켜짐) — orchestrate 가 slcode.new --env 로 넣은
-//     SUPERLITE_ORCH_ROLE 이 있는 세션에서만 superlite orchestrate guide 를 부른다 (ticket orchestration-slcode-agent-plugin, 사용자 2026-11-01)
-//   slcode-plugin/{package.json,dist/}  slcode repo slcode/slcode-plugin 의 사본 (원본 dist 가 바뀌면 다시 복사)
 //
 // 훅: claude 는 상태 훅 8종 + SessionStart 초기 안내, codex 는 안내만 부른다 (상태 훅은 codex 에서 바로 exit 0 — 형식이 하네스별로
 // 훅을 나누지 않아 Codex 신뢰 목록에는 8개가 뜬다, 사용자 결정 2026-10-31 command 훅). 훅 명령은 SUPERLITE_SOCK 이 있을 때만
@@ -36,7 +33,8 @@ let host = null;
 export function activate(api) {
   host = api;
   api.expose('agents', { install: () => install(api, false), remove: () => remove(api) });
-  void install(api, true);
+  // 기다린다 — 이 플러그인에 의존하는 애드온은 activate 가 끝나면 베이스가 있는 것으로 본다. 알림이 창을 기다리는 드문 경우 WINDOW_WAIT 까지 걸린다
+  return install(api, true);
 }
 
 export async function uninstall() {
@@ -46,20 +44,11 @@ export async function uninstall() {
   await host.storage.set('missingWarned', null);
 }
 
-/** slcode-plugin 사본을 이 main 의 node 로 — `<node> <사본>/dist/cli.js <인자>`. 사용자 셸 env 라 export 가 PATH 의 claude·codex 를 찾는다 */
-async function slcodePlugin(api) {
-  const win = (await api.platform()).os === 'windows';
-  const q = (s) => (win ? `"${s}"` : `'${s.replaceAll("'", "'\\''")}'`);
-  const cli = `${await api.folder.deploy('slcode-plugin')}/dist/cli.js`;
-  return { win, q, run: (args) => api.proc.run(`${q(process.execPath)} ${q(cli)} ${args}`) };
-}
-
 /** quiet(main 이 켜질 때)는 이미 한 자리면 건너뛰고, 결과는 실패만 알린다 */
 async function install(api, quiet) {
-  let sp;
+  const sp = api.plugins.get('slcode-plugin');
   let dir;
   try {
-    sp = await slcodePlugin(api);
     dir = await api.folder.deploy('agent');
   } catch (e) {
     if (!quiet) api.notify('error', `Superlite for Agents: ${e.message ?? e}`);
@@ -69,16 +58,16 @@ async function install(api, quiet) {
   const manifest = JSON.parse((await api.folder.read('plugin.json')) ?? '{}');
   const mark = `${dir}|${manifest.version}`;
   // 같은 자리면 add 도 건너뛴다(팔레트 Remove 를 되살리지 않게) — list 만 불러 훅 런처를 이 node 로 맞춘다 (superlite 의 node 가 바뀐 경우)
-  if (quiet && (await api.storage.get('installed')) === mark) return void (await sp.run('list --json'));
+  if (quiet && (await api.storage.get('installed')) === mark) return void (await sp.run(['list', '--json']));
 
   const tell = quiet ? (sev, msg) => notifyWhenWindow(api, sev, msg) : async (sev, msg) => api.notify(sev, msg);
-  const added = await failure(sp.run(`add ${sp.q(dir)}`));
+  const added = await failure(sp.run(['add', dir]));
   if (added) return void (await tell('error', `Superlite for Agents: install failed — ${added}`));
   const done = [];
   const failed = [];
   for (const [bin, label] of [['claude', 'Claude Code'], ['codex', 'Codex']]) {
     if (!(await present(run, bin))) continue;
-    const r = await failure(sp.run(`export ${NAME} --to ${bin} --json`));
+    const r = await failure(sp.run(['export', NAME, '--to', bin, '--json']));
     if (r) failed.push(`${bin}: ${r}`);
     else {
       done.push(label);
@@ -94,7 +83,7 @@ async function install(api, quiet) {
   if (!quiet && failed.length === 0) {
     api.notify('info', done.length > 0 ? `Superlite for Agents: installed for ${done.join(', ')}` : 'Superlite for Agents: neither claude nor codex was found on this machine');
   }
-  if (!sp.win && done.includes('Claude Code')) await warnLegacy(api, run);
+  if ((await api.platform()).os !== 'windows' && done.includes('Claude Code')) await warnLegacy(api, run);
 }
 
 /** 0.3.x 까지 하네스 CLI 로 직접 깐 것 — 없으면 하네스가 거부하는데, 그 실패는 무시한다 */
@@ -105,12 +94,7 @@ async function removeLegacy(run, bin) {
 
 async function remove(api) {
   const run = (cmd) => api.proc.run(cmd);
-  let r;
-  try {
-    r = await failure((await slcodePlugin(api)).run(`remove ${NAME}`));
-  } catch (e) {
-    r = e.message ?? String(e);
-  }
+  const r = await failure(api.plugins.get('slcode-plugin').run(['remove', NAME, '--cascade']));
   for (const bin of ['claude', 'codex']) if (await present(run, bin)) await removeLegacy(run, bin);
   if (r) api.notify('error', `Superlite for Agents: remove failed — ${r}`);
   else api.notify('info', 'Superlite for Agents: removed from Claude Code and Codex on this machine');

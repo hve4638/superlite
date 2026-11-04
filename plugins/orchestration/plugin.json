@@ -1,36 +1,52 @@
 {
   "id": "orchestration",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "apiVersion": 2,
   "main": "main.js",
-  "depends": ["superlite-for-agents", "slcode"],
-  "env": ["SLCODE_SESSION_ID", "SUPERLITE_ORCH_ROLE", "SUPERLITE_ORCH_BRANCH"],
+  "renderer": "renderer.js",
+  "views": [
+    { "id": "roles", "entry": "views/roles.js", "title": "Orchestration roles", "icon": "organization" },
+    { "id": "sidebar", "entry": "views/sidebar.js", "title": "Orchestration", "icon": "organization" }
+  ],
+  "depends": ["superlite-for-agents", "slcode-plugin", "slcode"],
+  "env": ["SLCODE_SESSION_ID"],
   "verbs": [
     {
-      "name": "orchestrate.new-worker",
-      "help": "Create a workspace (new branch from this shell's) and open a slcode worker session there; the session gets the worker guide",
+      "name": "orchestrate.new",
+      "help": "Create a workspace (new branch from this shell's) and open a slcode session there; the session gets that role's guide",
       "args": [
+        { "name": "role", "kind": "positional", "required": true, "help": "role this session can start" },
         { "name": "branch", "kind": "positional", "required": true, "help": "branch name of the new workspace" },
-        { "name": "preset", "kind": "option", "help": "model preset from the assign setting: high (default) | low | coordinate | refactor | review" },
-        { "name": "prompt", "kind": "rest", "required": true, "help": "first instruction for the worker" }
+        { "name": "preset", "kind": "option", "help": "model preset from the assign setting: high | low | coordinate | refactor | review (default: coordinate for a role that starts other roles, else high)" },
+        { "name": "prompt", "kind": "rest", "required": true, "help": "first instruction for the session" }
       ]
     },
     {
-      "name": "orchestrate.new-lead",
-      "help": "Like new-worker, but the session is a lead orchestrator that delegates to its own workers",
+      "name": "orchestrate.message",
+      "help": "Send a message to a session this session started",
       "args": [
-        { "name": "branch", "kind": "positional", "required": true, "help": "branch name of the lane workspace" },
-        { "name": "preset", "kind": "option", "help": "model preset from the assign setting (default: coordinate)" },
-        { "name": "prompt", "kind": "rest", "required": true, "help": "first instruction for the lead" }
+        { "name": "branch", "kind": "positional", "required": true, "help": "branch of that session" },
+        { "name": "text", "kind": "rest", "required": true, "help": "the message" }
       ]
     },
     {
-      "name": "orchestrate.guide",
-      "help": "Print the role guide of this orchestrate session (the slcode session start hook calls it; empty outside one)"
+      "name": "orchestrate.enter",
+      "help": "Set this session's role and print the role names and its guide as JSON (the slcode session start hook and /superlite:roleas call it)",
+      "visibility": "hidden",
+      "args": [
+        { "name": "role", "kind": "option", "help": "role to set; without it only the names" }
+      ]
     },
     {
       "name": "worker.sync",
       "help": "Bring the parent branch's latest work into this workspace"
+    },
+    {
+      "name": "worker.message",
+      "help": "Send a message to the session that started this one",
+      "args": [
+        { "name": "text", "kind": "rest", "required": true, "help": "the message" }
+      ]
     },
     {
       "name": "worker.done",
@@ -45,7 +61,7 @@
   ],
   "settings": {
     "title": "Orchestration",
-    "description": "superlite orchestrate new-worker|new-lead <branch> [--preset <name>] -- <prompt>, superlite worker sync|done — needs wtree on the session machine and the slcode plugin; values are stored on the session machine",
+    "description": "superlite orchestrate new <role> <branch> [--preset <name>] -- <prompt>, superlite worker sync|done|message; roles are edited from the Orchestration sidebar — needs git 2.38 or later on the session machine and the slcode plugin; values are stored on the session machine",
     "items": [
       {
         "key": "assign",

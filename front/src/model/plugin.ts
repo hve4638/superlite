@@ -131,7 +131,7 @@ interface BundledEntry {
 
 /** 목록의 depends 중 없는 id 를 동봉 목록에서 찾아 설치 (ticket superlite-agent-skills — orchestration 을 설치하면 superlite-for-agents 도).
  *  동봉에 없는 의존은 그대로 둔다 (orderByDepends 가 error 로). 무언가 설치했으면 true */
-async function installMissingDepends(index: IndexEntry[]): Promise<boolean> {
+async function installMissingDepends(index: IndexEntry[], host = ''): Promise<boolean> {
   const have = new Set<string>();
   const want = new Set<string>();
   for (const e of index) {
@@ -145,13 +145,14 @@ async function installMissingDepends(index: IndexEntry[]): Promise<boolean> {
   }
   const missing = [...want].filter((d) => !have.has(d));
   if (missing.length === 0) return false;
-  const bundled = (await fetchBundled()).filter((b) => !b.installed && !b.error && missing.includes(b.id));
+  const bundled = (await fetchBundled(host)).filter((b) => !b.installed && !b.error && missing.includes(b.id));
   for (const b of bundled) {
-    const url = backendApiUrl('/plugins/install', { name: b.name });
+    // 원격 끝점은 update=1 만 받는다 — 없는 설치본도 그 길로 놓인다
+    const url = backendApiUrl('/plugins/install', host === '' ? { name: b.name } : { name: b.name, update: '1', host });
     if (url === null) return false;
     const res = await fetch(url, { method: 'POST' });
     if (!res.ok) {
-      notify('warning', `Failed to install plugin dependency "${b.id}": ${(await res.text()) || `HTTP ${res.status}`}`);
+      notify('warning', `Failed to install plugin dependency "${b.id}"${host !== '' ? ` on ${host}` : ''}: ${(await res.text()) || `HTTP ${res.status}`}`);
       return false;
     }
   }
@@ -616,11 +617,11 @@ export async function loadPlugins(): Promise<void> {
     let replaced: boolean;
     try {
       index = await fetchIndex();
-      // 의존 자동 설치 — 설치마다 목록이 하나씩 늘어 끝난다 (실패는 false)
-      while (await installMissingDepends(index)) index = await fetchIndex();
       plugins.bundled = await fetchBundled();
       replaced = await refreshBundled(index, '');
       if (replaced) index = await fetchIndex();
+      // 의존 자동 설치 — 동봉판 갱신 뒤에 (새 판이 의존을 더했을 수 있다). 설치마다 목록이 하나씩 늘어 끝난다 (실패는 false)
+      while (await installMissingDepends(index)) index = await fetchIndex();
     } catch (e) {
       notify('warning', `Failed to list plugins: ${errText(e)}`);
       return;
@@ -666,6 +667,7 @@ async function loadMachine(host: string, announce: boolean): Promise<void> {
     index = await fetchIndex(host);
     replaced = await refreshBundled(index, host);
     if (replaced) index = await fetchIndex(host);
+    while (await installMissingDepends(index, host)) index = await fetchIndex(host);
   } catch (e) {
     notify('warning', `Failed to list plugins on ${host}: ${errText(e)}`);
     return;

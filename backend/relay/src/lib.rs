@@ -533,8 +533,8 @@ async fn plugins_bundled_get(
 }
 
 /// POST /plugins/install?name=<폴더 이름> — 동봉 플러그인을 설치 폴더로 복사 (이미 있으면 409). `update=1` 이면 설치본을 동봉판으로 갈아
-/// 끼운다 (ticket bundled-plugin-update — conf::install_bundled). `host=<ssh host>` 는 update 만 — 그 원격의 설치본을 갈아 끼운다
-/// (rplugins::update_bundled, 다른 설치·업데이트와 한 번에 하나 409). 원격에 처음 까는 길은 Install on <원격>(/plugins/copy) 이다
+/// 끼운다 (ticket bundled-plugin-update — conf::install_bundled). `host=<ssh host>` 는 update 만 — 그 원격의 설치본을 갈아 끼우고, 새 판이 더한 의존처럼 없는 것은 놓는다
+/// (rplugins::update_bundled, 다른 설치·업데이트와 한 번에 하나 409). 사용자가 원격에 처음 까는 길은 Install on <원격>(/plugins/copy) 이다
 async fn plugin_install_post(
     State(app): State<App>,
     Query(query): Query<std::collections::HashMap<String, String>>,
