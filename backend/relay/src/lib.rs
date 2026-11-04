@@ -31,6 +31,7 @@ mod ssh;
 // ssh 의 질문(비밀번호·호스트 키·2FA)을 접속을 시작한 창에 묻는 통로 — ssh 가 이 실행 파일을 SSH_ASKPASS 로 띄운다 (ticket ssh-password-prompt).
 // app·bin main 은 맨 앞에서 ASKPASS_ENV 를 보고 askpass_main 으로 끝낸다
 mod askpass;
+mod sshpass;
 pub use askpass::{askpass_main, ASKPASS_ENV};
 // 원격 포트 포워드 레지스트리 (/forward·/forward/close) — 데몬 와이어 밖 relay 자체 자원 (ticket remote-port-forward)
 mod forward;
@@ -133,6 +134,10 @@ struct App {
 pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<String>, dist: Option<String>) {
     // 상주 제어 연결 — 데몬 기동 보장 + 백엔드 생존 신호. 이게 있는 한 데몬은 안 죽는다.
     tokio::spawn(control_loop());
+    // ssh 비밀번호 영속 저장은 앱만 (ticket ssh-password-store) — 웹 서빙은 메모리 기억뿐
+    if matches!(roots, SessionRoots::Registry(_)) {
+        sshpass::enable();
+    }
 
     let cookie = password.as_deref().map(sha256_hex);
     let grace = matches!(roots, SessionRoots::Fixed(_)).then(|| {
@@ -174,6 +179,7 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/version", get(version_handler))
         .route("/github/oauth", axum::routing::post(github_oauth_handler))
         .route("/git/credentials", get(git_credentials_get).post(git_credentials_post))
+        .route("/ssh/passwords", get(ssh_passwords_get).post(ssh_passwords_post))
         .route("/llm/key", get(llm_key_get).post(llm_key_post))
         .route("/llm/chat", axum::routing::post(llm_chat_post))
         .route("/nvim", get(nvim::nvim_handler))
@@ -1475,6 +1481,35 @@ async fn git_credentials_post(
     })
 }
 
+/// GET /ssh/passwords — 저장한 ssh 비밀번호 목록 {items[{host,prompt,user?,savedAt}]} (비밀번호 없음, sshpass 모듈).
+/// 인증·CORS 는 /ssh/* 와 같다. 데몬 와이어 밖
+async fn ssh_passwords_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    cors(Json(sshpass::list().await).into_response())
+}
+
+/// POST /ssh/passwords?action=delete&host=&prompt= — 그 항목을 저장소·목록·메모리 기억에서 지운다. 본문 없는 단순 요청이라 preflight 없음
+async fn ssh_passwords_post(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    let (Some("delete"), Some(host), Some(prompt)) = (query.get("action").map(String::as_str), query.get("host"), query.get("prompt")) else {
+        return cors((StatusCode::BAD_REQUEST, "action=delete·host·prompt 필요").into_response());
+    };
+    sshpass::delete(host, prompt).await;
+    cors(Json(json!(null)).into_response())
+}
+
 /// GET /llm/key — 키 저장 상태 {keychain, stored} (원문 없음)
 async fn llm_key_get(
     State(app): State<App>,
@@ -1696,6 +1731,9 @@ async fn forward_client_line(w: &mut DaemonWrite, line: &str) -> bool {
 /// relay 종료(drop)가 곧 ssh kill 이고 이 호스트의 접속 leave (예비 만료 타이머의 기준)다
 struct RemoteConn {
     child: tokio::process::Child,
+    /// 파이프 ssh 의 질문 통로 — 첫 프레임까지 쥔다 (AskChannel). child 뒤에 둔다: 필드는 선언 순서로 drop 되는데, ssh 를 죽이기 전에
+    /// 답 통로를 버리면 askpass 실패를 받은 ssh 가 빈 비밀번호로 서버에 실패를 쌓는다
+    ask: Option<AskChannel>,
     _enter: ssh::Enter,
     host: String,
     /// 경로 없는 ssh://host(원격 빈 세션) — attach 에 watch:false, 최근 폴더 기록 안 함
@@ -1704,6 +1742,36 @@ struct RemoteConn {
     stderr_last: Arc<Mutex<String>>,
     /// 접속 중에 프론트가 보낸 요청 — attach 줄 뒤에 순서대로 보낸다
     early: Vec<String>,
+}
+
+/// 접속 하나의 ssh 질문 통로 — 등록(ConvGuard)과 창에 보낸 질문의 답 통로. Windows 는 ControlMaster 가 없어 파이프 ssh 도 spawn 뒤에
+/// 따로 인증하므로 connect_remote 로 끝나지 않고, 첫 프레임(attach 응답 = 인증 통과)까지 relay 가 이어서 쥔다
+struct AskChannel {
+    conv: askpass::ConvGuard,
+    rx: tokio::sync::mpsc::UnboundedReceiver<askpass::Ask>,
+    replies: std::collections::HashMap<u64, tokio::sync::oneshot::Sender<Option<String>>>,
+    no: u64,
+}
+
+impl AskChannel {
+    fn open(host: &str) -> AskChannel {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        AskChannel { conv: askpass::ConvGuard::open(host, tx), rx, replies: Default::default(), no: 0 }
+    }
+
+    /// 다음 질문 — 창에 보낼 sshAsk 이벤트 줄. recv 라 취소에 안전하다
+    async fn next(&mut self, host: &str) -> Option<String> {
+        let a = self.rx.recv().await?;
+        self.no += 1;
+        self.replies.insert(self.no, a.reply);
+        Some(json!({"event": "sshAsk", "id": self.no, "host": host, "prompt": a.prompt, "secret": a.secret, "retry": a.retry}).to_string())
+    }
+
+    fn reply(&mut self, id: u64, answer: String) {
+        if let Some(r) = self.replies.remove(&id) {
+            let _ = r.send(Some(answer));
+        }
+    }
 }
 
 /// 원격 접속: 예비 파이프(ssh::Spares)가 있으면 exec 없이 바로, 없거나 죽었으면 원격 정보
@@ -1731,19 +1799,15 @@ async fn connect_remote(
     let ready = match spares.take(&host).await {
         Some(sp) => {
             eprintln!("backend: ssh {host} — 예비 파이프 사용");
-            Ok((sp.child, sp.info, sp.bin))
+            Ok((sp.child, sp.info, sp.bin, None))
         }
         None => {
             let (stage_tx, mut stage_rx) = tokio::sync::mpsc::unbounded_channel();
-            let (ask_tx, mut ask_rx) = tokio::sync::mpsc::unbounded_channel();
-            let conv = askpass::ConvGuard::open(&host, ask_tx);
-            // 창에 보낸 질문의 답 통로 — 취소로 접속을 접을 때는 ssh 를 죽인 뒤에 버린다 (먼저 버리면 askpass 실패를 받은 ssh 가
-            // 빈 비밀번호로 서버에 실패를 쌓는다)
-            let mut asks: std::collections::HashMap<u64, tokio::sync::oneshot::Sender<Option<String>>> = Default::default();
-            let mut ask_no = 0u64;
+            // 취소로 접속을 접을 때는 ssh 를 죽인 뒤에 버린다 (먼저 버리면 askpass 실패를 받은 ssh 가 빈 비밀번호로 서버에 실패를 쌓는다)
+            let mut ask = AskChannel::open(&host);
             let mut conn = {
                 let (host, opts) = (host.clone(), opts.clone());
-                tokio::spawn(conv.scope(async move {
+                tokio::spawn(ask.conv.scope(async move {
                     let info = ssh::probe_remote(&host, &opts, Some(&stage_tx)).await?;
                     let bin = ssh::ensure_remote_bin(&host, &opts, &info, Some(&stage_tx)).await?;
                     Ok::<_, String>((ssh::pipe_conn(&host, &opts, &bin, Some(&stage_tx))?, info, bin))
@@ -1764,11 +1828,8 @@ async fn connect_remote(
                         }
                         None => break, // 접속 태스크 종료 (송신자 drop)
                     },
-                    Some(a) = ask_rx.recv() => {
-                        ask_no += 1;
-                        let ev = json!({"event": "sshAsk", "id": ask_no, "host": host, "prompt": a.prompt, "secret": a.secret, "retry": a.retry});
-                        asks.insert(ask_no, a.reply);
-                        if ws_tx.send(Message::Text(ev.to_string().into())).await.is_err() {
+                    Some(ev) = ask.next(&host) => {
+                        if ws_tx.send(Message::Text(ev.into())).await.is_err() {
                             conn.abort();
                             let _ = (&mut conn).await;
                             return None;
@@ -1776,11 +1837,7 @@ async fn connect_remote(
                     }
                     m = ws_rx.next() => match m {
                         Some(Ok(Message::Text(t))) => match askpass::parse_reply(&t) {
-                            Some((id, Some(answer))) => {
-                                if let Some(r) = asks.remove(&id) {
-                                    let _ = r.send(Some(answer));
-                                }
-                            }
+                            Some((id, Some(answer))) => ask.reply(id, answer),
                             Some((_, None)) => {
                                 conn.abort();
                                 let _ = (&mut conn).await;
@@ -1799,10 +1856,10 @@ async fn connect_remote(
                     },
                 }
             }
-            conn.await.ok()?
+            conn.await.ok()?.map(|(child, info, bin)| (child, info, bin, Some(ask)))
         }
     };
-    let (mut child, info, bin) = match ready {
+    let (mut child, info, bin, ask) = match ready {
         Ok(v) => v,
         Err(e) => {
             eprintln!("backend: ssh {host} 연결 실패: {e}");
@@ -1827,8 +1884,14 @@ async fn connect_remote(
             }
         }
     });
-    let conn = RemoteConn { child, _enter: enter, host, browse_only, stderr_last, early };
+    let conn = RemoteConn { child, ask, _enter: enter, host, browse_only, stderr_last, early };
     Some((Box::new(r), Box::new(w), root, conn))
+}
+
+/// attach 전 실패가 데몬이 아니라 ssh 단계의 것임을 알린다 — 이어지는 close 를 프론트가 이 단계의 실패로 잡는다
+async fn send_ssh_stage(ws_tx: &mut futures_util::stream::SplitSink<WebSocket, Message>) {
+    use futures_util::SinkExt;
+    let _ = ws_tx.send(Message::Text(json!({"event": "connectStage", "stage": "ssh"}).to_string().into())).await;
 }
 
 /// 프론트 WS ↔ 데몬 1:1 중계 (로컬은 IPC 소켓, 원격은 ssh exec 채널의 stdio — 어느 쪽이든
@@ -1910,24 +1973,57 @@ async fn relay(
     // 빠져 "Reconnecting…" 만 영원히 보였다 (2026-09-03 사용자 보고)
     // 기다리는 동안의 프론트 요청은 그대로 데몬에 흘리고(프론트는 attach 응답을 기다리지
     // 않고 첫 요청을 보낸다), 프론트가 끊으면(탭 닫기·페이지 이탈) 그대로 접는다 — ssh child
-    // 는 drop 으로 죽는다. read_frame 취소는 어차피 이 연결을 버리므로 무해
+    // 는 drop 으로 죽는다. read_frame 취소는 어차피 이 연결을 버리므로 무해. 파이프 ssh 의 인증도 이 구간이라(AskChannel) 질문을
+    // 창에 넘긴다 — 취소는 connect_remote 와 같이 ssh 를 죽이고 close 4502
     let mut reader = BufReader::new(read_half);
-    let frame = tokio::select! {
-        f = read_frame(&mut reader) => f,
-        _ = async {
-            while let Some(Ok(m)) = ws_rx.next().await {
-                match m {
-                    Message::Text(t) => {
-                        if !forward_client_line(&mut write_half, t.as_str()).await {
-                            break;
-                        }
+    let frame = {
+        let first = read_frame(&mut reader);
+        tokio::pin!(first);
+        loop {
+            tokio::select! {
+                f = &mut first => break f,
+                Some(ev) = async {
+                    match remote.as_mut().and_then(|r| r.ask.as_mut().map(|a| (a, r.host.as_str()))) {
+                        Some((a, host)) => a.next(host).await,
+                        None => std::future::pending().await,
                     }
-                    Message::Close(_) => break,
-                    _ => {}
+                } => {
+                    if ws_tx.send(Message::Text(ev.into())).await.is_err() {
+                        return;
+                    }
                 }
+                m = ws_rx.next() => match m {
+                    Some(Ok(Message::Text(t))) => match askpass::parse_reply(&t) {
+                        Some((id, Some(answer))) => {
+                            if let Some(a) = remote.as_mut().and_then(|r| r.ask.as_mut()) {
+                                a.reply(id, answer);
+                            }
+                        }
+                        Some((_, None)) => {
+                            if let Some(r) = remote.as_mut() {
+                                let _ = r.child.kill().await;
+                                eprintln!("backend: ssh {} — 사용자가 입력을 취소함", r.host);
+                            }
+                            send_ssh_stage(&mut ws_tx).await;
+                            close_with(&mut ws_tx, &mut ws_rx, 4502, "입력을 취소했다").await;
+                            return;
+                        }
+                        None => {
+                            if !forward_client_line(&mut write_half, t.as_str()).await {
+                                return;
+                            }
+                        }
+                    },
+                    Some(Ok(Message::Close(_))) | Some(Err(_)) | None => return,
+                    Some(Ok(_)) => {}
+                },
             }
-        } => return,
+        }
     };
+    // 인증을 지났거나 끊겼다 — 이 뒤로 이 접속에서 물을 ssh 는 없다
+    if let Some(r) = remote.as_mut() {
+        r.ask = None;
+    }
     let first = match frame {
         Ok(Some(DaemonFrame::Line(l))) => {
             let v: serde_json::Value = serde_json::from_str(&l).unwrap_or_default();
@@ -1950,12 +2046,18 @@ async fn relay(
             let last = remote.as_ref().map(|r| r.stderr_last.lock().unwrap().clone()).unwrap_or_default();
             // stderr 가 비었으면 ssh 종료 코드로 — 헬퍼가 시그널로 죽었으면(잘린 바이너리의 SIGSEGV 등) 그렇게 알린다
             let exited = remote.as_mut().and_then(|r| r.child.try_wait().ok().flatten());
+            let had_stderr = !last.is_empty();
             let reason = match (last.is_empty(), exited) {
                 (false, _) => last,
                 (true, Some(st)) if !st.success() => format!("데몬이 attach 전에 끊김: {}", ssh::silent_exit(st)),
                 (true, _) => "데몬이 attach 전에 연결을 끊음".to_string(),
             };
             eprintln!("backend: attach 전 끊김 ({root_str}): {reason}");
+            // ssh 자신의 실패(exit 255 + stderr — 인증 거부·연결 시간 초과)는 데몬 문제가 아니다. 이 단계로 알려야 프론트가 원격 데몬
+            // 강제 정리를 묻지 않는다. 메시지 없는 255 는 원격 프로그램이 시그널로 죽은 경우라(silent_exit) 그대로 둔다
+            if had_stderr && exited.is_some_and(|st| st.code() == Some(255)) {
+                send_ssh_stage(&mut ws_tx).await;
+            }
             close_with(&mut ws_tx, &mut ws_rx, 4502, &reason).await;
             return;
         }

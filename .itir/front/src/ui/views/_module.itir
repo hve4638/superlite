@@ -1,4 +1,5 @@
 import { openFolder, retryActiveConnection } from '../../model/host'
+import { forgetSshPassword, refreshSshPasswords, sshPasswords } from '../../model/sshPasswords'
 import { addExtraRoot, createFiles, ExtraRoot, files, mainTree, moveExtraRoot, parentOf, rangeSelect, removeExtraRoot, revealPath, select, selectAll, selectedNodes, toAbsPath, toggleDir, toggleSelect, TreeNode, visibleNodes } from '../../model/files'
 import { clearExplorerClipboard, createDir, createFile, deleteEntry, explorerClipboard, pasteClipboard, renameEntry, saveClipboardImage, setExplorerClipboard, transferEntries, undoFileOp } from '../../model/fileops'
 import { baseName, editors, openFile, openFileAt } from '../../model/editors'

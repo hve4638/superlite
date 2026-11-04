@@ -760,6 +760,8 @@ export interface MainServices {
   stop(id: string, opts?: MainServiceOptions): Promise<void>;
   list(): Promise<ServiceInfo[]>;
   send(id: string, message: unknown, opts?: MainServiceOptions): Promise<void>;
+  /** 같은 tmux 서버를 쓰는 데몬이 여럿이면 main 도 데몬마다 따로 돌고, 서비스에 링크된 데몬의 main 이 같은 줄을 한 번씩 받는다. main 끼리는
+   *  서로 응답 여부를 모른다 — 받을 때마다 send 하면 서비스가 같은 응답을 그 수만큼 받으므로, 서비스 쪽에서 id 등으로 중복을 거른다 */
   onMessage(id: string, cb: (message: unknown) => void, opts?: MainServiceOptions): () => void;
 }
 

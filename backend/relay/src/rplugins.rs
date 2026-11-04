@@ -79,6 +79,7 @@ pub(crate) fn last_line(b: &[u8]) -> String {
 /// ssh 접속 실패(255)는 사람이 읽는 사유로, 그 밖의 종료는 호출자가 본다
 pub(crate) fn conn(host: &str, out: Output) -> Result<Output, String> {
     if out.status.code() == Some(255) {
+        eprintln!("backend: ssh {host} 접속 실패 (255): {}", String::from_utf8_lossy(&out.stderr).trim());
         return Err(format!("{host} 에 접속하지 못했다: {}", last_line(&out.stderr)));
     }
     Ok(out)

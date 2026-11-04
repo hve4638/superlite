@@ -6,6 +6,7 @@ import { remoteEnabled } from '../model/remote';
 import { terminals, terminalState } from '../model/terminal';
 import { servicesState } from '../model/services';
 import { openSettings } from '../model/editors';
+import { inApp } from '../model/window';
 import { pluginsEnabled } from '../model/plugin';
 import { moveSidebarItem, orderedSidebarItems } from '../model/pluginViews';
 
@@ -202,6 +203,17 @@ watch(() => [pluginItems.value.length, pluginList.value] as const, () => {
       </div>
     </template>
     <div class="actions-bottom">
+      <!-- 저장한 ssh 비밀번호 (ticket ssh-password-store) — 저장은 앱만 한다 -->
+      <div
+        v-if="inApp"
+        class="action-item"
+        :class="{ active: isActive('sshPasswords') }"
+        title="Saved SSH Passwords"
+        @click="showViewlet('sshPasswords', true)"
+      >
+        <div class="active-item-indicator" />
+        <span class="codicon codicon-key" />
+      </div>
       <!-- 사용자 설정 탭 (ticket user-settings) -->
       <div class="action-item" title="Settings" @click="openSettings()">
         <span class="codicon codicon-settings-gear" />

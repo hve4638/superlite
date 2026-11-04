@@ -5,6 +5,7 @@ import { dialog } from '../model/dialog';
 import { envAsk } from '../model/pluginEnv';
 import { runSearch, clearSearch, collapseAllResults } from '../model/search';
 import { refreshHosts } from '../model/remote';
+import { refreshSshPasswords } from '../model/sshPasswords';
 import { collapseAll, refreshTree } from '../model/files';
 import { activeSessionEmpty } from '../model/sessions';
 import { createTerminal, refreshTerminals } from '../model/terminal';
@@ -18,6 +19,7 @@ import ScmView from './views/ScmView.vue';
 import RemoteView from './views/RemoteView.vue';
 import TerminalsView from './views/TerminalsView.vue';
 import PluginsView from './views/PluginsView.vue';
+import SshPasswordsView from './views/SshPasswordsView.vue';
 import PluginView from './editor/PluginView.vue';
 import { sidebarEntry } from '../model/pluginViews';
 
@@ -28,6 +30,7 @@ const TITLES: Record<string, string> = {
   remote: 'Remote Explorer',
   terminals: 'Terminals',
   plugins: 'Plugins',
+  sshPasswords: 'Saved SSH Passwords',
 };
 
 // 플러그인 사이드바 뷰릿 (api.sidebar.register, ticket plugin-views) — 그 플러그인의 뷰를 PluginView 슬롯(where sidebar)에 띄운다.
@@ -40,6 +43,7 @@ const view = computed(() => {
     case 'remote': return RemoteView;
     case 'terminals': return TerminalsView;
     case 'plugins': return PluginsView;
+    case 'sshPasswords': return SshPasswordsView;
     default: return ExplorerView;
   }
 });
@@ -76,6 +80,9 @@ const ACTIONS: Record<string, { icon: string; label: string; run: () => void }[]
     { icon: 'codicon-add', label: 'New Terminal', run: () => void createTerminal() },
     { icon: 'codicon-refresh', label: 'Refresh', run: () => void refreshTerminals() },
     { icon: 'codicon-settings-gear', label: 'Edit tmux.conf (applied profile)', run: () => void openTmuxConf() },
+  ],
+  sshPasswords: [
+    { icon: 'codicon-refresh', label: 'Refresh', run: () => void refreshSshPasswords() },
   ],
   plugins: [
     { icon: 'codicon-refresh', label: 'Reload Plugins', run: () => void loadPlugins() },

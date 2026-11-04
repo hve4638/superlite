@@ -18,7 +18,7 @@
 //! stdio 는 pty 라 데몬이 못 읽기 때문이다. 헬퍼는 서비스를 자식으로 띄우고(stdio 통로면 stdin/stdout 파이프, 소켓 통로면
 //! 상속 — pane 이 곧 로그) 자기 제어 소켓(ENV_SVC_HOST, 세션 환경에 적힌 경로)을 연다. 데몬이 그 소켓에 접속한다 — 종전
 //! 앱 헬퍼는 반대로 헬퍼가 자기 빌드의 데몬 소켓을 찾아가서 데몬 빌드가 바뀌면 다시 못 붙었다. 경로가 원장에 있으니 어느
-//! 빌드의 데몬이든 목록을 읽고 붙는다 (마지막에 붙은 데몬 하나만 쓴다). 링크가 없는 동안의 stdout JSON 은 헬퍼가
+//! 빌드의 데몬이든 목록을 읽고 붙는다 (붙은 데몬 전부에 출력을 보낸다). 링크가 없는 동안의 stdout JSON 은 헬퍼가
 //! BACKLOG_MAX 줄까지 들고 있다. Windows 와 tmux 없는 unix 는 헬퍼 없이 데몬이 서비스를 자식으로 직접 띄운다 (데몬과 함께
 //! 죽는다 — 사용자 결정, 결정 문서 "버린 대안").
 
@@ -295,7 +295,7 @@ static CONNS: Mutex<Option<HashMap<u64, Conn>>> = Mutex::new(None);
 static CHILDREN: Mutex<Option<HashMap<String, Rec>>> = Mutex::new(None);
 /// attach-or-start 잠금 — key → async 뮤텍스 (확인과 기동 사이에 다른 start 가 끼지 않게)
 static START_LOCKS: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
-/// 링크 중복 방지 — 동시에 두 번 붙으면 헬퍼는 나중 스트림으로 갈아타고 데몬은 하나를 버려, 그 사이 나온 줄(첫 줄 hello)이 사라진다
+/// 링크 중복 방지 — 동시에 두 번 붙으면 데몬이 하나를 버려, 헬퍼가 그쪽으로 보낸 줄(첫 줄 hello)이 사라진다
 static LINK_LOCKS: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = Mutex::new(None);
 /// 종료 보고(exit)를 받았지만 tmux 세션이 아직 남은 서비스의 세션 id — 헬퍼는 exit 를 보낸 뒤 잠깐 더 살아 그 사이 원장에
 /// 보인다. 그 틈의 attach-or-start 가 죽어 가는 서비스에 붙지 않게 원장 조회에서 뺀다. 같은 id 로 새 세션을 만들면 지운다
@@ -412,10 +412,9 @@ pub(crate) async fn request(method: &str, p: &Value, root: &Path, sessions: &Ses
         }
         "serviceList" => {
             let all = p["all"].as_bool() == Some(true);
+            // WHY: 여기서 링크를 걸면 옛 헬퍼(링크 하나만 쓴다)를 두 데몬이 빼앗는다. 빼앗긴 쪽의 disconnected → 프런트의 serviceList →
+            //      되빼앗기가 저절로 돌아 데몬이 코어를 쓰고 메모리가 수 GB 까지 찼다 (ticket service-link-daemon-tug)
             let recs = recs_of(true).await?;
-            for r in &recs {
-                ensure_link(r, sessions).await;
-            }
             Ok(Value::Array(recs.iter().filter(|r| all || visible(r, root)).map(Rec::to_json).collect()))
         }
         "serviceSend" => {
@@ -861,7 +860,7 @@ async fn link_host(r: &Rec, host: &Path, sessions: &Sessions) -> bool {
     {
         let mut g = lock(&HOSTS);
         let m = g.get_or_insert_with(HashMap::new);
-        // 그새 다른 태스크가 붙었다 — 이 스트림은 버린다 (헬퍼는 나중 링크를 쓰므로 먼저 붙은 것을 살린다)
+        // 그새 다른 태스크가 붙었다 — 이 스트림은 버린다
         if m.contains_key(&r.key) {
             return true;
         }
@@ -891,7 +890,7 @@ async fn link_host(r: &Rec, host: &Path, sessions: &Sessions) -> bool {
                 return;
             }
         }
-        // exit 없이 끊겼다 (헬퍼가 다른 데몬에 넘어갔거나 죽었다) — 내 세대일 때만
+        // exit 없이 끊겼다 (헬퍼가 죽었거나, 옛 헬퍼가 다른 데몬에 넘어갔다) — 내 세대일 때만
         let mine = lock(&HOSTS).as_mut().is_some_and(|m| match m.get(&r2.key) {
             Some(h) if h.gen == gen => m.remove(&r2.key).is_some(),
             _ => false,
@@ -1196,7 +1195,7 @@ pub(crate) async fn host_main() -> i32 {
     let mut stdin = child.stdin.take();
     let mut lines = child.stdout.take().map(|o| BufReader::new(o).lines());
     let (ctl_tx, mut ctl_rx) = unbounded_channel::<Value>();
-    let mut link: Option<UnboundedSender<String>> = None;
+    let mut links: Vec<UnboundedSender<String>> = Vec::new();
     let mut backlog: VecDeque<String> = VecDeque::new();
     let mut hup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).ok();
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
@@ -1216,9 +1215,9 @@ pub(crate) async fn host_main() -> i32 {
                     Ok(Some(l)) => match json_line(&l) {
                         Some(v) => {
                             let out = json!({"out": v}).to_string();
-                            if let Err(e) = link.as_ref().map_or(Err(out.clone()), |t| t.send(out).map_err(|e| e.0)) {
-                                link = None;
-                                push_backlog(&mut backlog, e);
+                            links.retain(|t| t.send(out.clone()).is_ok());
+                            if links.is_empty() {
+                                push_backlog(&mut backlog, out);
                             }
                         }
                         None => println!("{l}"),
@@ -1228,15 +1227,15 @@ pub(crate) async fn host_main() -> i32 {
             }
             acc = listener.accept() => {
                 let Ok((stream, _)) = acc else { continue };
-                // 새 데몬 링크 — 앞 링크는 버린다 (그 데몬은 읽기 EOF 로 disconnected 를 안다)
-                link = Some(host_link(stream, ctl_tx.clone()));
-                if let Some(t) = &link {
-                    while let Some(l) = backlog.pop_front() {
-                        if t.send(l).is_err() {
-                            break;
-                        }
+                // 데몬 링크를 더한다 — 같은 tmux 서버를 쓰는 데몬 여럿이 함께 붙는다 (ticket service-link-daemon-tug). 데몬 교체는 앞 데몬이 끊겨 저절로 빠진다
+                let t = host_link(stream, ctl_tx.clone());
+                while let Some(l) = backlog.pop_front() {
+                    if t.send(l).is_err() {
+                        break;
                     }
                 }
+                links.retain(|t| !t.is_closed());
+                links.push(t);
             }
             c = ctl_rx.recv() => {
                 let Some(c) = c else { continue };
@@ -1250,8 +1249,10 @@ pub(crate) async fn host_main() -> i32 {
         }
     };
     println!("superlite service {id}: exited ({code})");
-    if let Some(t) = &link {
-        let _ = t.send(json!({"exit": code}).to_string());
+    if !links.is_empty() {
+        for t in &links {
+            let _ = t.send(json!({"exit": code}).to_string());
+        }
         // 쓰기 태스크가 보낼 틈
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
@@ -1259,12 +1260,13 @@ pub(crate) async fn host_main() -> i32 {
     code
 }
 
-/// 헬퍼 쪽 링크 하나 — 쓰기 태스크(반환 채널 → 스트림)와 읽기 태스크(스트림 → ctl)
+/// 헬퍼 쪽 링크 하나 — 쓰기 태스크(반환 채널 → 스트림)와 읽기 태스크(스트림 → ctl). 데몬이 끊으면 쓰기 태스크도 거둬
+/// 반환 채널이 닫힌다 — 출력이 없는 서비스에서도 끊긴 데몬의 소켓이 쌓이지 않고, 다음 줄은 산 링크·backlog 로 간다
 #[cfg(unix)]
 fn host_link(stream: tokio::net::UnixStream, ctl: UnboundedSender<Value>) -> UnboundedSender<String> {
     let (rd, mut wr) = stream.into_split();
     let (tx, mut rx) = unbounded_channel::<String>();
-    tokio::spawn(async move {
+    let writer = tokio::spawn(async move {
         while let Some(l) = rx.recv().await {
             if wr.write_all(format!("{l}\n").as_bytes()).await.is_err() {
                 break;
@@ -1278,6 +1280,7 @@ fn host_link(stream: tokio::net::UnixStream, ctl: UnboundedSender<Value>) -> Unb
                 let _ = ctl.send(v);
             }
         }
+        writer.abort();
     });
     tx
 }

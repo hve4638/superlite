@@ -10,11 +10,13 @@
 #   daemon/cli-linux-x86_64     musl 정적 셸 심 — linux 원격에 데몬과 함께 cli/superlite (+sl 링크) 로 올린다
 #   daemon/tmux-linux-x86_64    musl 정적 tmux (고정 버전 릴리스 바이너리) — 내장 터미널 서버, 데몬과 함께
 #                               원격에 올린다 (ticket term-list-reconnect). Windows 는 tmux 없음 (터미널 보존 없음)
+#   daemon/linux-aarch64, daemon/cli-linux-aarch64, daemon/tmux-linux-aarch64
+#                               위 세 linux 파일의 aarch64 판 — aarch64 원격용 (ticket remote-daemon-linux-aarch64)
 # 데몬은 앱 옆 daemon/<os>-<arch>[.exe] 한 규칙으로 찾는다 (backend/relay lib.rs
 # daemon_bin_for — 이름은 rust std::env::consts::OS·ARCH 값 그대로). tmux 는 daemon/tmux-<os>-<arch>
 # (relay tmux_bin_for — 원격 업로드용. 데몬 자신은 자기 옆의 tmux / tmux-<os>-<arch> / PATH 순으로 찾는다).
 # 어느 빌드인지(버전·커밋·빌드 시각)는 끝의 echo 로 — 방금 만든 데몬 자신의 --version.
-# 사전 준비: rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-musl
+# 사전 준비: rustup target add x86_64-pc-windows-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
 #           cargo install tauri-cli --version '^2' --locked ; apt install nsis (리눅스 makensis 로 cross 생성)
 # main 은 워크스페이스 루트의 build/ 에, 다른 브랜치는 build/<워크트리 폴더명>/ 에
 # 넣는다 — 병행 워커끼리 서로 덮어쓰는 사고 방지.
@@ -112,6 +114,18 @@ if [ ! -f "$tmux_bin" ]; then
     gunzip -c "$tmux_gz" > "$tmux_bin"
     chmod +x "$tmux_bin"
 fi
+# aarch64 판 — mjakob-gh 는 v3.7b 에 arm64 산출물을 내지 않아, 같은 3.7b 를 tmux 조직의 tmux/tmux-builds 릴리스에서
+# 받는다 (x86_64 와 같은 musl·ncurses·libevent 정적). 버전을 올릴 때는 x86_64 와 맞추고 해시와 THIRD-PARTY.md 도 함께
+tmux_arm_sha=b2955782695283fbc3682a2f77d65616f53b986ee3cf3d80618d3b1cb95b91a6
+tmux_arm_gz=target/tmux-$tmux_ver-linux-arm64.tar.gz
+tmux_arm_bin=target/tmux/tmux-linux-aarch64
+if [ ! -f "$tmux_arm_bin" ]; then
+    mkdir -p target/tmux
+    [ -f "$tmux_arm_gz" ] || curl -fsSL -o "$tmux_arm_gz" "https://github.com/tmux/tmux-builds/releases/download/v$tmux_ver/tmux-$tmux_ver-linux-arm64.tar.gz"
+    echo "$tmux_arm_sha  $tmux_arm_gz" | sha256sum -c - >/dev/null || { echo "tmux-$tmux_ver-linux-arm64.tar.gz 해시 불일치" >&2; rm -f "$tmux_arm_gz"; exit 2; }
+    tar xzOf "$tmux_arm_gz" tmux > "$tmux_arm_bin"
+    chmod +x "$tmux_arm_bin"
+fi
 
 (cd front && npm run build)
 
@@ -122,6 +136,9 @@ fi
 touch backend/common/build.rs
 cargo build --release --target x86_64-pc-windows-gnu -p superlite-daemon -p superlite-cli
 cargo build --release --target x86_64-unknown-linux-musl -p superlite-daemon -p superlite-cli
+# aarch64 는 교차 링커 대신 rustup 이 주는 rust-lld 로 링크한다 — musl target 이 crt·libc 를 자체로 갖고 데몬·심의 의존성에
+# C 코드가 없어 시스템 패키지가 필요 없다. C 를 컴파일하는 의존성이 들어오면 여기서 깨진다
+CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld cargo build --release --target aarch64-unknown-linux-musl -p superlite-daemon -p superlite-cli
 # 셸 심 (ticket cli-control-discussion): 로컬 Windows 는 daemon/cli/{superlite,sl}.exe (심볼릭 링크 대신
 # 복사 — Windows 링크는 권한이 필요하다), 원격용 musl 은 daemon/cli-linux-x86_64 (relay 가 cli/superlite
 # + sl 링크로 올린다). 데몬이 자기 옆 cli/ 를 PTY PATH 앞에 넣는다.
@@ -132,6 +149,7 @@ mkdir -p target/cli
 cp target/x86_64-pc-windows-gnu/release/superlite-cli.exe target/cli/superlite.exe
 cp target/x86_64-pc-windows-gnu/release/superlite-cli.exe target/cli/sl.exe
 cp target/x86_64-unknown-linux-musl/release/superlite-cli target/cli/cli-linux-x86_64
+cp target/aarch64-unknown-linux-musl/release/superlite-cli target/cli/cli-linux-aarch64
 # 앱은 tauri-cli 로 — 같은 --release --target 이라 target/ 산출물은 위와 같은 자리에 나오고,
 # 이어서 NSIS 설치 파일을 묶는다. 번들 설정은 tauri.bundle.conf.json 에만 두고 --config 로
 # 얹는다: 데몬 바이너리를 리소스로 동봉하는데(설치본에서도 앱 옆 daemon/<os>-<arch> 규칙 유지)

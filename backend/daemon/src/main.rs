@@ -43,7 +43,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 #[cfg(unix)]
 use tokio::net::UnixListener;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
+use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 mod agent;
 mod clean;
@@ -916,43 +916,69 @@ fn payload_frame(header: &serde_json::Value, body: &[u8]) -> Vec<u8> {
     out
 }
 
+/// 연결별 텍스트 쓰기 큐의 상한(줄 수). 넘으면 연결을 닫는다 — 프런트는 재접속해 세션을 잇고 목록을 다시 받는다.
+/// WHY: 읽지 못하는 클라이언트 앞에 쌓인 줄이 데몬 메모리를 수 GB 까지 채웠다 (ticket service-link-daemon-tug).
+/// 터미널 출력은 배압이 따로 있어 평소에는 닿지 않는다.
+/// ponytail: 줄 수만 본다 (채널이 바이트를 세지 않는다). 바이너리 큐는 요청에 대한 응답뿐이라 상한 밖이다
+const WRITE_QUEUE_MAX: usize = 50_000;
+
+/// 연결의 단일 writer. 큐 상한을 넘거나 쓰기가 실패하면 끝나고, 그러면 채널이 닫혀 handle_conn 도 연결을 닫는다
+async fn conn_writer(
+    mut w: impl tokio::io::AsyncWrite + Unpin,
+    mut rx: UnboundedReceiver<String>,
+    mut brx: UnboundedReceiver<Vec<u8>>,
+    max: usize,
+) {
+    // 한쪽 채널이 닫혀도(연결 종료로 송신단 drop) 다른 쪽에 남은 응답은 다 쓰고 끝난다.
+    // WHY: 닫힌 쪽의 None 에서 바로 break 하면 attach 실패 응답처럼 종료 직전에 보낸
+    //      마지막 줄이 절반쯤 유실됐다 (두 송신단의 drop 순서 경합, 실측 2026-09-03)
+    let (mut rx_open, mut brx_open) = (true, true);
+    loop {
+        let buf: Vec<u8> = tokio::select! {
+            s = rx.recv(), if rx_open => match s {
+                Some(mut s) => {
+                    s.push('\n'); // serde_json 직렬화엔 생 개행이 없다 — 개행 = 프레임 경계
+                    s.into_bytes()
+                }
+                None => { rx_open = false; continue }
+            },
+            b = brx.recv(), if brx_open => match b {
+                Some(b) => b,
+                None => { brx_open = false; continue }
+            },
+            else => break,
+        };
+        // 쓰기가 막혀 있는 동안에도 큐를 본다 — 아예 읽지 않는 클라이언트는 이 write_all 에서 멈춘다
+        let write = w.write_all(&buf);
+        tokio::pin!(write);
+        let ok = loop {
+            if rx.len() > max {
+                log_line(&format!("superlite-daemon: 연결 쓰기 큐 {}줄 — 상한 초과로 연결을 닫는다", rx.len()));
+                break false;
+            }
+            if let Ok(r) = tokio::time::timeout(Duration::from_secs(1), &mut write).await {
+                break r.is_ok();
+            }
+        };
+        if !ok {
+            break;
+        }
+    }
+}
+
 async fn handle_conn(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
     sessions: Sessions,
     default_grace: Duration,
 ) {
-    let (read_half, mut write_half) = tokio::io::split(stream);
+    let (read_half, write_half) = tokio::io::split(stream);
     // WHY: 응답·터미널 이벤트가 여러 태스크/스레드에서 나오므로 단일 writer 태스크로 직렬화.
     //      바이너리 payload(와이어 v6)는 별도 채널 — 기존 String 채널의 송신처를
     //      건드리지 않는다. 응답은 id 로 대응되므로 두 채널 간 순서 보장은 계약이 아니다
     //      (handle_req 가 이미 태스크 병렬이라 종전에도 응답 순서는 비결정적).
-    let (tx, mut rx) = unbounded_channel::<String>();
-    let (btx, mut brx) = unbounded_channel::<Vec<u8>>();
-    tokio::spawn(async move {
-        // 한쪽 채널이 닫혀도(연결 종료로 송신단 drop) 다른 쪽에 남은 응답은 다 쓰고 끝난다.
-        // WHY: 닫힌 쪽의 None 에서 바로 break 하면 attach 실패 응답처럼 종료 직전에 보낸
-        //      마지막 줄이 절반쯤 유실됐다 (두 송신단의 drop 순서 경합, 실측 2026-09-03)
-        let (mut rx_open, mut brx_open) = (true, true);
-        loop {
-            let ok = tokio::select! {
-                s = rx.recv(), if rx_open => match s {
-                    Some(mut s) => {
-                        s.push('\n'); // serde_json 직렬화엔 생 개행이 없다 — 개행 = 프레임 경계
-                        write_half.write_all(s.as_bytes()).await.is_ok()
-                    }
-                    None => { rx_open = false; true }
-                },
-                b = brx.recv(), if brx_open => match b {
-                    Some(b) => write_half.write_all(&b).await.is_ok(),
-                    None => { brx_open = false; true }
-                },
-                else => break,
-            };
-            if !ok {
-                break;
-            }
-        }
-    });
+    let (tx, rx) = unbounded_channel::<String>();
+    let (btx, brx) = unbounded_channel::<Vec<u8>>();
+    tokio::spawn(conn_writer(write_half, rx, brx, WRITE_QUEUE_MAX));
 
     let mut cleanup = ConnCleanup { session: None, named: false, tx: tx.clone(), sessions: sessions.clone() };
     let watcher_slot = watch::WatcherSlot::default();
@@ -960,9 +986,13 @@ async fn handle_conn(
     let mut lines = BufReader::new(read_half).lines();
     loop {
         // 백엔드는 30초마다 ping 을 보낸다 — 10분 무입력이면 산 척하는 죽은 연결로 보고 닫는다
-        let line = match tokio::time::timeout(Duration::from_secs(600), lines.next_line()).await {
-            Ok(Ok(Some(l))) => l,
-            _ => break,
+        let line = tokio::select! {
+            l = tokio::time::timeout(Duration::from_secs(600), lines.next_line()) => match l {
+                Ok(Ok(Some(l))) => l,
+                _ => break,
+            },
+            // writer 가 끝났다 (쓰기 실패·큐 상한) — 응답을 못 보내는 연결은 닫아 클라이언트가 재접속하게 한다
+            _ = tx.closed() => break,
         };
         let Ok(req) = serde_json::from_str::<Value>(&line) else { continue };
         let method = req["method"].as_str().unwrap_or("").to_string();
@@ -1412,5 +1442,49 @@ mod ctty_tests {
         assert_eq!(super::ctty_from_proc_stat(&stat).as_deref(), Some("/dev/pts/281"));
         assert_eq!(super::ctty_from_proc_stat("1 (git) S 2 3 4 0 5"), None, "제어 터미널 없음");
         assert_eq!(super::ctty_from_proc_stat(&format!("1 (git) S 2 3 4 {} 5", 4u64 << 8)), None, "pts 가 아니면 None");
+    }
+
+    /// 읽지 않는 클라이언트 — 큐가 상한을 넘으면 write_all 에 막혀 있어도 writer 가 끝나 채널이 닫힌다
+    #[tokio::test]
+    async fn conn_writer_closes_on_queue_overflow() {
+        let (w, _peer) = tokio::io::duplex(64); // _peer 를 읽지 않는다
+        let (tx, rx) = super::unbounded_channel::<String>();
+        let (_btx, brx) = super::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(super::conn_writer(w, rx, brx, 100));
+        for _ in 0..50 {
+            tx.send("x".repeat(100)).unwrap();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+        assert!(!tx.is_closed(), "상한 아래면 막혀 있어도 닫지 않는다");
+        for _ in 0..200 {
+            tx.send("x".repeat(100)).unwrap();
+        }
+        tokio::time::timeout(std::time::Duration::from_secs(3), tx.closed()).await.expect("상한을 넘으면 닫는다");
+    }
+
+    /// 읽는 클라이언트 — 상한보다 많은 줄을 보내도 큐가 빠지면 전부 도착하고, 송신단을 닫으면 끝까지 쓰고 끝난다
+    #[tokio::test]
+    async fn conn_writer_delivers_when_read() {
+        use tokio::io::AsyncReadExt;
+        let (w, mut peer) = tokio::io::duplex(4096);
+        let (tx, rx) = super::unbounded_channel::<String>();
+        let (btx, brx) = super::unbounded_channel::<Vec<u8>>();
+        tokio::spawn(super::conn_writer(w, rx, brx, 100));
+        let reader = tokio::spawn(async move {
+            let mut out = Vec::new();
+            peer.read_to_end(&mut out).await.unwrap();
+            out
+        });
+        for i in 0..1000 {
+            tx.send(i.to_string()).unwrap();
+            tokio::task::yield_now().await;
+        }
+        btx.send(b"bin".to_vec()).unwrap();
+        drop(tx);
+        drop(btx);
+        let out = tokio::time::timeout(std::time::Duration::from_secs(5), reader).await.unwrap().unwrap();
+        let text = String::from_utf8(out).unwrap();
+        assert_eq!(text.lines().filter(|l| l.parse::<u32>().is_ok()).count(), 1000);
+        assert!(text.contains("bin"));
     }
 }

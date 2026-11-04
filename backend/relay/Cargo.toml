@@ -12,6 +12,7 @@ serde_json = "1"
 # /svc 입구의 서비스 웹 프록시 (ticket plugin-service-web) — 이미 axum·reqwest 가 쓰는 버전
 hyper = { version = "1", features = ["client", "http1"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+aes-gcm = { version = "0.10", default-features = false, features = ["aes", "alloc"] }
 base64 = "0.22"
 getrandom = "0.3"
 serde = { version = "1", features = ["derive"] }

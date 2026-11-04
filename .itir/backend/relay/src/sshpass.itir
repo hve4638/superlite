@@ -1,0 +1,23 @@
+role: ssh 비밀번호 영속 저장 (ticket ssh-password-store, 사용자 결정 2026-11-02) — askpass 의 메모리 기억을 앱 재시작 너머로 잇는다. 값은 OS 자격 증명 저장소(keyring)에 고정 키 AES-GCM 으로 암호화해 두고(저장소를 통째로 덤프하는 기계적 수집 도구 대비, 실행 파일 분석은 막지 못한다), 저장소가 나열을 지원하지 않아 목록(host, prompt, savedAt — 비밀번호 없음)은 config_dir/ssh-passwords.json 에 둔다. 앱(SessionRoots::Registry)만 enable, 웹 서빙은 메모리 기억뿐. 저장소를 못 쓰면 파일로 강등하지 않고 메모리 기억만 남는다
+
+fn enable() {
+  role: 앱 기동 때 한 번 목록을 읽는다 — 저장소 값은 쓸 때 읽어 잠긴 저장소가 기동을 막지 않는다. enable 전에는 아래 함수가 아무 일도 하지 않는다
+}
+fn has_host(host) -> bool {
+  role: 저장한 비밀번호가 있는 원격인가 — 창 없는 ssh 가 askpass 를 쓸지 가른다
+}
+fn load(host, prompt) -> secret? {
+  role: 저장한 값 — 저장소에서 지워졌거나 풀리지 않으면 목록에서도 빼고 None, 저장소를 못 읽으면 None 만
+}
+fn save(host, prompt, secret) {
+  role: 암호화해 저장소에, 성공하면 목록에 (같은 항목은 덮음)
+}
+fn forget(host, prompt) {
+  role: 저장소·목록에서 지운다 — 저장한 값이 틀렸을 때 (askpass retry)
+}
+fn list() -> Value {
+  role: 목록 응답 — items(host·prompt·user?·savedAt, 비밀번호 없음). 저장소에서 직접 지운 항목은 목록·메모리 기억에서도 뺀다
+}
+fn delete(host, prompt) {
+  role: 앱에서 지우기 — 저장소·목록·메모리 기억 모두
+}

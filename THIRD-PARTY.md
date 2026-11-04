@@ -1,11 +1,13 @@
 # Third-party components
 
-## tmux (bundled binary `daemon/tmux-linux-x86_64`)
+## tmux (bundled binaries `daemon/tmux-linux-x86_64`, `daemon/tmux-linux-aarch64`)
 
 Superlite bundles a statically linked tmux binary as its terminal server
-(ticket term-list-reconnect). The binary is the unmodified release artifact
-`tmux.linux-amd64.gz` from https://github.com/mjakob-gh/build-static-tmux
-(build script: MIT). It links the following components statically:
+(ticket term-list-reconnect). The x86_64 binary is the unmodified release
+artifact `tmux.linux-amd64.gz` from https://github.com/mjakob-gh/build-static-tmux
+(build script: MIT). The aarch64 binary is the unmodified `tmux` from the release
+artifact `tmux-3.7b-linux-arm64.tar.gz` of https://github.com/tmux/tmux-builds.
+Both link the following components statically:
 
 - tmux — ISC License. Copyright (c) 2007 Nicholas Marriott and contributors.
   https://github.com/tmux/tmux/blob/master/COPYING
@@ -16,7 +18,7 @@ Superlite bundles a statically linked tmux binary as its terminal server
 - musl libc — MIT License. Copyright (c) 2005-2020 Rich Felker et al.
   https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT
 
-The permission notices above apply to the bundled binary. Superlite itself
+The permission notices above apply to the bundled binaries. Superlite itself
 does not modify tmux; user configuration is layered through a separate
 tmux.conf.
 

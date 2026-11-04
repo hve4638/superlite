@@ -591,7 +591,7 @@ pub fn expand_home(home: &str, path: &str) -> String {
 }
 
 /// 원격 OS·아키텍처용 데몬 바이너리 — 로컬 조회와 같은 규칙(앱 옆 `daemon/<os>-<arch>`,
-/// crate::daemon_bin_for). Windows 배포 세트가 musl 정적 daemon/linux-x86_64 를 동봉한다
+/// crate::daemon_bin_for). Windows 배포 세트가 musl 정적 daemon/linux-x86_64·linux-aarch64 를 동봉한다
 /// (build.sh). 없으면 무엇을 어디에 둬야 하는지 알린다
 fn remote_daemon_bin(info: &RemoteInfo) -> Result<PathBuf, String> {
     crate::daemon_bin_for(&info.os, &info.arch)
