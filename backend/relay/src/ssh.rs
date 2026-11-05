@@ -527,7 +527,7 @@ pub fn expand_home(home: &str, path: &str) -> String {
 
 /// 원격 OS·아키텍처용 데몬 바이너리 — 로컬 조회와 같은 규칙(앱 옆 `daemon/<os>-<arch>`,
 /// crate::daemon_bin_for). Windows 배포 세트가 musl 정적 daemon/linux-x86_64·linux-aarch64 를 동봉한다
-/// (build.sh). 없으면 무엇을 어디에 둬야 하는지 알린다
+/// (build.sh). 없으면 그 OS·아키텍처를 지원하지 않는다고 알린다
 fn remote_daemon_bin(info: &RemoteInfo) -> Result<PathBuf, String> {
     crate::daemon_bin_for(&info.os, &info.arch)
 }
@@ -914,6 +914,15 @@ fn tar_header(rel: &str, mode: u32, is_dir: bool, size: u64, mtime: u64) -> Resu
 #[cfg(test)]
 mod backend_tests {
     use super::*;
+
+    /// 없는 아키텍처의 오류는 알림 문구 그대로다 — 경로 없이, close 사유 한도(lib close_with 의 120B) 안에
+    #[test]
+    fn missing_remote_daemon_message_has_no_path() {
+        let info = RemoteInfo { home: "/h".into(), os: "linux".into(), arch: "riscv64".into() };
+        let e = remote_daemon_bin(&info).unwrap_err();
+        assert_eq!(e, "이 설치본은 원격 linux/riscv64 를 지원하지 않습니다");
+        assert!(e.len() <= 120);
+    }
 
     /// 모든 ssh 가 keepalive 를 갖고, 고정 저장본 옵션이 앞에 있어 그쪽이 이긴다 (ssh 는 먼저 읽은 값을 쓴다)
     #[tokio::test]

@@ -56,7 +56,7 @@ fn expand_home(home, path) -> path {
   role: `/~`·`/~/sub` 표기를 원격 $HOME 절대 경로로 치환 (순수) — 프론트는 원격 홈을 모르므로 세션 root 에 '~' 를 적는다. '~' 가 아니면 그대로
 }
 fn remote_daemon_bin(info) -> path {
-  role: 원격 OS·arch 용 데몬 바이너리 — 로컬과 같은 규칙(lib daemon_bin_for)으로 앱 옆 daemon/<os>-<arch> 를 고른다 (Windows 배포 세트가 musl 정적 daemon/linux-x86_64·linux-aarch64 를 동봉 — build.sh). 없으면 파일명·위치를 담은 오류
+  role: 원격 OS·arch 용 데몬 바이너리 — 로컬과 같은 규칙(lib daemon_bin_for)으로 앱 옆 daemon/<os>-<arch> 를 고른다 (Windows 배포 세트가 musl 정적 daemon/linux-x86_64·linux-aarch64 를 동봉 — build.sh). 없으면 그 OS·arch 를 지원하지 않는다는 오류
 }
 fn upload_cmd(target, data) -> command {
   role: 파일 업로드 원격 명령 — stdin 을 임시 파일(.$$)로 받아 sha256 이 data 와 같을 때만 chmod +x·mv, 다르면 임시 파일을 지우고 실패 (ticket remote-attach-drop-clean-fails: 업로드 중 접속 태스크 abort 로 ssh stdin 이 닫히면 원격 cat 은 EOF 를 정상 종료로 받아 잘린 헬퍼가 정상 경로에 설치됐다). Linux sha256sum(coreutils·busybox)·macOS shasum, 둘 다 없으면 크기(wc -c)로 물러나고 접속은 막지 않는다. 해시는 업로드할 때만 계산

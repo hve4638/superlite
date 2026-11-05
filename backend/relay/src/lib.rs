@@ -296,7 +296,8 @@ async fn daemon_conn(spawn: bool) -> Result<DaemonStream, String> {
 /// 그대로 — build.sh 가 이 배치로 배포 세트를 만든다). 로컬(내 OS·arch)은
 /// SUPERLITE_DAEMON_BIN 우회가 먼저고, daemon/ 에 없으면 형제 `superlite-daemon` 으로
 /// 폴백한다 — cargo 는 target/debug 에 평평하게 놓는다 (check 하니스·cargo run 이 기댄다).
-/// 원격용(다른 OS·arch)은 daemon/ 에 없으면 오류 — 무엇을 어디에 둬야 하는지 알린다.
+/// 원격용(다른 OS·arch)은 daemon/ 에 없으면 오류 — 설치본 사용자는 파일을 구할 곳이 없으므로 지원하지
+/// 않는다는 사실만 알린다 (파일 이름·경로는 로그에만).
 pub(crate) fn daemon_bin_for(os: &str, arch: &str) -> Result<PathBuf, String> {
     let local = os == std::env::consts::OS && arch == std::env::consts::ARCH;
     if local {
@@ -314,7 +315,7 @@ pub(crate) fn daemon_bin_for(os: &str, arch: &str) -> Result<PathBuf, String> {
     } else {
         // 짧게 — 프론트에 close 사유(123B 한도)로 그대로 간다. 전체 경로는 로그에
         eprintln!("backend: 원격 데몬 바이너리 없음: {}", p.display());
-        Err(format!("원격 {os}/{arch} 용 데몬 바이너리 없음 (daemon/{name} 을 앱 옆에)"))
+        Err(format!("이 설치본은 원격 {os}/{arch} 를 지원하지 않습니다"))
     }
 }
 
