@@ -1,4 +1,4 @@
-// 세션을 열 때와 압축 뒤에 역할 안내를 넣는다 — 역할은 /superlite:roleas 로 정한 값, 없으면 orchestrate new 가 넘긴 세션 인자. 역할이 없어도 역할 이름은 받아 둔다(roleas 자동 완성은 exec 를 못 한다)
+// 세션을 열 때와 압축 뒤에 역할 안내를 넣는다 — 역할은 /superlite:roleas 로 정한 값, 없으면 orchestrate new 가 넘긴 세션 인자. 역할이 없어도 역할 이름 파일의 경로는 받아 둔다(roleas 자동 완성이 읽는다)
 import { slcode } from 'slcode/api';
 
 slcode.on('SessionStart', async (hook) => {
@@ -8,8 +8,8 @@ slcode.on('SessionStart', async (hook) => {
     if (role) hook.message(`orchestration: no role guide (${r.stderr.trim() || `exit ${r.code}`})`, { tone: 'warn' });
     return;
   }
-  const { roles, guide } = JSON.parse(r.stdout);
-  hook.state.roles = roles;
+  const { rolesFile, guide } = JSON.parse(r.stdout);
+  hook.state.rolesFile = rolesFile;
   if (guide) hook.context(guide);
   else if (role) hook.message(`orchestration: role ${role} no longer exists`, { tone: 'warn' });
 });

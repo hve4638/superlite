@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import { registerHooks } from 'node:module';
 import { activate, uninstall } from '../../plugins/orchestration/main.js';
 
 const host = fs.readFileSync(new URL('../../backend/daemon/src/pluginhost.mjs', import.meta.url), 'utf8');
@@ -104,7 +105,8 @@ test('slcode 실패는 워크트리 자리와 함께 알린다', async () => {
 test('enter: 역할 이름과 안내를 주고 역할을 적는다, 모르는 역할은 빈 안내', async () => {
   const h = await harness();
   const enter = async (a: Record<string, unknown>, sid = 's1') => JSON.parse(String(await h.run('orchestrate.enter', a, h.asSession(sid))));
-  assert.deepEqual(await enter({}), { roles: DEFAULT_NAMES, guide: '' });
+  const first = await enter({});
+  assert.deepEqual(first, { roles: DEFAULT_NAMES, rolesFile: first.rolesFile, guide: '' });
   assert.equal(h.store.get('role:s1'), undefined);
   const worker = (await enter({ role: 'worker' })).guide;
   assert.match(worker, /^\[superlite orchestration\] Your role is worker \(branch main\)\./);
@@ -152,6 +154,28 @@ test('값 검사: 이름·중복·모르는 선·순환을 거부하고, 지침�
   assert.deepEqual(roles, ['boss', 'dev']);
   assert.match(guide, /Be brief\.\nLead it\.\n- Start a session of another role \(dev\)/);
   await assert.rejects(h.run('orchestrate.new', { role: 'worker', branch: 'feat/x', prompt: ['x'] }), /unknown role: worker \(known: boss, dev\)/);
+});
+
+test('roleas 자동 완성: 세션 상태의 경로로 저장값을 읽어 이미 열린 세션의 후보도 바로 바뀐다', async () => {
+  registerHooks({
+    resolve: (spec, ctx, next) => (spec === 'slcode/api' ? { url: 'data:text/javascript,export const slcode = { command: (d) => { globalThis.roleasCommand = d; } }', shortCircuit: true } : next(spec, ctx)),
+  });
+  await import('../../plugins/orchestration/agent/orch/commands/roleas/COMMAND.ts');
+  const { complete } = (globalThis as unknown as { roleasCommand: { complete(c: unknown): string[] } }).roleasCommand;
+  const h = await harness();
+  const { rolesFile } = JSON.parse(String(await h.run('orchestrate.enter', {}, h.asSession('s1'))));
+  const state = { rolesFile };
+  const at = (value: string, index = 0) => complete({ index, value, state });
+  // 저장한 적이 없어도 활성화 때 파일이 있다
+  assert.deepEqual(at(''), DEFAULT_NAMES);
+  assert.deepEqual(at('w'), ['worker']);
+  assert.deepEqual(at('', 1), []);
+  assert.deepEqual(complete({ index: 0, value: '', state: {} }), []);
+  // 같은 state 그대로 — 이름을 바꾸고 지우면 다음 입력부터 후보가 바뀐다
+  await h.exposed.roles.set({ roles: [{ name: 'lead' }, { name: 'dev' }], edges: [] });
+  assert.deepEqual(at(''), ['lead', 'dev']);
+  await h.exposed.roles.set({ roles: [{ name: 'dev' }], edges: [] });
+  assert.deepEqual(at(''), ['dev']);
 });
 
 test('지침 파일: 저장하면 파일에 적고, 편집기가 고친 글을 안내가 읽고, 지운 역할의 파일은 치운다', async () => {

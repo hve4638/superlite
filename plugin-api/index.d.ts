@@ -404,6 +404,9 @@ export interface OpenViewOpts {
   end?: boolean;
   /** opener 와 함께 — 사용자가 그 순간 요청자 카드를 보고 있으면 새 카드를 보인다. 다른 카드를 보고 있으면 조용히 연다 */
   focus?: boolean;
+  /** 사용자가 누른 동작으로 부를 때만 — 뷰가 다른 세션에 열려 있거나 그 세션에 열리면 그 세션으로 옮겨 보인다. 빼면 세션을 옮기지 않는다: 배경에서
+   *  부르는 open 이 사용자가 보던 화면을 빼앗지 않게 (ticket plugin-view-open-other-session, 사용자 확정 2026-11-05). replace 는 무시한다 */
+  reveal?: boolean;
   /** @deprecated opener 를 쓴다. `{opener: near, end: true}` 와 같다 (ticket slcode-bare-new — 옛 slcode 가 써서 남긴다) */
   near?: string;
   /** 새로 열리는 탭·카드의 제목 — 없으면 뷰의 title, 그것도 없으면 뷰 id */

@@ -73,6 +73,12 @@ async function writeGuide(api, name, text) {
   await fs.writeFile(file, text);
   return file;
 }
+/** roleas 자동 완성이 읽는 역할 이름, 한 줄에 하나 — complete 는 칠 때마다 불려 superlite 를 부르지 못하고, 받은 세션 상태는 저장을 모른다 (사용자 2026-11-05). 지침 폴더 밖이다 — 그 폴더는 저장 때 역할에 없는 파일을 지운다 */
+const roleNamesFile = (api) => path.join(guideDir(api), '..', 'orchestration-role-names');
+async function writeRoleNames(api, names) {
+  await fs.mkdir(path.dirname(roleNamesFile(api)), { recursive: true });
+  await fs.writeFile(roleNamesFile(api), names.join('\n'));
+}
 
 const loadConfig = async (api) => {
   const saved = await api.storage.get('config');
@@ -176,6 +182,7 @@ export async function activate(api) {
       await writeGuide(api, COMMON, cfg.common);
       for (const r of cfg.roles) await writeGuide(api, r.name, r.guide);
       await api.storage.set('config', { roles: cfg.roles.map(({ guide, ...r }) => r), edges: cfg.edges });
+      await writeRoleNames(api, cfg.roles.map((r) => r.name));
       return cfg;
     },
     /** 저장 전 값으로 본 i 번째 역할의 안내 — 이름이 틀린 값도 받는다. worker 명령은 들어오는 선으로 짐작한다 (실제 세션은 부모 기록을 본다) */
@@ -232,15 +239,16 @@ export async function activate(api) {
     return sendMail(api, kid.session, (await worktree.locate(ctx.cwd)).branch, /** @type {string[]} */ (a.text).join(' '), ctx);
   });
 
-  // 애드온 훅·roleas 가 부른다 — 역할 이름(roleas 자동 완성)과, --role 이 있으면 그 역할을 이 세션에 적고 안내. 모르는 역할이면 안내가 빈 글이다
+  // 애드온 훅·roleas 가 부른다 — 역할 이름, 자동 완성이 읽을 파일과, --role 이 있으면 그 역할을 이 세션에 적고 안내. 모르는 역할이면 안내가 빈 글이다
   api.verbs.handle('orchestrate.enter', async (a, ctx) => {
     const cfg = await loadConfig(api);
     const roles = cfg.roles.map((r) => r.name);
     const role = cfg.roles.find((r) => r.name === a.role);
-    if (role === undefined) return JSON.stringify({ roles, guide: '' });
+    const rolesFile = roleNamesFile(api);
+    if (role === undefined) return JSON.stringify({ roles, rolesFile, guide: '' });
     if (ctx.env.SLCODE_SESSION_ID) await api.storage.set(`role:${ctx.env.SLCODE_SESSION_ID}`, role.name);
     const w = await worktree.locate(ctx.cwd).catch(() => null); // 저장소 밖에서도 역할은 정할 수 있다
-    return JSON.stringify({ roles, guide: guideOf(cfg, role, w === null ? '' : ` (branch ${w.branch})`, w !== null && w.parent !== null) });
+    return JSON.stringify({ roles, rolesFile, guide: guideOf(cfg, role, w === null ? '' : ` (branch ${w.branch})`, w !== null && w.parent !== null) });
   });
 
   api.verbs.handle('worker.sync', async (a, ctx) => worktree.sync(await worktree.locate(ctx.cwd)));
@@ -312,6 +320,7 @@ export async function activate(api) {
   });
 
   // 핸들러 뒤에 — 실패해도 동사는 산다. 데몬 시작 때는 창이 없어 알림이 버려지므로 로그에 남기고, 다음 orchestrate 가 다시 시도하며 오류를 낸다
+  await writeRoleNames(api, (await loadConfig(api)).roles.map((r) => r.name));
   await addAddon().catch((e) => console.error(e.message));
 }
 

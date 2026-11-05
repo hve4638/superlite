@@ -112,8 +112,14 @@ function activateLoc(loc: TabLoc, at: SessionCtx): void {
   else at.editors.setActiveTab(loc.groupId, loc.tab.id);
 }
 
+/** OpenViewOpts.reveal — 뷰가 열린 세션을 활성 세션으로 */
+function revealSession(at: SessionCtx): void {
+  const tab = sessions.list.find((t) => sessionCtxOf(t.id) === at);
+  if (tab !== undefined) activateSession(tab.id);
+}
+
 /** 뷰 열기 — 같은 id(뷰 + key)의 탭·카드가 at(·others) 에 있으면 그 세션 안에서 활성화만(state 가 주어지면 갱신). 없으면 at 에 탭(기본)
- *  또는 덱의 카드로. at 은 기본 활성 세션 — 플러그인 api 는 그 인스턴스의 세션을 준다 (createViewsApi) */
+ *  또는 덱의 카드로. at 은 기본 활성 세션 — 플러그인 api 는 그 인스턴스의 세션을 준다 (createViewsApi). 활성 세션은 reveal 일 때만 옮긴다 */
 export function openView(pluginId: string, viewId: string, state?: unknown, opts?: OpenViewOpts & { title?: string }, at: SessionCtx = ctx(), others: SessionCtx[] = []): void {
   const def = viewDef(pluginId, viewId, machineOf(at));
   if (def === undefined) throw new Error(`plugin "${pluginId}" has no view "${viewId}"`);
@@ -123,6 +129,7 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
   if (open !== null) {
     if (state !== undefined && open.loc.tab.kind === 'plugin') open.loc.tab.state = state;
     activateLoc(open.loc, open.at);
+    if (opts?.reveal) revealSession(open.at);
     return;
   }
   const tab: PluginTab = {
@@ -137,6 +144,7 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
     const end = opts.opener === undefined || opts.end === true;
     if (!(opener !== undefined && openAfter(tab, opener, at, end, opts.opener !== undefined && opts.focus === true))) at.editors.openCardInDeck(tab, opts.deck);
   } else at.editors.insertTab(tab);
+  if (opts?.reveal) revealSession(at);
 }
 
 /** 요청자(터미널 tmux id 또는 플러그인 탭·카드 id) 바로 다음 자리에, end 면 그 덱 맨 끝에 붙인다 — addCard quiet 라 요청자 화면을 빼앗지

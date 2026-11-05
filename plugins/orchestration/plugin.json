@@ -1,6 +1,6 @@
 {
   "id": "orchestration",
-  "version": "0.5.2",
+  "version": "0.5.3",
   "apiVersion": 2,
   "main": "main.js",
   "renderer": "renderer.js",

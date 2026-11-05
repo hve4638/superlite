@@ -32,7 +32,7 @@ export async function mount(el, ctx) {
       root.textContent = `Orchestration is not running on this machine: ${e?.message ?? e}`;
     }
   };
-  root.addEventListener('click', (e) => { if (e.target.closest('button')) void ctx.views.open('roles'); });
+  root.addEventListener('click', (e) => { if (e.target.closest('button')) void ctx.views.open('roles', undefined, { reveal: true }); });
   window.addEventListener('focus', () => void draw());
   ctx.onMessage(() => void draw());
   await draw();
