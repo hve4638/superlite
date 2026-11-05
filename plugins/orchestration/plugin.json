@@ -1,6 +1,6 @@
 {
   "id": "orchestration",
-  "version": "0.5.0",
+  "version": "0.5.2",
   "apiVersion": 2,
   "main": "main.js",
   "renderer": "renderer.js",
@@ -52,7 +52,7 @@
       "name": "worker.done",
       "help": "Finish this workspace: --submit merges into the parent, --close removes it, both do both, --abandon <key> discards and removes",
       "args": [
-        { "name": "submit", "kind": "flag", "help": "merge into the parent (needs --message)" },
+        { "name": "submit", "kind": "flag", "help": "merge into the parent (needs --message and a session with a role)" },
         { "name": "close", "kind": "flag", "help": "remove this workspace and close this session; refused if anything is left unmerged" },
         { "name": "abandon", "kind": "option", "value": "key", "help": "discard unmerged work and remove this workspace (key from a refused --close)" },
         { "name": "message", "kind": "option", "help": "commit message for --submit" }

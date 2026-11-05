@@ -17,7 +17,7 @@
 // 세션은 모든 역할이 전체 액세스(bypassPermissions)로 뜬다 — slcode 기본값 auto 는 저장소 밖 접근에서 승인을 기다리며 멈춘다 (사용자 2026-11-04).
 // preset → model 배정표는 설정 탭의 플러그인 절(JSON, 키 이름은 저장값 보존을 위해 assign 그대로)에 있고 모르는 preset 은 거부한다.
 // model 은 slcode 의 `<공급자>:<모델>` 꼴이라 벤더도 그 앞머리로 정해진다 (anthropic:·openai:, 사용자 2026-10-24).
-// worker done: --submit=부모에 합침(역할의 merge 가 squash·no-ff 를 정한다), --close=지움(잃을 것이 있으면 거절), 둘 다=합치고 지움,
+// worker done: --submit=부모에 합침(역할의 merge 가 squash·no-ff 를 정한다. 역할이 없는 세션은 방식을 알 수 없어 거절한다, 사용자 2026-11-05), --close=지움(잃을 것이 있으면 거절), 둘 다=합치고 지움,
 // --abandon <키>=그 키가 지금 상태와 맞으면 버리고 지움. 끝나면 자기를 만든 세션(new 때 ctx.env.SLCODE_SESSION_ID)에 slcode.mail 로 알리고, 자리를 정리했으면 자기 세션을
 // slcode.close 로 닫는다 — 닫기는 맨 마지막, 이 동사의 결과가 셸에 돌아간 뒤 (slcode v0.4.0 exports, 데몬 쪽 main 이라 PATH 무관).
 // done 은 나중에 ticket 자동 처리를 붙일 입구라 merge·land 동사를 따로 두지 않는다.
@@ -139,7 +139,7 @@ function guideParts(cfg, role, at, isChild) {
   ];
 }
 
-/** 이 동사를 부른 세션의 역할 — 역할이 없거나 그 역할이 지워졌으면 null (막지 않는다) */
+/** 이 동사를 부른 세션의 역할 — 역할이 없거나 그 역할이 지워졌으면 null. orchestrate new 는 막지 않고, 합치는 worker done --submit 만 거절한다 */
 async function callerRole(api, cfg, ctx) {
   const sid = ctx.env.SLCODE_SESSION_ID;
   if (!sid) return null;
@@ -269,8 +269,9 @@ export async function activate(api) {
     const w = await worktree.locate(ctx.cwd);
     const { top, branch } = w;
     const me = await callerRole(api, await loadConfig(api), ctx);
+    if (submit && me === null && w.parent !== null) throw new Error('this session has no role, so the merge method is unknown. Nothing was merged. Run this from a slcode session that has a role (set one with /superlite:roleas <role>)');
     const outcome = submit && close ? 'landed' : submit ? 'submitted' : close ? 'closed' : 'abandoned';
-    const merged = submit ? await worktree.submit(w, me?.merge ?? 'squash', message, close) : '';
+    const merged = submit ? await worktree.submit(w, me?.merge, message, close) : ''; // me 가 null 이면 부모 기록이 없는 경우뿐이고, submit 이 그 사유로 거절한다
     // 합친 뒤에 지우므로 부모 브랜치 기준 유실 판단이 새 상태를 본다 — 자식·미추적 파일은 submit 이 합치기 전에 이미 거절했다
     if (close || key !== null) await worktree.remove(w, key);
 

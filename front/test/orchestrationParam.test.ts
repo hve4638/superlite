@@ -211,6 +211,42 @@ test('worker 명령: 부모 기록이 없으면 sync·done 을 모두 거절하�
   assert.match(git(h.repo, 'branch', '--list', 'feat/other'), /feat\/other/);
 });
 
+test('합치기: 역할을 찾지 못하면 합치지 않고 거절한다, 지우기와 sync 는 역할 없이 된다', async () => {
+  const h = await harness();
+  const work = (d: string, file: string) => {
+    git(d, 'config', 'user.name', 't');
+    git(d, 'config', 'user.email', 't@t');
+    fs.writeFileSync(`${d}/${file}`, 'x\n');
+    git(d, 'add', file);
+    git(d, 'commit', '-qm', file);
+  };
+  await h.run('orchestrate.new', { role: 'worker', branch: 'feat/a', prompt: ['x'] });
+  const a = `${h.repo}.worktrees/feat-a`;
+  work(a, 'a.txt');
+  const main0 = git(h.repo, 'rev-parse', 'main');
+  const head0 = git(a, 'rev-parse', 'HEAD');
+  const inA = (sid: string) => ({ ...h.asSession(sid), cwd: a });
+  const refused = /no role.*Nothing was merged/;
+  // 터미널(세션 없음), 역할을 정하지 않은 세션
+  await assert.rejects(h.run('worker.done', { submit: true, message: 'm' }, { cwd: a, tmux: '%1', env: {} }), refused);
+  await assert.rejects(h.run('worker.done', { submit: true, message: 'm' }, inA('none')), refused);
+  await assert.rejects(h.run('worker.done', { submit: true, close: true, message: 'm' }, inA('none')), refused);
+  // 설정에서 지워진 역할
+  await h.run('orchestrate.enter', { role: 'worker' }, inA('W'));
+  const cfg = (await h.exposed.roles.get()) as { roles: { name: string }[]; edges: { from: string; to: string }[] };
+  await h.exposed.roles.set({ ...cfg, roles: cfg.roles.filter((r) => r.name !== 'worker'), edges: cfg.edges.filter((e) => e.to !== 'worker') });
+  await assert.rejects(h.run('worker.done', { submit: true, message: 'm' }, inA('W')), refused);
+  assert.deepEqual([git(h.repo, 'rev-parse', 'main'), git(a, 'rev-parse', 'HEAD')], [main0, head0]);
+  assert.equal(fs.existsSync(a), true);
+  // 역할이 없어도 sync 는 되고, 잃을 것이 있는 지우기는 기존 사유로 거절한다
+  assert.match(String(await h.run('worker.sync', {}, inA('none'))), /already up to date/);
+  await assert.rejects(h.run('worker.done', { close: true }, inA('none')), /commits not in main/);
+  // 역할을 다시 정하면 합쳐진다
+  await h.exposed.roles.set(cfg);
+  await h.run('orchestrate.enter', { role: 'worker' }, inA('W'));
+  assert.match(String(await h.run('worker.done', { submit: true, message: 'm' }, inA('W'))), /\(squash\)/);
+});
+
 test('메시지: 부모와 직접 띄운 자식 사이에만 오간다', async () => {
   const h = await harness();
   const lead = { ...h.asSession('L') };

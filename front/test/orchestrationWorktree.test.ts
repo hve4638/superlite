@@ -82,6 +82,44 @@ test('submit squash: 부모에 커밋 하나, 브랜치는 부모와 같아지�
   await assert.rejects(submit(await locate(d), 'squash', 'again', false), /nothing to hand in/);
 });
 
+test('submit squash: wtree 와 같은 순서 — 커밋 훅이 돌고, 갈라진 뒤 sync 한 브랜치도 커밋 하나로 합친다', async () => {
+  const r = repo();
+  const d = await child(r, 'feat/x');
+  const log = `${r}/../hook.log`;
+  fs.mkdirSync(`${r}/.git/hooks`, { recursive: true });
+  fs.writeFileSync(`${r}/.git/hooks/pre-commit`, `#!/bin/sh\necho pre-commit >> ${log}\n`, { mode: 0o755 });
+  commit(d, 'b.txt', '1\n');
+  commit(r, 'c.txt', 'c\n');
+  await sync(await locate(d));
+  commit(d, 'b.txt', '2\n');
+  commit(r, 'e.txt', 'e\n');
+  fs.rmSync(log);
+  const base = oid(r, 'main');
+  await submit(await locate(d), 'squash', 'feat: x', false);
+  assert.equal(fs.readFileSync(log, 'utf8'), 'pre-commit\n');
+  assert.equal(oid(r, 'main^'), base);
+  assert.equal(git(r, 'log', '-1', '--format=%s', 'main'), 'feat: x');
+  assert.equal(git(r, 'log', '-1', '--format=%P', 'main').split(' ').length, 1);
+  assert.deepEqual(['a.txt', 'b.txt', 'c.txt', 'e.txt'].map((n) => fs.existsSync(`${r}/${n}`)), [true, true, true, true]);
+  assert.equal(fs.readFileSync(`${r}/b.txt`, 'utf8'), '2\n');
+  assert.equal(oid(d, 'HEAD'), oid(r, 'main'));
+  assert.equal(git(d, 'status', '--porcelain'), '');
+});
+
+test('submit squash 실패: 훅이 거절하면 브랜치·부모·파일이 그대로다', async () => {
+  const r = repo();
+  const d = await child(r, 'feat/x');
+  commit(d, 'b.txt', '1\n');
+  commit(d, 'b.txt', '2\n');
+  fs.mkdirSync(`${r}/.git/hooks`, { recursive: true });
+  fs.writeFileSync(`${r}/.git/hooks/pre-commit`, '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const [main0, head0] = [oid(r, 'main'), oid(d, 'HEAD')];
+  await assert.rejects(submit(await locate(d), 'squash', 'm', false), /commit failed.*Nothing was merged/s);
+  assert.deepEqual([oid(r, 'main'), oid(d, 'HEAD')], [main0, head0]);
+  assert.equal(git(d, 'status', '--porcelain'), '');
+  assert.equal(fs.readFileSync(`${d}/b.txt`, 'utf8'), '2\n');
+});
+
 test('submit no-ff: 조상 관계를 유지해 자식의 sync 가 안전하다', async () => {
   const r = repo();
   const lead = await child(r, 'dev/minor', true);
