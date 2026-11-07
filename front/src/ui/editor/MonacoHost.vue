@@ -15,7 +15,7 @@ const props = defineProps<{ holder: TabHolder; active: boolean }>();
 // 활성 세션 shim 을 읽으면 배경 세션의 편집기가 활성 세션의 문서를 올린다
 const scope = useSessionScope();
 const { ctx } = scope;
-const { editors, indentOf } = ctx.editors;
+const { editors } = ctx.editors;
 const scm = ctx.scm.scm;
 
 const codeHost = ref<HTMLElement | null>(null);
@@ -83,12 +83,26 @@ function ensureCodeEditor(): monaco.editor.IStandaloneCodeEditor {
     codeEditor.onDidChangeModelContent((e) => {
       if (props.active) editors.eol = e.eol as Eol;
     });
+    codeEditor.onDidChangeModelOptions(() => {
+      const model = ed.getModel();
+      if (props.active && model) noteIndent(model);
+    });
     // WHY: monaco 는 F1 을 자체 커맨드 팔레트에 바인딩한다 — 워크벤치 팔레트로 대체
     codeEditor.addCommand(monaco.KeyCode.F1, () => openQuickInput('commands'));
     unbindVim = bindVim(() => codeEditor);
     keyDiags.push(trackEditorKeys(codeEditor, 'code'));
   }
   return codeEditor;
+}
+
+// 상태 표시줄의 줄 끝·들여쓰기는 활성 모델의 실제 값이다
+function noteModelStatus(model: monaco.editor.ITextModel): void {
+  editors.eol = model.getEOL() as Eol;
+  noteIndent(model);
+}
+function noteIndent(model: monaco.editor.ITextModel): void {
+  const { tabSize, insertSpaces } = model.getOptions();
+  editors.indent = { tabSize, insertSpaces };
 }
 
 function ensureDiffEditor(): monaco.editor.IStandaloneDiffEditor {
@@ -109,6 +123,10 @@ function ensureDiffEditor(): monaco.editor.IStandaloneDiffEditor {
     modified.onDidFocusEditorText(() => { editors.diffOriginalFocused = false; });
     modified.onDidChangeModelContent((e) => {
       if (props.active) editors.eol = e.eol as Eol;
+    });
+    modified.onDidChangeModelOptions(() => {
+      const model = modified.getModel();
+      if (props.active && model) noteIndent(model);
     });
     modified.addCommand(monaco.KeyCode.F1, () => openQuickInput('commands'));
     keyDiags.push(trackEditorKeys(modified, 'diff'));
@@ -149,7 +167,7 @@ async function sync() {
     ed.updateOptions({ readOnly: true, originalEditable: false, ...revertOpt(false) });
     const cur = ed.getModel();
     if (!cur || cur.modified !== modified || cur.original !== original) ed.setModel({ original, modified });
-    if (props.active) editors.eol = modified.getEOL() as Eol;
+    if (props.active) noteModelStatus(modified);
     if (props.active && editors.pendingFocus) {
       editors.pendingFocus = false;
       focusLater(ed.getModifiedEditor());
@@ -171,7 +189,7 @@ async function sync() {
     if (active.value?.id !== tab.id) return; // WHY: await 사이에 탭이 바뀌었을 수 있다
     ed.updateOptions({ readOnly: true });
     if (ed.getModel() !== model) ed.setModel(model);
-    if (props.active) editors.eol = model.getEOL() as Eol;
+    if (props.active) noteModelStatus(model);
     if (props.active && editors.pendingFocus) {
       editors.pendingFocus = false;
       focusLater(ed);
@@ -181,7 +199,6 @@ async function sync() {
   if (tab.kind === 'file') {
     const ed = ensureCodeEditor();
     const model = modelFor(ctx, tab.path);
-    model.updateOptions({ tabSize: indentOf(tab.path) });
     ed.updateOptions({ readOnly: doc?.readOnly === true }); // 삭제 파일 탭에서 돌아오는 경우 false 로 복귀, 내장 default 프로필은 true
     if (ed.getModel() !== model) {
       ed.setModel(model);
@@ -193,7 +210,7 @@ async function sync() {
     if (props.active) {
       const pos = ed.getPosition();
       if (pos) editors.cursor = { line: pos.lineNumber, col: pos.column };
-      editors.eol = model.getEOL() as Eol;
+      noteModelStatus(model);
       // WHY: 포커스는 요청된 경우만 — 트리 단일 클릭(preview)은 포커스가 트리에 남아야
       //      Delete 가 파일 삭제로 이어진다 (VS Code 동일). scm.head 갱신 sync 도 포커스를 안 뺏는다
       if (editors.pendingFocus) {
@@ -213,7 +230,7 @@ async function sync() {
     if (!cur || cur.modified !== modified || cur.original !== original) {
       ed.setModel({ original, modified });
     }
-    if (props.active) editors.eol = modified.getEOL() as Eol;
+    if (props.active) noteModelStatus(modified);
     if (props.active && editors.pendingFocus) {
       editors.pendingFocus = false;
       focusLater(ed.getModifiedEditor());

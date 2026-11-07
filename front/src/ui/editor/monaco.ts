@@ -12,7 +12,7 @@ import jsonWorker from 'monaco-editor/languages/features/json/json.worker?worker
 import cssWorker from 'monaco-editor/languages/features/css/css.worker?worker';
 import htmlWorker from 'monaco-editor/languages/features/html/html.worker?worker';
 import { language as markdownLanguage } from 'monaco-editor/languages/definitions/markdown/markdown';
-import { eolOf, sessionEol, setApplyExternalEdit, setChangeEol, setDisposeModels, type EditorsState, type Eol } from '../../model/editors';
+import { eolOf, sessionEol, setApplyExternalEdit, setChangeEol, setChangeIndent, setDisposeModels, type EditorsState, type Eol } from '../../model/editors';
 import { languageOf } from '../../model/languages';
 import { registerCustomLanguages } from './languages';
 import type { SessionCtx } from '../../model/session';
@@ -322,6 +322,12 @@ setChangeEol((state, path, eol) => {
   if (!model || model.isDisposed()) return undefined;
   model.pushEOL(eolSeq(eol));
   return model.getValue();
+});
+
+setChangeIndent((state, path, indent) => {
+  const sm = sessionModels.get(state);
+  const model = sm?.models.get(path) ?? (sm ? monaco.editor.getModel(fileUri(sm.n, path)) : null);
+  if (model && !model.isDisposed()) model.updateOptions(indent);
 });
 
 function eolSeq(eol: Eol): monaco.editor.EndOfLineSequence {

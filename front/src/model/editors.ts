@@ -618,6 +618,14 @@ export function setChangeEol(fn: (state: EditorsState, path: string, eol: Eol) =
   changeEolHook = fn;
 }
 
+/** 활성 편집기 모델의 들여쓰기 — 값은 monaco 가 모델을 열 때 내용으로 감지한다 */
+export type Indent = { tabSize: number; insertSpaces: boolean };
+/** 문서의 들여쓰기 설정을 바꾸는 훅 — ui/editor/monaco.ts 가 등록한다 (setChangeEol 과 같은 seam) */
+let changeIndentHook: ((state: EditorsState, path: string, indent: Indent) => void) | null = null;
+export function setChangeIndent(fn: (state: EditorsState, path: string, indent: Indent) => void): void {
+  changeIndentHook = fn;
+}
+
 /** 세션의 editors 상태 객체 — monaco 훅(applyExternalEdit·disposeModels)이 어느 세션의 모델인지 가리는 키.
  *  모델 캐시가 세션별이라(ticket session-tab-editor-persist) 배경 세션의 재로드도 자기 모델에 바로 반영된다 */
 export type EditorsState = ReturnType<typeof createEditors>['editors'];
@@ -656,6 +664,8 @@ export function createEditors(backend: ThinBackend) {
     cursor: { line: 1, col: 1 },
     /** 활성 편집기 모델의 줄 끝 (statusbar 표시용) — MonacoHost 가 커서처럼 적는다 (ticket editor-eol-crlf) */
     eol: '\n' as Eol,
+    /** 활성 편집기 모델의 들여쓰기 (statusbar 표시용) — eol 과 같은 자리에서 MonacoHost 가 적는다 */
+    indent: { tabSize: 4, insertSpaces: true } as Indent,
     /** 이미지 뷰어 상태 (path 키) — ImageView 가 세우고 statusbar 가 활성 탭 경로로 읽는다.
      *  배율(zoom)은 'fit'(영역 맞춤, 초기값) 또는 원본 대비 배율 숫자(1 = 100%, 휠 줌).
      *  뷰 상태지만 문서(docs)처럼 경로 단위 공유 — 같은 이미지를 보는 그룹들이 함께
@@ -2059,6 +2069,12 @@ export function createEditors(backend: ThinBackend) {
     requestFocus();
   }
 
+  /** 들여쓰기 설정만 바꾼다 — 파일 내용은 그대로이고, 새로 넣는 들여쓰기와 탭 폭에 쓰인다 */
+  function changeIndent(path: string, indent: Indent): void {
+    changeIndentHook?.(editors, path, indent);
+    requestFocus();
+  }
+
   /** 외부 삭제 표시 토글 — watch 의 실존 재검증이 세우고, 재생성·저장 성공이 내린다 */
   function setOrphaned(path: string, on: boolean): void {
     if (on) editors.orphaned.add(path);
@@ -2273,25 +2289,6 @@ export function createEditors(backend: ThinBackend) {
       // 충돌 토스트는 남긴다 — Overwrite 로 되살리는 길이 남는다
       notify('error', `Failed to revert '${baseName(path)}': ${errText(e)}`);
     }
-  }
-
-  /** 들여쓰기 감지: 최소 양수 선행 공백 (VS Code detectIndentation 근사).
-   *  앞 1만 줄까지만 본다 — 탭 전환(sync)마다 불리므로 초대형 파일의 전체 스캔은
-   *  줄 수 비례 비용이 된다 (split 도 전체 할당이라 indexOf 순회로 상한을 지킨다) */
-  function indentOf(path: string): number {
-    const doc = editors.docs.get(path);
-    if (!doc) return 4;
-    const content = doc.content;
-    let min = Infinity;
-    let pos = 0;
-    for (let i = 0; i < 10000 && pos < content.length; i++) {
-      let end = content.indexOf('\n', pos);
-      if (end === -1) end = content.length;
-      const m = content.slice(pos, end).match(/^( +)\S/);
-      if (m) min = Math.min(min, m[1].length);
-      pos = end + 1;
-    }
-    return Number.isFinite(min) ? min : 4;
   }
 
   /** 세션 통째 창 이동용 스냅샷 — JSON 왕복 가능한 평범한 객체만 (Map 은 엔트리로) */
@@ -2510,7 +2507,7 @@ export function createEditors(backend: ThinBackend) {
     openFileSplit, closeTab,
     reopenClosedEditor, moveTabToGroup, moveTabSplit,
     splitGroup, closeEmptyGroup, toggleGroupLock, setGroupOpenPriority, updateContent, changeEol, setOrphaned, remapPaths, closePathTabs,
-    reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, indentOf,
+    reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, changeIndent,
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
     openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
     addCard, attachCards, setActiveCard, moveCards, closeCard, swapCard, pathCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
@@ -2630,4 +2627,4 @@ export const hasDirtyDocs = (): boolean => ctx().editors.hasDirtyDocs();
 export const saveActive = (): Promise<void> => ctx().editors.saveActive();
 export const overwriteConflict = (): Promise<void> => ctx().editors.overwriteConflict();
 export const revertConflict = (): Promise<void> => ctx().editors.revertConflict();
-export const indentOf = (path: string): number => ctx().editors.indentOf(path);
+export const changeIndent = (path: string, indent: Indent): void => ctx().editors.changeIndent(path, indent);

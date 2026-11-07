@@ -40,6 +40,7 @@ import { initPluginApps } from './pluginApps';
 import { handleMainRequest, initPluginMain } from './pluginMain';
 import { initPluginRenderer } from './pluginRenderer';
 import { initServices } from './services';
+import { recordTraffic } from './trafficLog';
 import { bootActiveSession, subWindow } from './window';
 
 // WHY: 백엔드 구현체 선택이 일어나는 유일한 지점 (itir boundary assembly) — 세션 관리자에
@@ -80,6 +81,7 @@ const appLog = (line: string): void => void tauri?.core.invoke('app_log', { line
 const backendOf = (t: { id: string; root: string | null }): ThinBackend => {
   if (t.root === null) return new EmptyBackend();
   const ws = new WsBackend(webWsUrl(t.root), t.id);
+  ws.onTraffic(recordTraffic);
   ws.onAuthRequired(() => void ensureWebAuth().then(() => ws.reconnect()));
   return ws;
 };
@@ -90,6 +92,8 @@ if (injected) {
   const appBackendOf = (t: { id: string; root: string | null; mirror?: string }): ThinBackend => {
     if (t.root === null || (subWindow && !t.mirror)) return new EmptyBackend();
     const ws = new WsBackend(injected, t.mirror ?? t.id);
+    // 이 PC 세션의 WebSocket 은 네트워크를 타지 않는다 — ssh 세션만 기기 송수신 기록에 넣는다
+    if (remoteHost(t.root) !== null) ws.onTraffic(recordTraffic);
     ws.onCloseDiag((code, reason, clean) =>
       appLog(`ws close (${t.root}) code=${code} reason=${JSON.stringify(reason)} wasClean=${clean} online=${navigator.onLine} visibility=${document.visibilityState}`),
     );

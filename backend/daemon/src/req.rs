@@ -234,6 +234,7 @@ pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<V
             }
             Ok(Value::Array(out))
         }
+        "systemStats" => Ok(crate::sysstats::snapshot()),
         // readFile 은 main.rs 가 read_file 로 직접 라우팅한다 — 대형 응답이 JSON 이 아니라
         // 바이너리 payload 프레임을 타야 해서 반환형(ReadOut)이 다르다
         "stat" => {

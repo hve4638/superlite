@@ -16,6 +16,7 @@
 import type {
   AgentInfo, AgentStatus, IfaceDecl, MainHostState, MainWindowInfo,
   ConnectStage, SshAsk, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, MemoCheck, MemoFile, MemoScope, MemoStamp, ProcResult, QuickOpenResult, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  SystemStats, TrafficSecond, TrafficStats,
 } from './types';
 
 interface Pending {
@@ -59,6 +60,8 @@ const CHAR_COUNT_ACK_SIZE = 5000;
  *  로컬 큐에 대기시킨다. 셸이 입력을 읽지 않는 채 대량 붙여넣기가 반복될 때 데몬 입력
  *  큐가 무한히 크는 것을 막는다 (일반 붙여넣기 규모는 걸리지 않는 크기) */
 const INPUT_WINDOW_CHARS = 1_000_000;
+
+const utf8 = new TextEncoder();
 
 export class WsBackend implements ThinBackend {
   private ws!: WebSocket;
@@ -107,6 +110,9 @@ export class WsBackend implements ThinBackend {
   private stageHandler: ((stage: ConnectStage | null, bytes?: number) => void) | null = null;
   private askHandler: ((ask: SshAsk | null) => void) | null = null;
   private linkHandler: ((unstable: boolean) => void) | null = null;
+  private traffic = { sent: 0, received: 0 };
+  private trafficSeconds: TrafficSecond[] = [];
+  private trafficHandler: ((kind: 'sent' | 'received', bytes: number) => void) | null = null;
   /** 이 연결에서 사용자가 ssh 질문을 취소했다 — 이어지는 close 4502 는 자동 재시도하지 않는다 (2초 뒤 같은 대화상자가 다시 뜬다).
    *  연결마다 onopen 이 푼다 — 다시 붙는 길은 reconnect()(Retry) 뿐이다 */
   private askCancelled = false;
@@ -154,7 +160,7 @@ export class WsBackend implements ThinBackend {
       // 입력 창도 0 에서 — 소화 통지(termInputAck)는 끊김 중 유실될 수 있다
       // (stale 통지가 늦게 오면 0 으로 포화 — 무해)
       this.termSent.clear();
-      for (const m of this.queue) this.ws.send(m);
+      for (const m of this.queue) this.sendFrame(this.ws, m);
       this.queue.length = 0;
       // 창 초과로 대기하던 입력 재전송 — 리셋된 카운터로 다시 창 검사를 거친다
       // (재차 막히면 writeTerm 이 다시 대기시키고 blocked 를 알린다)
@@ -169,6 +175,7 @@ export class WsBackend implements ThinBackend {
       this.askCancelled = false;
     };
     this.ws.onmessage = (ev) => {
+      this.countTraffic('received', ev.data instanceof ArrayBuffer ? ev.data.byteLength : utf8.encode(String(ev.data)).length);
       if (ev.data instanceof ArrayBuffer) {
         void this.handleBinary(ev.data);
         return;
@@ -192,7 +199,7 @@ export class WsBackend implements ThinBackend {
             if (answer === null) this.askCancelled = true;
             // 접속 중(attach 전)에만 의미가 있다 — 소켓이 바뀌었으면 버린다. relay 가 이 줄을 가로채 데몬에 보내지 않는다
             if (ws === this.ws && ws.readyState === WebSocket.OPEN) {
-              ws.send(JSON.stringify({ method: 'sshAskReply', params: answer === null ? { id } : { id, answer } }));
+              this.sendFrame(ws, JSON.stringify({ method: 'sshAskReply', params: answer === null ? { id } : { id, answer } }));
             }
           },
         });
@@ -568,8 +575,40 @@ export class WsBackend implements ThinBackend {
 
   private send(obj: unknown): void {
     const s = JSON.stringify(obj);
-    if (this.opened) this.ws.send(s);
+    if (this.opened) this.sendFrame(this.ws, s);
     else this.queue.push(s);
+  }
+
+  private sendFrame(ws: WebSocket, s: string): void {
+    this.countTraffic('sent', utf8.encode(s).length);
+    ws.send(s);
+  }
+
+  /** 타이머 없이 프레임이 올 때만 쌓는다 — 배경 세션과 유휴 연결에 비용이 없다 */
+  private countTraffic(kind: 'sent' | 'received', bytes: number): void {
+    this.traffic[kind] += bytes;
+    const sec = Math.floor(Date.now() / 1000);
+    let cur = this.trafficSeconds[this.trafficSeconds.length - 1];
+    if (cur?.sec !== sec) {
+      cur = { sec, sent: 0, received: 0 };
+      this.trafficSeconds.push(cur);
+      if (this.trafficSeconds.length > 61) this.trafficSeconds.shift();
+    }
+    cur[kind] += bytes;
+    this.trafficHandler?.(kind, bytes);
+  }
+
+  /** 프레임마다 바이트 수를 넘긴다 — 기기 송수신 기록(model/trafficLog)용, host.ts 가 네트워크 세션에만 건다 */
+  onTraffic(cb: (kind: 'sent' | 'received', bytes: number) => void): void {
+    this.trafficHandler = cb;
+  }
+
+  systemStats(): Promise<SystemStats> {
+    return this.call('systemStats');
+  }
+
+  trafficBytes(): TrafficStats {
+    return { ...this.traffic, history: [...this.trafficSeconds] };
   }
 
   /** 터미널 입력 전송 — 미소화량이 창을 넘으면 로컬 큐에 대기 (입력 배압의 프론트 반쪽) */

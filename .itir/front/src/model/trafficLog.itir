@@ -1,0 +1,21 @@
+role: 이 기기(브라우저·앱)의 네트워크 송수신 기록 (ticket statusbar-traffic-history, 사용자 결정 2026-11-08) — 네트워크를 타는 세션(웹 세션 전부, 앱의 ssh 세션)의 WebSocket 바이트를 세션 구분 없이 로컬 날짜별로 합쳐 localStorage('superlite.trafficLog')에 둔다. 기기마다 따로이고 네트워크 종류(셀룰러·Wi-Fi)는 구분하지 않는다. 날짜마다 보낸 양·받은 양을 남기고 366일 지난 날짜는 지운다. 최대 초당 값은 회선 용량이 아니라 쓸모가 없어 남기지 않고, 지우기 수단도 두지 않는다 (사용자 2026-11-08). 프레임마다 메모리에 쌓고 5초 뒤(쌓인 몫이 있을 때만 거는 타이머)·pagehide·숨김에 저장분을 읽어 더해 쓴다 — 여러 창이 같은 키를 증분 병합한다. 이번 세션 합계(run — superlite 를 처음 연 뒤 마지막 창을 닫기 전까지, 사용자 2026-11-08)도 같은 키에 둔다: 실행 시점을 알려 주는 값이 없어 열린 창이 30초마다 alive 를 남기고, 창이 뜰 때 2분 넘게 끊겨 있었으면 새로 시작한다(새로고침은 이어진다)
+
+export type TrafficDay
+
+export fn dayKey(t) -> String {
+  role: 로컬 날짜 'YYYY-MM-DD'
+}
+export fn recordTraffic(kind, bytes) {
+  role: 프레임 하나의 바이트 — host.ts 가 네트워크 세션의 WsBackend.onTraffic 에 건다
+}
+export type TrafficRun
+
+export fn startTrafficRun() {
+  role: 창이 뜰 때 한 번(모듈 평가 시) — 최근까지 살아 있던 세션을 잇거나 새로 시작하고, 30초마다 저장(alive)한다
+}
+export fn trafficRun() {
+  role: 이번 세션 합계 — 아직 안 쓴 몫 포함
+}
+export fn trafficHistory() {
+  role: 저장분 + 아직 안 쓴 몫, 최근 날짜가 앞
+}

@@ -327,6 +327,12 @@ port ThinBackend {
   fn onLinkState(cb) {
     role: 원격 통로의 침묵 구독 (옵셔널 — WsBackend 만; relay 자체 이벤트 linkState, 데몬 와이어 밖). true = 몇 초째 답이 없고 아직 끊겼다고 판정하지 않았다
   }
+  fn systemStats() {
+    role: 세션 머신의 CPU·메모리·디스크 사용량 (옵셔널 — WsBackend 만; 데몬 systemStats, 와이어 v52). 읽지 못한 값은 null. 머신 전체 기준이고 디스크는 / (Windows 는 시스템 드라이브)
+  }
+  fn trafficBytes() {
+    role: 이 연결이 지금까지 주고받은 WebSocket payload 바이트와 최근 초별 기록, 재연결 포함 (옵셔널 — WsBackend 만). 암호화·TCP 오버헤드는 빠지고 압축해 나르는 대형 파일은 압축된 크기다
+  }
   fn reconnect() {
     role: 영구 실패(4403·4502·4503) 뒤 사용자 주도 재접속 (옵셔널 — WsBackend 만). 실패하지 않은 연결에는 무동작
   }
@@ -344,6 +350,9 @@ port ThinBackend {
   }
 }
 
+export type SystemStats
+export type TrafficSecond
+export type TrafficStats
 export type WorkspaceInfo
 export type DirEntry
 export type SearchMatch

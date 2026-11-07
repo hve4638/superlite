@@ -237,6 +237,13 @@ export fn changeEol(path, eol: Eol) {
   role: 문서의 줄 끝을 LF/CRLF 로 바꾼다 (statusbar 메뉴, ticket editor-eol-crlf) — 훅(setChangeEol)이 monaco 모델에 pushEOL 해 undo 되고, 저장해야 디스크에 쓰인다. 같은 줄 끝을 골라도 버퍼를 모델 내용으로 맞춘다 (섞인 파일은 열 때 통일된 모델과 디스크 원문 버퍼가 달라 저장할 것이 없기 때문)
   depends: { updateContent }
 }
+export fn changeIndent(path, indent: Indent) {
+  role: 문서의 들여쓰기 설정을 바꾼다 (statusbar 메뉴) — 훅(setChangeIndent)이 monaco 모델 옵션에 넣는다. 파일 내용은 바꾸지 않는다. 값은 모델이 열릴 때 monaco 가 내용으로 감지한 것이 기본이다
+}
+export type Indent
+export fn setChangeIndent(fn) {
+  role: changeIndent 가 부르는 훅을 등록한다 — ui/editor/monaco.ts 가 쓴다 (setChangeEol 과 같은 seam)
+}
 export type Eol
 export fn sessionEol(rootPath) -> Eol {
   role: 세션 머신의 기본 줄 끝 — 워크스페이스 루트가 드라이브 경로(Windows 데몬)면 CRLF, 그 외·미상이면 LF. 줄바꿈 없는 새 모델의 줄 끝과 statusbar 노란 점의 기준 (ticket editor-eol-crlf)
@@ -331,7 +338,4 @@ export fn tabNameOf(kind, path) -> label {
 }
 export fn base64Bytes(b64) -> bytes {
   role: base64 길이 → 원본 바이트 수 (패딩 보정) — statusbar 의 이미지 크기 표시용, 와이어가 크기를 따로 나르지 않는다. 순수 함수, 세션 무관
-}
-export fn indentOf(path) -> spaces {
-  role: 들여쓰기 감지 — 최소 양수 선행 공백 (VS Code detectIndentation 근사). 앞 1만 줄 상한 — sync 마다 불리므로 초대형 파일 전체 스캔을 막는다
 }

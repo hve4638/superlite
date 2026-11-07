@@ -33,6 +33,8 @@ export interface Settings {
   /** LLM 모델 (ticket llm-model-config) — OpenAI 호환 Chat Completions 주소(끝의 /chat/completions 는 relay 가 붙인다)와 모델 이름.
    *  API 키는 여기 없다 — relay 가 OS 자격 증명 저장소에 둔다 (model/llm). relay 가 요청 때 이 파일에서 직접 읽는다 */
   llm: { url: string; model: string };
+  /** 상태 표시줄의 세션 머신 자원 막대 (ticket statusbar-overhaul) — 표시줄 우클릭 메뉴가 항목별로 켜고 끈다 */
+  statusBar: { cpu: boolean; mem: boolean; disk: boolean };
 }
 export type RestoreWindows = 'none' | 'one' | 'all';
 export type HtmlOpen = 'preview' | 'source';
@@ -46,6 +48,7 @@ export const DEFAULTS: Settings = {
   gitAuth: { terminal: true },
   mainWindow: { afkMinutes: 30 },
   llm: { url: '', model: '' },
+  statusBar: { cpu: true, mem: true, disk: true },
 };
 
 function cloneDefaults(): Settings {
@@ -89,6 +92,12 @@ export function applySettingsText(text: string): void {
   };
   const ga = (raw as { gitAuth?: { terminal?: unknown } }).gitAuth;
   settings.gitAuth = { terminal: typeof ga?.terminal === 'boolean' ? ga.terminal : d.gitAuth.terminal };
+  const sb = (raw as { statusBar?: Partial<Record<keyof Settings['statusBar'], unknown>> }).statusBar;
+  settings.statusBar = {
+    cpu: typeof sb?.cpu === 'boolean' ? sb.cpu : d.statusBar.cpu,
+    mem: typeof sb?.mem === 'boolean' ? sb.mem : d.statusBar.mem,
+    disk: typeof sb?.disk === 'boolean' ? sb.disk : d.statusBar.disk,
+  };
   const mw = (raw as { mainWindow?: { afkMinutes?: unknown } }).mainWindow?.afkMinutes;
   settings.mainWindow = { afkMinutes: typeof mw === 'number' && mw > 0 ? mw : d.mainWindow.afkMinutes };
   const lm = (raw as { llm?: { url?: unknown; model?: unknown } }).llm;

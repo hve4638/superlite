@@ -57,6 +57,7 @@ mod req;
 mod service;
 mod statestore;
 mod store;
+mod sysstats;
 mod term;
 mod tmux;
 mod watch;

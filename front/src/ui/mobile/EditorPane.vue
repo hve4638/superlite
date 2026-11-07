@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { editors, indentOf, overwriteConflict, revertConflict } from '../../model/editors';
+import { editors, overwriteConflict, revertConflict } from '../../model/editors';
 import { EDITOR_OPTIONS, modelFor, monaco } from '../editor/monaco';
 import { ctx } from '../../model/ctx';
 
@@ -30,7 +30,6 @@ async function show(): Promise<void> {
     return;
   }
   const model = modelFor(ctx(), props.path); // 모바일 셸은 활성 세션 하나만 그린다
-  model.updateOptions({ tabSize: indentOf(props.path) });
   if (editor) {
     editor.setModel(model);
     editor.updateOptions({ readOnly: doc.value.readOnly === true });

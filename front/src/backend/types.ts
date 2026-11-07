@@ -428,6 +428,30 @@ export interface IfaceDecl {
   scope: 'all' | 'own';
 }
 
+/** 한 초 동안 주고받은 WebSocket payload 바이트 — 프레임이 없던 초는 목록에 없다 */
+export interface TrafficSecond {
+  sec: number;
+  sent: number;
+  received: number;
+}
+export interface TrafficStats {
+  sent: number;
+  received: number;
+  /** 최근 초별 기록 (오래된 것부터, 최대 61개) — 팝오버를 열기 전 구간도 그래프에 보이도록 백엔드가 늘 쌓는다 */
+  history: TrafficSecond[];
+}
+
+/** 세션 머신의 자원 사용량 (와이어 v52, ticket statusbar-overhaul). 읽지 못한 값은 null. cpu 는 0~100 이고 첫 호출은 직전 값이 없어 null */
+export interface SystemStats {
+  cpu: number | null;
+  memUsed: number | null;
+  memTotal: number | null;
+  diskMount: string | null;
+  diskUsed: number | null;
+  diskFree: number | null;
+  diskTotal: number | null;
+}
+
 export interface ThinBackend {
   workspace(): Promise<WorkspaceInfo>;
   /** path 디렉토리의 직계 엔트리. 정렬은 호출자 책임. 절대 경로(와이어 v16)면 워크스페이스 밖도
@@ -705,6 +729,11 @@ export interface ThinBackend {
   onSshAsk?(cb: (ask: SshAsk | null) => void): void;
   /** 원격 통로의 침묵 — true 면 몇 초째 답이 없고 아직 끊겼다고 판정하지 않았다 (옵셔널 — WsBackend 만) */
   onLinkState?(cb: (unstable: boolean) => void): void;
+  /** 이 연결이 지금까지 주고받은 WebSocket payload 바이트, 재연결 포함 (옵셔널 — WsBackend 만). 암호화·TCP 오버헤드는
+   *  브라우저가 알려 주지 않아 빠지고, 압축해 나르는 대형 파일은 압축된 크기다 (ticket statusbar-overhaul) */
+  trafficBytes?(): TrafficStats;
+  /** 세션 머신의 자원 사용량 (옵셔널 — WsBackend 만). 데몬의 systemStats, 와이어 v52 */
+  systemStats?(): Promise<SystemStats>;
   /** 영구 실패(onConnection error) 뒤 사용자 주도 재접속 — 실패 전 상태로 돌아가 다시 연다.
    *  (옵셔널 — WsBackend 만). 실패하지 않은 연결에는 무동작 */
   reconnect?(): void;

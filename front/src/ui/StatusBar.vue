@@ -1,8 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, activeLeaf, base64Bytes, changeEol, editorView, editors, eolOf, indentOf, sessionEol, setEditorZoom, isHtml, isPdf, toggleViewerAutoReload, viewerAutoReload, type Eol } from '../model/editors';
+import { EDITOR_ZOOM_MAX, EDITOR_ZOOM_MIN, EDITOR_ZOOM_STEP, activeLeaf, base64Bytes, changeEol, changeIndent, editorView, editors, eolOf, sessionEol, setEditorZoom, isHtml, isPdf, toggleViewerAutoReload, viewerAutoReload, type Eol } from '../model/editors';
 import { languageLabel } from '../model/languages';
-import { activeRepo } from '../model/scm';
 import { transfer } from '../model/transfer';
 import { connection, stageLabel, failureLabel } from '../model/watch';
 import { cmdlineKey, inputText, toggleVimMode, vimMode, vimModeLabel } from '../model/nvim';
@@ -12,6 +11,12 @@ import { openContextMenu, workbench } from '../model/workbench';
 import { errText, notify } from '../model/notifications';
 import type { GitAuthMode } from '../backend/types';
 import { afk, mainWindow, pinMenuItems } from '../model/mainWindow';
+import { retryActiveConnection } from '../model/host';
+import SystemMeters from './SystemMeters.vue';
+import TrafficChart from './TrafficChart.vue';
+import TrafficHistory from './TrafficHistory.vue';
+import { dismissOnOutside } from './dismissOnOutside';
+import { activeSessionCtx, sessionLocation } from '../model/sessions';
 
 // diff 탭도 path 를 가지므로 kind 무관하게 파일 정보를 표시한다 (VS Code 동일). 활성 카드가 있으면 그 카드 (activeLeaf)
 const fileTab = computed(() => activeLeaf());
@@ -64,12 +69,34 @@ const eolTitle = computed(() => {
   if (eolWarn.value) return `${EOL_LABEL[editors.eol]} differs from the session machine (${EOL_LABEL[eolBase.value]}). Click to select End of Line Sequence`;
   return 'Select End of Line Sequence';
 });
+// 표시줄 우클릭 — 자원 막대를 항목별로 켜고 끈다 (ticket statusbar-overhaul)
+function barMenu(e: MouseEvent): void {
+  const item = (label: string, key: keyof typeof settings.statusBar) => ({
+    label,
+    checked: settings.statusBar[key],
+    run: () => {
+      settings.statusBar[key] = !settings.statusBar[key];
+      void saveSettings();
+    },
+  });
+  openContextMenu(e.clientX, e.clientY, [item('CPU', 'cpu'), item('MEM', 'mem'), item('DISK', 'disk')]);
+}
 function eolMenu(e: MouseEvent): void {
   const t = fileTab.value;
   if (eolDoc.value === null || !t) return;
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
   const item = (eol: Eol) => ({ label: EOL_LABEL[eol], checked: editors.eol === eol, run: () => changeEol(t.path, eol) });
   openContextMenu(rect.left, rect.top - 4, [item('\n'), item('\r\n')]);
+}
+// 들여쓰기 — 활성 모델의 실제 설정. 파일 내용은 바꾸지 않는다. 메뉴를 여는 조건은 줄 끝 메뉴와 같다
+function indentMenu(e: MouseEvent): void {
+  const t = fileTab.value;
+  if (eolDoc.value === null || !t) return;
+  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const { tabSize, insertSpaces } = editors.indent;
+  const use = (label: string, spaces: boolean) => ({ label, checked: insertSpaces === spaces, run: () => changeIndent(t.path, { tabSize, insertSpaces: spaces }) });
+  const size = (n: number) => ({ label: `Size: ${n}`, checked: tabSize === n, run: () => changeIndent(t.path, { tabSize: n, insertSpaces }) });
+  openContextMenu(rect.left, rect.top - 4, [use('Indent Using Spaces', true), use('Indent Using Tabs', false), { separator: true }, ...[1, 2, 3, 4, 5, 6, 7, 8].map(size)]);
 }
 // 활성 카드의 메인 창 표시 (ticket plugin-main-renderer, 사용자 결정 2026-10-16: 상태 표시줄, 그 카드를 연 창이 둘 이상일 때만).
 // 데몬이 민 값(mainWindow 이벤트) — 셸 동사·git 인증 요청이 메인 창으로 간다. 클릭 메뉴는 고정·해제. 터미널 카드와 서비스 카드
@@ -96,10 +123,6 @@ function mainMenu(e: MouseEvent): void {
   const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
   openContextMenu(rect.left, rect.top - 4, pinMenuItems(mainWindow, m.tmux));
 }
-// 활성 편집기 파일이 속한 저장소의 브랜치 (VS Code 동일 — 다중 저장소면 파일을 따라 바뀐다)
-const repo = computed(() => activeRepo());
-const branchLabel = computed(() => (repo.value ? (repo.value.dirty ? `${repo.value.branch}*` : repo.value.branch) : ''));
-
 // 이미지 탭이면 텍스트 항목(Ln/Col·Spaces·인코딩·언어) 대신 해상도·크기·배율을 표시한다
 // (VS Code 이미지 프리뷰 동일 — 해상도는 로드 전이면 아직 없다)
 /** 텍스트 편집기가 아닌 전용 뷰 탭 — 이 종류에는 Ln/Col·언어 같은 텍스트 항목을 그리지 않는다. 종류가 늘면 여기 한 곳 */
@@ -139,6 +162,22 @@ const remoteLabel = computed(() => {
   return connection.ok && connection.unstable ? 'Connection unstable' : 'Reconnecting…';
 });
 
+// 연결 항목 (ticket statusbar-overhaul) — 평소에는 폴더가 있는 곳의 이름, 이상 상태면 그 문구가 대신한다. 정상은 색으로 알 수
+// 있어 Connected 를 쓰지 않는다. 송수신량은 진단용이라 클릭 팝오버에만 — 표시줄에서 숫자가 계속 바뀌면 폭이 흔들린다
+const place = computed(() => sessionLocation());
+const connAbnormal = computed(() => !connection.ok || connection.stage !== null || connection.unstable);
+const connStatus = computed(() => (place.value.kind === 'none' ? 'No connection' : connAbnormal.value ? remoteLabel.value : 'Connected'));
+const connOpen = ref(false);
+const connTab = ref<'live' | 'history'>('live');
+const connItem = ref<HTMLElement | null>(null);
+dismissOnOutside(connOpen, connItem);
+// 이 PC 세션의 바이트는 네트워크 사용량이 아니라 숨긴다. 1초 틱마다 다시 읽는다 — 닫혀 있으면 읽지 않는다
+const traffic = computed(() => {
+  if (!connOpen.value || (place.value.kind !== 'server' && place.value.kind !== 'ssh')) return null;
+  void now.value;
+  return activeSessionCtx()?.backend.trafficBytes?.() ?? null;
+});
+
 // 편집기 줌 팝오버 — 배율 항목 클릭으로 열고, 바깥 클릭·Escape 로 닫는다. 슬라이더는 10% 단위(step).
 // WHY: 상태바가 overflow hidden 이라 항목 안의 absolute 는 위로 잘린다 — fixed 로 띄우고 항목의
 //      오른쪽 끝에 맞춘다 (열 때 한 번 계산; 상태바는 창 맨 아래 고정이라 bottom 은 상수)
@@ -154,28 +193,13 @@ const zoom = computed(() => {
 const zoomOpen = ref(false);
 const zoomItem = ref<HTMLElement | null>(null);
 const zoomRight = ref(0);
+dismissOnOutside(zoomOpen, zoomItem);
 function toggleZoom(): void {
   if (!zoomOpen.value && zoomItem.value) {
     zoomRight.value = Math.round(window.innerWidth - zoomItem.value.getBoundingClientRect().right);
   }
   zoomOpen.value = !zoomOpen.value;
 }
-function onZoomOutside(e: MouseEvent): void {
-  if (!zoomItem.value?.contains(e.target as Node)) zoomOpen.value = false;
-}
-function onZoomKey(e: KeyboardEvent): void {
-  if (e.key === 'Escape') zoomOpen.value = false;
-}
-watch(zoomOpen, (open) => {
-  if (open) {
-    window.addEventListener('mousedown', onZoomOutside, true);
-    window.addEventListener('keydown', onZoomKey, true);
-  } else {
-    window.removeEventListener('mousedown', onZoomOutside, true);
-    window.removeEventListener('keydown', onZoomKey, true);
-  }
-});
-onBeforeUnmount(() => (zoomOpen.value = false));
 
 // vim 명령줄(: / ?) 이 열리면 상태바의 보이지 않는 입력창으로 포커스를 옮긴다 — normal 모드의
 // 편집기는 readOnly 라 IME 조합이 시작되지 않아 한글 검색을 칠 수 없다. 이 입력창은 IME 대상일
@@ -217,29 +241,41 @@ function fmtSize(bytes: number): string {
 </script>
 
 <template>
-  <div class="statusbar">
+  <div class="statusbar" @contextmenu.prevent="barMenu">
     <div class="statusbar-left">
       <!-- 끊김 중엔 VS Code 원격 표시등처럼 offline 색 + 라벨 (재연결은 WsBackend 가 자동으로) -->
       <!-- 접속 단계 진행 중(초기 접속)은 Reconnecting 이 아니라 단계 라벨 — 초기 접속과 실제 재연결을 구분한다 -->
       <!-- 진행 중은 오류색이 아니라 원격 표시등 기본색 + 회전 아이콘 — 빨간색은 실패·끊김에만 -->
       <div
+        ref="connItem"
         class="statusbar-item remote"
+        @click="connOpen = !connOpen"
         :class="{ offline: !connection.ok && connection.stage === null, connecting: connection.stage !== null, unstable: connection.ok && connection.stage === null && connection.unstable }"
-        :title="connection.stage !== null ? remoteLabel : !connection.ok ? connection.error ?? 'Reconnecting…' : connection.unstable ? 'The remote machine has not answered for a few seconds. Input may be delayed. Superlite reconnects on its own if it does not come back.' : 'Open a Remote Window'"
+        :title="connection.stage !== null ? remoteLabel : !connection.ok ? connection.error ?? 'Reconnecting…' : connection.unstable ? 'The remote machine has not answered for a few seconds. Input may be delayed. Superlite reconnects on its own if it does not come back.' : connOpen ? undefined : 'Connection Details'"
       >
         <span v-if="connection.stage !== null" class="codicon codicon-loading codicon-modifier-spin" />
         <span v-else class="codicon codicon-remote" />
         <!-- 영구 실패(원격 ssh)는 재연결하지 않는다 — Reconnecting 대신 실패 단계 표시 -->
-        <span v-if="!connection.ok || connection.stage !== null || connection.unstable">{{ remoteLabel }}</span>
+        <span>{{ connAbnormal ? remoteLabel : place.label }}</span>
+        <div v-if="connOpen" class="conn-popover" @click.stop>
+          <div class="conn-row"><span>Location</span><span>{{ place.label }}</span></div>
+          <div class="conn-row"><span>Status</span><span>{{ connStatus }}</span></div>
+          <div v-if="connection.error" class="conn-error">{{ connection.error }}</div>
+          <!-- 실시간(이 세션)과 누적(이 기기 기록)은 탭으로 나눈다 — 한 화면에 다 두면 난잡하다 (사용자 2026-11-08). 실시간이 없는 세션은 기록만 -->
+          <div v-if="traffic" class="conn-tabs">
+            <button :class="{ on: connTab === 'live' }" @click="connTab = 'live'">Live</button>
+            <button :class="{ on: connTab === 'history' }" @click="connTab = 'history'">History</button>
+          </div>
+          <TrafficChart v-if="traffic && connTab === 'live'" :stats="traffic" :now="now" />
+          <TrafficHistory v-if="!traffic || connTab === 'history'" :now="now" />
+          <button v-if="connection.error && place.kind !== 'none'" class="conn-retry" @click="retryActiveConnection()">Retry</button>
+        </div>
       </div>
+      <SystemMeters />
       <!-- 원격 파일 전송(다운로드·업로드) 진행 — 한 번에 하나 (ticket explorer-download) -->
       <div v-if="transfer.active" class="statusbar-item" :title="transferLabel">
         <span class="codicon codicon-loading codicon-modifier-spin" />
         <span>{{ transferLabel }}</span>
-      </div>
-      <div v-if="branchLabel" class="statusbar-item" :title="`${repo!.branch} (Git)`">
-        <span class="codicon codicon-source-control" />
-        <span>{{ branchLabel }}</span>
       </div>
       <!-- 활성 터미널 카드의 git 인증 모드 (ticket git-auth-link-toggle) — 클릭하면 allow/deny/ask 와 전역 스위치 메뉴 -->
       <div
@@ -269,12 +305,6 @@ function fmtSize(bytes: number): string {
         <span v-else>-- {{ vimModeLabel(vimMode.mode) }} --</span>
         <span v-if="vimMode.showcmd" class="vim-showcmd">{{ vimMode.showcmd }}</span>
         <span v-if="vimMode.message && !vimMode.cmdline" class="vim-message">{{ vimMode.message }}</span>
-      </div>
-      <div class="statusbar-item" title="No Problems">
-        <span class="codicon codicon-error" />
-        <span>0</span>
-        <span class="codicon codicon-warning" />
-        <span>0</span>
       </div>
     </div>
     <div class="statusbar-right">
@@ -316,18 +346,18 @@ function fmtSize(bytes: number): string {
         <span>Auto Reload: {{ viewerAutoReload.html ? 'On' : 'Off' }}</span>
       </div>
       <template v-else-if="fileTab && !viewerTab">
-        <div class="statusbar-item">
+        <div class="statusbar-item static">
           <span>Ln {{ editors.cursor.line }}, Col {{ editors.cursor.col }}</span>
         </div>
-        <div class="statusbar-item">
-          <span>Spaces: {{ indentOf(fileTab.path) }}</span>
+        <div class="statusbar-item" :title="eolDoc ? 'Select Indentation' : undefined" @click="indentMenu">
+          <span>{{ editors.indent.insertSpaces ? 'Spaces' : 'Tab Size' }}: {{ editors.indent.tabSize }}</span>
         </div>
-        <div class="statusbar-item"><span>UTF-8</span></div>
+        <div class="statusbar-item static"><span>UTF-8</span></div>
         <div class="statusbar-item" :title="eolTitle" @click="eolMenu">
           <span>{{ EOL_LABEL[editors.eol] }}</span>
           <span v-if="eolWarn" class="eol-dot" />
         </div>
-        <div class="statusbar-item"><span>{{ languageLabel(fileTab.path) }}</span></div>
+        <div class="statusbar-item static"><span>{{ languageLabel(fileTab.path) }}</span></div>
       </template>
       <!-- 줌 — 편집기 탭이면 편집기 글꼴 줌(웹뷰 줌 Ctrl+= 와 별개), 터미널 탭이면 터미널 줌(별개의 값, Ctrl+=/-/0 은
            터미널 포커스 중 이쪽). 어느 쪽인지는 zoom computed 가 고른다. 팝오버는 항목 위로 열린다 -->
@@ -345,10 +375,6 @@ function fmtSize(bytes: number): string {
             @input="zoom.set(Number(($event.target as HTMLInputElement).value))"
           />
         </div>
-      </div>
-      <!-- ponytail: 알림 센터(벨) 없음 — 정적 아이콘. 지난 알림을 다시 볼 필요가 생기면 model/notifications 의 표식과 함께 올린다 -->
-      <div class="statusbar-item" title="No Notifications">
-        <span class="codicon codicon-bell" />
       </div>
     </div>
   </div>
@@ -390,6 +416,12 @@ function fmtSize(bytes: number): string {
 .statusbar-item:hover {
   background: var(--vscode-statusBarItem-hoverBackground);
 }
+.statusbar-item.static {
+  cursor: default;
+}
+.statusbar-item.static:hover {
+  background: none;
+}
 .statusbar-item .codicon {
   font-size: 14px;
 }
@@ -413,6 +445,73 @@ function fmtSize(bytes: number): string {
 }
 .statusbar-item.zoom.open {
   background: var(--vscode-statusBarItem-hoverBackground);
+}
+.conn-popover {
+  position: fixed;
+  bottom: 26px;
+  left: 4px;
+  width: 340px;
+  padding: 10px 12px;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  white-space: normal;
+  background: var(--vscode-editorWidget-background);
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+  border: 1px solid var(--vscode-editorWidget-border);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.36);
+  cursor: default;
+  user-select: text;
+  z-index: 100;
+}
+.conn-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+}
+.conn-row > span:first-child {
+  color: var(--vscode-descriptionForeground);
+}
+.conn-row > span:last-child {
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.conn-tabs {
+  display: flex;
+  gap: 14px;
+  margin-top: 6px;
+  border-bottom: 1px solid var(--vscode-editorWidget-border);
+}
+.conn-tabs button {
+  margin-bottom: -1px;
+  padding: 2px 0 4px;
+  border: 0;
+  border-bottom: 1px solid transparent;
+  background: none;
+  color: var(--vscode-descriptionForeground);
+  font: inherit;
+  font-size: 11px;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.conn-tabs button.on {
+  color: var(--vscode-editorWidget-foreground, var(--vscode-foreground));
+  border-bottom-color: var(--vscode-focusBorder);
+}
+.conn-error {
+  color: var(--vscode-errorForeground);
+  overflow-wrap: anywhere;
+}
+.conn-retry {
+  align-self: flex-end;
+  padding: 2px 10px;
+  border: 1px solid var(--vscode-button-border);
+  border-radius: 2px;
+  background: var(--vscode-button-secondaryBackground);
+  color: var(--vscode-button-secondaryForeground);
+  font-size: 12px;
+  cursor: pointer;
 }
 .zoom-popover {
   position: fixed;
