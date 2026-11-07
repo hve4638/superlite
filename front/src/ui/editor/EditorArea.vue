@@ -2,7 +2,7 @@
 import { computed } from 'vue';
 import type { SessionCtx } from '../../model/session';
 import { isRemoteEmpty, sessions } from '../../model/sessions';
-import EditorLayoutNode from './EditorLayoutNode.vue';
+import EditorLayout from './EditorLayout.vue';
 import { provideSessionScope } from './sessionScope';
 import StartPage from '../StartPage.vue';
 import TerminalPanel from './TerminalPanel.vue';
@@ -27,7 +27,7 @@ const sessionEmpty = computed(() => {
     <!-- 하단 패널을 최대화하면 편집기는 숨길 뿐 (monaco·iframe 이 산다) -->
     <div v-show="!(panel.open && panel.maximized)" class="editor-main">
       <StartPage v-if="sessionEmpty && !editors.groups.some((g) => g.tabs.length > 0)" />
-      <EditorLayoutNode v-else :node="editors.layout" class="root" />
+      <EditorLayout v-else class="root" />
     </div>
     <!-- 하단 패널의 임시 터미널 (ticket scratch-terminal-keys) — 세션마다 따로 -->
     <TerminalPanel />

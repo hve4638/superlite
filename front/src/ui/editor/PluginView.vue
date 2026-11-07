@@ -6,6 +6,7 @@ import { missingOnRemote, missingViewNote, replaceCtx, viewDef } from '../../mod
 import { frameEntry, openFrameView } from '../../model/pluginRenderer';
 import type { PluginFrame } from '../../model/pluginFrame';
 import { activeMachine, copyToRemote, machineOf, viewSessionApi } from '../../model/plugin';
+import { hideFloatingSideBar } from '../../model/workbench';
 import { errText, notify } from '../../model/notifications';
 import { CODE_KEYS, priorityChords, runKeybinding } from '../../model/commands';
 import { guardFrameKeys } from '../../model/frameKeys';
@@ -88,12 +89,18 @@ function ctxFor(): PluginViewCtx {
   };
 }
 
+// iframe 화면 안을 누르면 편집기 영역 클릭과 같이 플로팅 사이드바를 접는다 — 창에 mousedown 이 오지 않아 Workbench 의 .main-slot 이
+// 못 잡는다. 포커스가 아니라 누름으로만 접는다 (카드가 스스로 포커스를 가져가도 접히면 안 된다, 사용자 결정 2026-10-21). 사이드바 안 뷰는 접지 않는다
+function onFrameDown(): void {
+  if (props.where !== 'sidebar') hideFloatingSideBar();
+}
+
 async function mountFrame(d: PluginViewDef): Promise<void> {
   if (!frameHost.value) return;
   const m: NonNullable<typeof mounted> = { def: d, el: frameHost.value };
   mounted = m;
   try {
-    const f = await openFrameView(frameHost.value, d, pluginId.value, viewId.value, machine.value, ctxFor(), () => props.tab?.state, () => emit('focus'));
+    const f = await openFrameView(frameHost.value, d, pluginId.value, viewId.value, machine.value, ctxFor(), () => props.tab?.state, () => emit('focus'), onFrameDown);
     if (mounted !== m) {
       void f.stop();
       return;

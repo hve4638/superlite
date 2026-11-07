@@ -19,6 +19,7 @@ import SettingsView from './SettingsView.vue';
 import DownloadsView from './DownloadsView.vue';
 import PluginView from './PluginView.vue';
 import { fmtDownloadSize, fmtMB } from './folderFmt';
+import { stableOrder } from '../stableOrder';
 
 // 탭 목록(그룹 또는 덱)의 활성 탭 본문 — EditorGroupView 에서 뽑아낸 것 (ticket terminal-tab-panes). 그룹은 자기
 // 탭 목록을, DeckView 는 덱(카드 목록)을 holder 로 준다. active 는 이 목록이 포커스·커서를 소유하는가 —
@@ -29,12 +30,12 @@ const sessionCtx = useSessionScope().ctx;
 const { editors, openHex } = sessionCtx.editors;
 
 const activeTab = computed(() => props.holder.tabs.find((t) => t.id === props.holder.activeTabId) ?? null);
-/** 그리는 탭 — 목록의 탭과, 숨긴 교체 card 는 그 대상 바로 뒤에 (ticket plugin-card-replace). 활성이 될 수 없어 숨은 채 돈다. 확정하면
- *  대상 자리에 들어가 순서가 그대로라 Vue 가 DOM 을 옮기지 않는다 — iframe 이 다시 로드되지 않는다 */
-const rendered = computed(() => props.holder.tabs.flatMap((t) => {
+/** 그리는 탭 — 목록의 탭과 숨긴 교체 card (ticket plugin-card-replace, 활성이 될 수 없어 숨은 채 돈다). 처음 본 순서로 그린다 — 순서를
+ *  바꾸거나 교체를 확정해도 Vue 가 DOM 을 옮기지 않아 iframe 이 다시 로드되지 않는다 (ticket card-move-iframe-reload) */
+const rendered = stableOrder(() => props.holder.tabs.flatMap((t) => {
   const s = stagedOf(t);
   return s ? [t, s] : [t];
-}));
+}), (t) => t.id);
 /** holder 가 그룹인가(아니면 덱·탭의 카드 목록) — 플러그인 뷰의 자리 종류 */
 const isGroup = computed(() => editors.groups.some((g) => g === props.holder));
 

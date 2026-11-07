@@ -32,8 +32,8 @@ fn stop(key, inst) {
 fn sync() {
   role: 목록·상태에 맞춰 켜고 내린다 — 한 번에 하나, 내리기가 끝난 뒤 같은 키를 켠다
 }
-export fn openFrameView(host, def, pluginId, viewId, machine, ctx, onFocus) -> PluginFrame {
-  role: 화면 하나를 iframe 으로 — ctx(PluginView 가 만든 그 자리의 것)의 세션 멤버·set*·shared 와 notify·main.call·post·onMessage, 그리고 인스턴스 api 의 sharedCalls. 키는 runKeybinding, focus 는 그룹 활성화
+export fn openFrameView(host, def, pluginId, viewId, machine, ctx, onFocus, onDown) -> PluginFrame {
+  role: 화면 하나를 iframe 으로 — ctx(PluginView 가 만든 그 자리의 것)의 세션 멤버·set*·shared 와 notify·main.call·post·onMessage, 그리고 인스턴스 api 의 sharedCalls. 키는 runKeybinding, focus 는 그룹 활성화, down(화면 안 누름)은 onDown
 }
 fn checkSandbox() {
   role: Developer: Check Plugin Sandbox — 탐침 코드를 renderer 와 같은 iframe 에서 돌려 결과를 알림으로. 앱(Tauri)이면 주입된 IPC 함수로 해 없는 명령(event emit·boot_info)을 사용자 지정 프로토콜과 postMessage 두 길로 보내, 답(iframe·최상위 프레임 콜백)과 사건 수신으로 실행 여부를 잰다 (닿거나 실행되면 warning — 전역이 있는 것만으로는 경고하지 않는다)

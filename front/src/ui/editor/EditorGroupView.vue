@@ -11,6 +11,7 @@ import TabBody from './TabBody.vue';
 import CardList from './CardList.vue';
 import FileIcon from '../widgets/FileIcon.vue';
 import ProgressBar from '../widgets/ProgressBar.vue';
+import { stableOrder } from '../stableOrder';
 
 const props = defineProps<{ group: EditorGroup }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist) — 배경 세션의 그룹도 자기 세션 것을 그린다
@@ -109,8 +110,9 @@ const cardActive = computed(() => deck.value !== null);
 // 활성 덱 + iframe 카드(url·plugin)를 가진 덱은 비활성이어도 본문을 마운트한 채 숨긴다 — v-if 로 갈면 탭을 넘길 때마다
 // iframe 이 파괴되어 처음부터 다시 로드된다 (agent-plugin-card, 사용자 2026-10-04). ponytail: 그 덱의 다른 카드(monaco·터미널)도
 // 숨은 채 살아 있다, 무거우면 iframe 카드만 따로 들어 올리는 층으로
-const keptDecks = computed(() =>
-  props.group.tabs.filter((t): t is DeckTab => t.kind === 'deck' && (t === deck.value || t.cards.tabs.some((c) => c.kind === 'url' || c.kind === 'plugin' || stagedOf(c) !== undefined))),
+const keptDecks = stableOrder(
+  () => props.group.tabs.filter((t): t is DeckTab => t.kind === 'deck' && (t === deck.value || t.cards.tabs.some((c) => c.kind === 'url' || c.kind === 'plugin' || stagedOf(c) !== undefined))),
+  (d) => d.id,
 );
 // card 바가 받는 끌기(탭 바의 card 한 장짜리 탭·탐색기 파일·폴더)면 drop-layer 가 card 바를 덮지 않는다 — card 바 위는 card 넣기,
 // 분할 존은 card 바 왼쪽 본문의 가장자리 (ticket deck-card-drag-add, 사용자 결정 2026-10-15). 받지 않는 끌기(card 가 여럿인 덱 탭·

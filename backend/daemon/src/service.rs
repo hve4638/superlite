@@ -301,6 +301,9 @@ static LINK_LOCKS: Mutex<Option<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
 /// 보인다. 그 틈의 attach-or-start 가 죽어 가는 서비스에 붙지 않게 원장 조회에서 뺀다. 같은 id 로 새 세션을 만들면 지운다
 /// (tmux 서버가 다시 뜨면 id 가 $0 부터 다시 매겨진다)
 static EXITED: Mutex<Option<std::collections::HashSet<String>>> = Mutex::new(None);
+/// 종료 보고를 낸 헬퍼가 세션과 함께 사라지는 데 걸리는 시간의 상한 (헬퍼는 200ms 더 산다). 이보다 오래 이름을 잡은 세션은
+/// 죽어 가는 옛 세션이 아니라 새 세션이다
+const EXITED_LINGER: Duration = Duration::from_secs(1);
 static NEXT: AtomicU64 = AtomicU64::new(1);
 
 fn lock<T>(m: &'static Mutex<Option<T>>) -> std::sync::MutexGuard<'static, Option<T>> {
@@ -357,6 +360,16 @@ fn rec_of(c: &Value) -> Option<Rec> {
         id,
         root,
     })
+}
+
+/// 이 key 의 세션을 EXITED 에서 뺀다 — 서버가 마지막 세션과 함께 내려갔다 다시 뜨면 다른 데몬이 만든 새 세션이 옛 세션의
+/// id 를 받아, 그대로 두면 이 데몬의 원장에서 계속 가려진다
+async fn clear_exited_mark(bin: &Path, k: &str) -> Result<(), String> {
+    let recs: Vec<Rec> = tmux::list_apps(bin, None, false).await?.iter().filter_map(rec_of).collect();
+    if let Some(r) = recs.iter().find(|r| r.key == k) {
+        lock(&EXITED).as_mut().map(|e| e.remove(&r.sid));
+    }
+    Ok(())
 }
 
 async fn find(k: &str) -> Result<Option<Rec>, String> {
@@ -529,12 +542,34 @@ async fn start(p: &Value, root: &Path, sessions: &Sessions) -> Result<Value, Str
             user_env().iter().filter(|(k, _)| !env.iter().any(|(e, _)| e == k)).map(|(k, v)| (k.as_str(), v.clone())).collect();
         all.extend(env);
         let env = all;
-        let (bin_c, id_c) = (bin.clone(), id.clone());
-        let (sid, name) = tokio::task::spawn_blocking(move || {
-            tmux::new_session_with(&bin_c, &cwd, &env, Some(&program), &|n| tmux::app_session_name(prefix, &id_c, n))
-        })
-        .await
-        .map_err(err)??;
+        let name = tmux::app_session_name(prefix, &id, &k);
+        let raced = Instant::now();
+        let sid = loop {
+            let (bin_c, cwd_c, env_c, program_c, name_c) = (bin.clone(), cwd.clone(), env.clone(), program.clone(), name.clone());
+            let made = tokio::task::spawn_blocking(move || tmux::try_new_session(&bin_c, &cwd_c, &env_c, Some(&program_c), &name_c))
+                .await
+                .map_err(err)?;
+            match made {
+                Ok(sid) => break sid,
+                // 이 key 의 세션이 이미 있다 — 다른 데몬이 먼저 띄웠거나, 종료 중인 옛 세션이 이름을 잡고 있다
+                Err(e) if e.contains("duplicate session") => {
+                    if raced.elapsed() >= EXITED_LINGER {
+                        clear_exited_mark(bin, &k).await?;
+                    }
+                    if let Some(r) = find(&k).await? {
+                        ensure_link(&r, sessions).await;
+                        let mut v = r.to_json();
+                        v["started"] = json!(false);
+                        return Ok(v);
+                    }
+                    if raced.elapsed() >= EXITED_LINGER * 3 {
+                        return Err(e);
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                Err(e) => return Err(e),
+            }
+        };
         lock(&EXITED).as_mut().map(|e| e.remove(&sid));
         rec.sid = sid;
         rec.name = name;
@@ -1108,7 +1143,7 @@ fn spawn_fallback(rec: &Rec, command: &str, cwd: &Path, env: &[(&str, String)], 
     c.stderr(log());
     let mut child = c.spawn().map_err(|e| format!("서비스 실행 실패: {e}"))?;
     let pid = child.id().unwrap_or(0);
-    let name = tmux::app_session_name(if rec.kind == "app" { "app" } else { "svc" }, &rec.id, 1);
+    let name = tmux::app_session_name(if rec.kind == "app" { "app" } else { "svc" }, &rec.id, &rec.key);
     let mut r = rec.clone();
     r.sid = format!("pid:{pid}");
     r.name = name.clone();
@@ -1426,7 +1461,9 @@ mod tests {
 
     #[test]
     fn session_name_sanitizes_tmux_forbidden_chars() {
-        assert_eq!(tmux::app_session_name("app", "hello/echo", 1), "app hello/echo");
-        assert_eq!(tmux::app_session_name("svc", "com.example/a:b", 2), "svc com-example/a-b 2");
+        let hash = |k: &str| format!("{:08x}", superlite_common::fnv64(k.as_bytes()) as u32);
+        assert_eq!(tmux::app_session_name("app", "hello/echo", "k1"), format!("app hello/echo {}", hash("k1")));
+        assert_eq!(tmux::app_session_name("svc", "com.example/a:b", "k2"), format!("svc com-example/a-b {}", hash("k2")));
+        assert_ne!(tmux::app_session_name("svc", "p/s", "k1"), tmux::app_session_name("svc", "p/s", "k2"));
     }
 }

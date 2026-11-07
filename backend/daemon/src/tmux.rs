@@ -294,58 +294,58 @@ fn session_name(n: u32) -> String {
 /// cwd 는 첫 pane 의 작업 폴더 — 보통 root 와 같고, 카드 생성(`superlite card new --cwd`, 와이어 v25)만 다른
 /// 폴더(워크트리)를 준다
 pub(crate) fn new_session(bin: &Path, cwd: &Path, env: &[(&str, String)]) -> Result<(String, String), String> {
-    new_session_with(bin, cwd, env, None, &session_name)
-}
-
-/// 서비스 세션 이름 (와이어 v30 앱·v33 서비스) — `<prefix> <플러그인 id>/<서비스 id>` (prefix 는 앱이면 app, 서비스면 svc),
-/// 충돌이면 뒤에 번호. tmux 는 세션 이름에 '.'·':' 를 허용하지 않아 '-' 로 바꾼다 (id 는 ENV_APP 표식이 원본이라 이름은 표시용)
-pub(crate) fn app_session_name(prefix: &str, app: &str, n: u32) -> String {
-    let safe: String = app.chars().map(|c| if matches!(c, '.' | ':') { '-' } else { c }).collect();
-    if n == 1 { format!("{prefix} {safe}") } else { format!("{prefix} {safe} {n}") }
-}
-
-/// new_session 본체 — name_of(n) 이 n 번째 시도의 이름, program 이 있으면 셸 대신 그 명령을 첫 pane 에서 돈다
-/// (앱 헬퍼 `superlite-daemon --app-host`, 와이어 v30). 명령이 끝나면 pane·세션이 함께 끝난다
-pub(crate) fn new_session_with(
-    bin: &Path,
-    cwd: &Path,
-    env: &[(&str, String)],
-    program: Option<&[OsString]>,
-    name_of: &dyn Fn(u32) -> String,
-) -> Result<(String, String), String> {
     let mut last = String::new();
     for n in 1..=99u32 {
-        let name = name_of(n);
-        let mut c = command(bin)?;
-        // 서버가 아직 없으면 이 명령이 서버를 띄우고, 서버는 이 프로세스의 cwd 를 물려받아 데몬보다 오래
-        // 산다. 워크트리에서 뜬 서버는 그 폴더가 삭제되면 이후 모든 new-session 의 -c 를 무시하고 옛 cwd 에
-        // 서 pane 을 띄운다 (tmux 3.7b 실측, ticket tmux-server-cwd-utf8) — 사라지지 않는 / 로 고정
-        c.current_dir("/");
-        c.args(["new-session", "-d", "-s", &name, "-c"]).arg(cwd).args(["-P", "-F", "#{session_id}"]);
-        for (k, v) in env {
-            c.arg("-e").arg(format!("{k}={v}"));
-            // PATH 만은 -e 로 안 들어간다 — tmux 는 새 pane 의 PATH 를 세션 환경이 아니라 new-session 을
-            // 부른 클라이언트(이 프로세스)의 환경에서 가져온다 (3.7b 실측: -e FOO 는 보이고 -e PATH 는
-            // 무시). 클라이언트 환경에 같이 실어 셸 심 폴더가 PATH 앞에 남게 한다
-            if *k == "PATH" {
-                c.env("PATH", v);
-            }
-        }
-        if let Some(prog) = program {
-            c.args(prog);
-        }
-        match out_text(c.output().map_err(err)?) {
-            Ok(id) => {
-                // 새 세션의 id 는 캐시에서 잊는다 — 서버가 마지막 세션과 함께 내려갔다 다시 뜨면 id 가 $0 부터 다시 매겨져
-                // 같은 초 안에 만든 세션이 (id, 생성 시각) 키로 옛 세션의 환경을 물려받는다 (서비스 stop 직후 start 실측)
-                env_cache_forget(bin, &id);
-                return Ok((id, name));
-            }
+        let name = session_name(n);
+        match try_new_session(bin, cwd, env, None, &name) {
+            Ok(id) => return Ok((id, name)),
             Err(e) if e.contains("duplicate session") => last = e,
             Err(e) => return Err(e),
         }
     }
     Err(format!("세션 이름 소진: {last}"))
+}
+
+/// 앱·서비스 세션 이름 — `<prefix> <app> <key 해시>`. app 의 tmux 금지 문자(`.`·`:`)는 `-` 로 바꾼다. 같은 key 는 항상 같은
+/// 이름이라 데몬이 여럿이어도 tmux 가 중복 기동을 거절한다 (START_LOCKS 는 데몬 안에서만 유효하다)
+pub(crate) fn app_session_name(prefix: &str, app: &str, key: &str) -> String {
+    let safe: String = app.chars().map(|c| if matches!(c, '.' | ':') { '-' } else { c }).collect();
+    format!("{prefix} {safe} {:08x}", superlite_common::fnv64(key.as_bytes()) as u32)
+}
+
+/// 이 이름으로 세션 하나를 만든다 — 세션 id 를 돌려준다. 겹치면 tmux 의 "duplicate session" 오류를 그대로 돌려주고, 재시도는
+/// 부른 쪽이 정한다. program 이 있으면 셸 대신 그 명령을 첫 pane 에서 돈다 (앱 헬퍼 `superlite-daemon --app-host`, 와이어 v30).
+/// 명령이 끝나면 pane·세션이 함께 끝난다
+pub(crate) fn try_new_session(
+    bin: &Path,
+    cwd: &Path,
+    env: &[(&str, String)],
+    program: Option<&[OsString]>,
+    name: &str,
+) -> Result<String, String> {
+    let mut c = command(bin)?;
+    // 서버가 아직 없으면 이 명령이 서버를 띄우고, 서버는 이 프로세스의 cwd 를 물려받아 데몬보다 오래
+    // 산다. 워크트리에서 뜬 서버는 그 폴더가 삭제되면 이후 모든 new-session 의 -c 를 무시하고 옛 cwd 에
+    // 서 pane 을 띄운다 (tmux 3.7b 실측, ticket tmux-server-cwd-utf8) — 사라지지 않는 / 로 고정
+    c.current_dir("/");
+    c.args(["new-session", "-d", "-s", name, "-c"]).arg(cwd).args(["-P", "-F", "#{session_id}"]);
+    for (k, v) in env {
+        c.arg("-e").arg(format!("{k}={v}"));
+        // PATH 만은 -e 로 안 들어간다 — tmux 는 새 pane 의 PATH 를 세션 환경이 아니라 new-session 을
+        // 부른 클라이언트(이 프로세스)의 환경에서 가져온다 (3.7b 실측: -e FOO 는 보이고 -e PATH 는
+        // 무시). 클라이언트 환경에 같이 실어 셸 심 폴더가 PATH 앞에 남게 한다
+        if *k == "PATH" {
+            c.env("PATH", v);
+        }
+    }
+    if let Some(prog) = program {
+        c.args(prog);
+    }
+    let id = out_text(c.output().map_err(err)?)?;
+    // 새 세션의 id 는 캐시에서 잊는다 — 서버가 마지막 세션과 함께 내려갔다 다시 뜨면 id 가 $0 부터 다시 매겨져
+    // 같은 초 안에 만든 세션이 (id, 생성 시각) 키로 옛 세션의 환경을 물려받는다 (서비스 stop 직후 start 실측)
+    env_cache_forget(bin, &id);
+    Ok(id)
 }
 
 /// pane 의 tty 로 그 pane 이 속한 세션 id (askpass 요청자 좌표 해석 — 요청자는 tmux 안의 셸 자식이라

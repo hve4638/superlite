@@ -22,6 +22,8 @@
  * 같은 꼴의 key 메시지({t: 'key', …})도 이 문서의 자손에서 온 것이면 같은 규칙으로 넘긴다 — 중첩 문서는 늘 parent 로 보내면 된다
  * (maintain ticket plugin-focus-shortcuts-lost 의 /svc 주입 스크립트와 같은 형식). init 에 우선 키(priority)가 오면 플러그인이 만드는
  * srcdoc iframe 에 전달 스크립트를 넣는다 (frameKeys.ts, ticket plugin-srcdoc-frame-keys). 포커스: iframe 창이 focus 를 얻으면 focus.
+ * 누름: 부트가 window capture 단계에서 pointerdown 을 받으면 down — 출처 없는 iframe 안의 누름은 창에 mousedown 이 오지 않는다.
+ * 포커스와 달리 사람의 누름에서만 생겨 플로팅 사이드바를 접는 데 쓴다 (ticket floating-sidebar-plugin-click-dismiss).
  * 테마: 만들 때 창의 CSS 사용자 변수(--vscode-* 등)를 :root 로, 본문 글꼴을 body 로 넘긴다 — 앱에 실행 중 테마 바꾸기가 없어 다시
  * 넘기지 않는다.
  */
@@ -55,6 +57,8 @@ export interface FrameSpec {
   codeKeys: Record<string, string>;
   onKey?(k: FrameKey): void;
   onFocus?(): void;
+  /** 화면 안을 눌렀다 */
+  onDown?(): void;
 }
 
 // 부트 — iframe 안에서 돈다. 번들러가 손대지 않게 문자열로 둔다 (함수의 toString 은 개발 서버의 import 변환이 섞일 수 있다)
@@ -141,6 +145,7 @@ ${FRAME_KEYS_BOOT}
     port.postMessage({ t: 'key', key: d.key, code: String(d.code), ctrlKey: d.ctrlKey === true, shiftKey: d.shiftKey === true, altKey: d.altKey === true, metaKey: d.metaKey === true });
   });
   addEventListener('focus', () => { if (port !== null) port.postMessage({ t: 'focus' }); });
+  addEventListener('pointerdown', () => { if (port !== null) port.postMessage({ t: 'down' }); }, true);
   const onMsg = async (m) => {
     if (m.t === 'ret') {
       const w = waits.get(m.id);
@@ -434,6 +439,9 @@ export class PluginFrame {
         return;
       case 'focus':
         this.spec.onFocus?.();
+        return;
+      case 'down':
+        this.spec.onDown?.();
         return;
     }
   }

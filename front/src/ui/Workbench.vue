@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, watch } from 'vue';
+import { onBeforeUnmount, onMounted, reactive, watch } from 'vue';
 import { workbench, sideBarShown, sideBarPinned, hideFloatingSideBar, activityBarShown } from '../model/workbench';
 import { activeLeaf, editors } from '../model/editors';
 import { followEditor } from '../model/files';
 import { sessionCtxOf, sessions } from '../model/sessions';
 import type { SessionCtx } from '../model/session';
 import { trackForeignDrag } from './editor/tabDnd';
+import { stableOrder } from './stableOrder';
 // 보이지 않는(배경 세션) iframe 이 포커스를 되가져가면 보이는 자리로 돌린다 (ticket session-switch-terminal-focus)
 import './editor/hiddenFrameFocus';
 import { answerConfirm, dialog } from '../model/dialog';
@@ -81,13 +82,14 @@ function ctxKey(ctx: SessionCtx): number {
   if (k === undefined) ctxKeys.set(ctx, (k = nextCtxKey++));
   return k;
 }
-const editorAreas = computed(() =>
-  sessions.list
+const editorAreas = stableOrder(
+  () => sessions.list
     .filter((t) => visited.has(t.id))
     .flatMap((t) => {
       const ctx = sessionCtxOf(t.id);
       return ctx ? [{ id: t.id, ctx, key: ctxKey(ctx) }] : [];
     }),
+  (a) => a.key,
 );
 </script>
 

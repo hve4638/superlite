@@ -174,7 +174,7 @@ function openAfter(tab: PluginTab, opener: string, at: SessionCtx, end: boolean,
 
 // ---- 교체 (ticket plugin-card-replace, 사용자 확정 2026-11-02) — views.open replace(즉시)·replace+staged(숨긴 채 준비 → 확정·취소).
 //      대상은 터미널 card(tmux id)와 이 플러그인의 card 뿐 — 다른 플러그인의 card(오케스트레이터 카드 등)·서비스 card 안의 셸은 바꾸지
-//      않는다. 숨긴 교체 card 는 대상 하나에 하나, 화면·card 목록·보관소 밖에서 TabBody 가 대상 옆에 숨긴 채 그린다 (stagedOf)
+//      않는다. 숨긴 교체 card 는 대상 하나에 하나, 화면·card 목록·보관소 밖에서 TabBody 가 숨긴 채 그린다 (stagedOf)
 
 /** 교체 대상 — 터미널 card(tmux id) 또는 플러그인 pluginId 의 card(탭 id), 덱 안의 것만. 그 밖은 throw */
 function replaceTarget(ref: string, pluginId: string, at: SessionCtx): TabLoc & { hostTabId: string } {
@@ -230,7 +230,7 @@ interface Staged {
 const staged = new Map<Tab, Staged>();
 const stagedTabs = reactive(new Map<Tab, PluginTab>());
 
-/** 그 탭을 대상으로 숨긴 채 준비 중인 교체 card (TabBody 가 대상 옆에 숨긴 채 그린다) */
+/** 그 탭을 대상으로 숨긴 채 준비 중인 교체 card (TabBody 가 숨긴 채 그린다) */
 export function stagedOf(target: Tab): PluginTab | undefined {
   return stagedTabs.get(toRaw(target));
 }

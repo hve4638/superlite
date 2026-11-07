@@ -259,7 +259,7 @@ async function sync(): Promise<void> {
 
 /** 화면 하나를 iframe 으로 — PluginView 가 부른다 (def 는 frameEntry 가 있는 매니페스트 뷰). ctx 는 PluginView 가 만든 그 자리의 것,
  *  state 는 그 탭의 지금 state (화면이 다시 로드되면 그때의 값으로 mount) */
-export async function openFrameView(host: HTMLElement, def: PluginViewDef, pluginId: string, viewId: string, machine: string, ctx: PluginViewCtx, state: () => unknown, onFocus: () => void): Promise<PluginFrame> {
+export async function openFrameView(host: HTMLElement, def: PluginViewDef, pluginId: string, viewId: string, machine: string, ctx: PluginViewCtx, state: () => unknown, onFocus: () => void, onDown: () => void): Promise<PluginFrame> {
   const key = instanceKey(pluginId, machine);
   const inst = key === null ? undefined : instances.get(key);
   const rec = key === null ? undefined : recordOf(key);
@@ -293,6 +293,7 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
     chords: keybindingChords(), priority: priorityChords(), codeKeys: CODE_KEYS,
     onKey: (k) => runKeybinding(k),
     onFocus,
+    onDown,
   }, host);
   inst.views.add(slot);
   void frame.gone.then(() => inst.views.delete(slot));
