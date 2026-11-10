@@ -18,7 +18,7 @@ import { activeMachine, createStorage, inScope, instanceKey, machineOf, onPlugin
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
 import { wakePlugins } from './pluginBus';
-import { baseName, cardLabel, editors, setViewOpener, type Card, type PluginTab, type Tab, type TabHolder } from './editors';
+import { baseName, editors, setViewOpener, type Card, type PluginTab, type Tab, type TabHolder } from './editors';
 import { registerCommand, unregisterCommands } from './commands';
 import { globToRegExp } from './glob';
 import { showViewlet, workbench } from './workbench';
@@ -481,15 +481,15 @@ function locateAnywhere(id: string): { loc: TabLoc; at: SessionCtx } | null {
 }
 
 /** 플러그인 탭·카드의 닫기 요청 (내장 동사 card.close, ticket plugin-card-open-after-close) — 터미널의 terminals.requestClose 와 같다
- *  (사용자 확정 2026-10-15): 표시 이름에 [D] 를 붙이고(보존 card 는 보관소 이름이라 모든 창에 보이고 남는다) 이 창의 알림 센터에 삭제/거부
- *  항목. 삭제는 card 제거 — 보존 card 는 보관소에서 빠져 모든 자리에서 사라지고 owned 서비스가 끝난다. 거부는 항목만 지우고 [D] 는 남는다.
+ *  (사용자 확정 2026-10-15): 닫기 요청 표시를 켜고(이름을 흐린 이탤릭·취소선으로 — 보존 card 는 보관소 값이라 모든 창에 보이고 남는다, ticket
+ *  card-close-request-style) 이 창의 알림 센터에 삭제/거부 항목. 삭제는 card 제거 — 보존 card 는 보관소에서 빠져 모든 자리에서 사라지고 owned
+ *  서비스가 끝난다. 거부는 항목만 지우고 표시는 남는다.
  *  같은 card 에 두 번 오면 항목은 하나. 없는 id 면 throw */
 export async function requestPluginCardClose(id: string, reason: string): Promise<void> {
   const hit = locateAnywhere(id);
   if (hit === null) throw new Error(`없는 카드: ${id}`);
   const { loc, at } = hit;
-  const label = cardLabel(loc.tab);
-  if (!label.startsWith('[D]')) await at.decks.renameCard(loc.groupId, loc.hostTabId ?? loc.tab.id, loc.tab.id, `[D]${label}`);
+  await at.decks.markCloseRequested(loc.groupId, loc.hostTabId ?? loc.tab.id, loc.tab.id);
   if (pluginCardNotices(id).some((n) => n.kind === 'close')) return;
   const remove = async (): Promise<void> => {
     // 누를 때 다시 찾는다 — 그 사이 다른 덱·그룹으로 옮겨졌을 수 있다

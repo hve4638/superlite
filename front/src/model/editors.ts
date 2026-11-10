@@ -107,6 +107,8 @@ export interface DeckTab {
   unlinked?: boolean;
   /** 덱 탭은 card 가 아니라 card 이름이 없다 (탭을 훑는 코드가 kind 를 가리지 않고 label 을 읽게) */
   label?: undefined;
+  /** 같은 까닭으로 닫기 요청 표시도 없다 — 덱 탭 제목의 꾸밈은 tabCloseRequested 가 card 들에서 정한다 */
+  closeRequested?: undefined;
   /** 상태 보관소의 덱 열쇠 (와이어 v34, ticket deck-card-model) — 보존 card 가 하나라도 있으면 붙는다. 같은 열쇠의 덱 탭이 여러
    *  자리(같은 창 분할·보조 창·다른 브라우저 탭)에 열릴 수 있고, 보존 card 와 그 순서만 보관소에 맞춘다 (model/decks). 비보존 card 는
    *  그 자리의 것이다. 없으면 이 창만의 덱 (보존 card 가 없거나 보관소가 없는 백엔드) */
@@ -167,6 +169,8 @@ export interface TabHolder {
 interface TabMeta {
   /** card 표시 이름 — null·없음이면 기본 이름(name: 파일명·폴더명·주소·tmux 세션 이름 등)을 따른다. 바꿔도 파일·세션 이름은 그대로 */
   label?: string | null;
+  /** 닫기 요청을 받은 card (ticket card-close-request-style) — 이름을 흐린 이탤릭·취소선으로 그린다. 보존 card 는 보관소 값을 따른다 */
+  closeRequested?: boolean;
   /** single 덱의 덱 이름 — 없으면 card 이름을 따른다 */
   deckName?: string | null;
   /** 덱 이름과 card 이름의 연동이 깨졌다 — single 에서 card 바로 card 이름을 고치면 선다. 연동 중이면 덱 이름 변경이 card 이름도 바꾼다 */
@@ -401,6 +405,12 @@ export function cardLabel(c: Tab): string {
 export function tabTitle(t: Tab): string {
   if (t.kind === 'deck') return t.name;
   return t.deckName ?? cardLabel(t);
+}
+
+/** 그룹 탭 제목을 닫기 요청 꾸밈으로 그리는가 — 덱의 card 가 모두 닫기 요청을 받았을 때 (ticket card-close-request-style) */
+export function tabCloseRequested(t: Tab): boolean {
+  const cs = cardsOf(t);
+  return cs.length > 0 && cs.every((c) => c.closeRequested === true);
 }
 
 /** 덱의 card 들 — 덱 탭은 카드 목록, single card(그룹에 바로 선 card)는 자기 하나, 고정 탭은 없음 */

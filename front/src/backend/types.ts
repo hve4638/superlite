@@ -333,6 +333,8 @@ export interface StoreCard {
   group: string | null;
   /** card 표시 이름 (와이어 v36, ticket deck-unify-all-tabs) — null·없음이면 기본 이름(터미널은 tmux 세션 이름). 바꿔도 세션 이름은 그대로 */
   name?: string | null;
+  /** 닫기 요청을 받았다 (와이어 v53, ticket card-close-request-style) — 켜기만 한다. 이름 대신 이 값으로 꾸밈을 그린다 */
+  closeRequested?: boolean;
 }
 
 /** storeSnapshot 결과 — rev 는 이 root 의 변경 번호, open 은 어느 프런트든 연 deck 열쇠 */
@@ -637,7 +639,7 @@ export interface ThinBackend {
   /** deck 의 표시 상태 (와이어 v36) — multi·unlinked 는 켜기만 한다 (일방향) */
   storeDeckUpdate?(deck: string, patch: { multi?: true; unlinked?: true }): Promise<void>;
   /** card 의 desc·group·name 고치기 — 주지 않은 것은 그대로, group·name null 은 해제 (name 은 와이어 v36) */
-  storeCardUpdate?(card: string, patch: { desc?: Record<string, unknown>; group?: string | null; name?: string | null }): Promise<void>;
+  storeCardUpdate?(card: string, patch: { desc?: Record<string, unknown>; group?: string | null; name?: string | null; closeRequested?: true }): Promise<void>;
   /** card 제거 — 멱등 (없던 card 면 null). 터미널 card 는 데몬이 tmux 세션도 끝낸다 (unpreserve 제외) */
   storeCardRemove?(card: string, reason: StoreRemoveReason): Promise<StoreCard | null>;
   /** deck 통째 제거 (Ctrl+x) — 제거된 card 들 */

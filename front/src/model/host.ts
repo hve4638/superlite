@@ -358,7 +358,7 @@ registerVerb({
  * worker)한 뒤 `--` 뒤의 인자를 셸 인용해 한 줄로 넣는다 — 옛 wtree post-create 훅의 tmux new-window + send-keys
  * 와 같은 동작. 뒤에서 만든다 — 요청자 탭이 보던 카드를 되돌려 화면을 빼앗지 않는다 (훅의 -d 와 같다). 출력은 `$N`.
  * read 는 화면(기본)·스크롤백(--lines N), send 는 글자 그대로 + Enter(--no-enter 면 생략), close 는 즉시 종료가 아니라
- * 닫기 요청(terminals.requestClose — [D] 표시 + 사용자가 그 카드로 가면 닫기/유지 확인, 사용자 결정 2026-09-13).
+ * 닫기 요청(terminals.requestClose — 이름 꾸밈 표시 + 사용자가 그 카드로 가면 닫기/유지 확인, 사용자 결정 2026-09-13).
  * close --cwd <폴더> 는 그 폴더(사라진 워크트리)에 앉은 이 워크스페이스의 카드 전부 — post-destroy 훅이 쓴다.
  * new 의 그룹은 --group <이름>, 없으면 요청자의 그룹을 물려받는다 (lane 상속과 같은 감각 — 오케스트레이터가 그룹 안에서
  * 워커를 만들면 그 워커도 같은 그룹에 선다, 사용자 결정 2026-09-18). 요청자도 그룹이 없으면 그룹 없음. 지정은 group 동사와
@@ -473,7 +473,7 @@ registerVerb({
 
 registerVerb({
   name: 'card.close',
-  help: 'Ask cards to close (marks [D]; the user confirms when visiting the card)',
+  help: 'Ask cards to close (marks the card name; the user confirms when visiting the card)',
   args: [
     { name: 'target', kind: 'positional', variadic: true, help: `${TARGET_HELP}, or a plugin card's tab id (plugin:…)` },
     { name: 'cwd', kind: 'option', value: 'dir', help: 'instead of targets: every card of this workspace sitting in that (deleted) folder' },

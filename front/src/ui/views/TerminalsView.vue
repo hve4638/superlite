@@ -102,7 +102,8 @@ function commitAppRename(a: ServiceInfo): void {
 // 상태 보관소가 있으면(ticket deck-card-model) 행은 보관소의 deck·보존 card 다 — 터미널 아닌 보존 card(플러그인)도 서고, deck 순서·그룹·
 // 이름도 보관소 것이다. 터미널의 실행 정보(명령·attach 수·활동 시각·에이전트)는 tmux 목록에서 붙인다. 보관소가 없으면 종전대로 tmux 목록.
 // 어느 창·탭에도 열려 있지 않은 deck(숨김)은 흐리게 — 다시 꺼내는 곳은 여기뿐이다 (사용자 확정 2026-09-26)
-type CardRow = { id: string; kind: string; name: string; group: string | null; deck: string; info?: TerminalInfo };
+// closeRequested 는 닫기 요청 꾸밈 (와이어 v53, ticket card-close-request-style) — 보관소 값, 덱은 card 가 모두 받았을 때
+type CardRow = { id: string; kind: string; name: string; group: string | null; deck: string; info?: TerminalInfo; closeRequested?: boolean };
 type DeckRow = { deck: string; label: string; cards: CardRow[]; rep?: TerminalInfo; hidden: boolean; multi: boolean };
 const decks = computed(() => activeCtx.value?.decks ?? null);
 const rows = computed<DeckRow[]>(() => {
@@ -116,7 +117,7 @@ const rows = computed<DeckRow[]>(() => {
         const info = c.kind === 'terminal' ? terminalState.list.find((t) => t.id === id) : undefined;
         // card 표시 이름 (와이어 v36) — 없으면 기본 이름 (터미널은 tmux 세션 이름)
         const name = c.name ?? info?.name ?? (typeof c.desc.title === 'string' ? c.desc.title : c.kind === 'plugin' ? String(c.desc.viewId ?? id) : id);
-        return [{ id, kind: c.kind, name, group: c.group, deck: d.key, info }];
+        return [{ id, kind: c.kind, name, group: c.group, deck: d.key, info, closeRequested: c.closeRequested === true }];
       });
       if (cards.length === 0) continue;
       const rep = cards.find((c) => c.info)?.info;
@@ -149,20 +150,23 @@ function toggleFlat(): void {
 }
 
 /** 덱의 행들 — 카드 목록(CardList)과 같은 순서: 그룹 없는 카드, 그 뒤 그룹마다 헤더 + 구성원 */
-type Line = { kind: 'card'; name: string; grouped: boolean; cardKind: string } | { kind: 'group'; name: string };
+type Line = { kind: 'card'; name: string; grouped: boolean; cardKind: string; closeRequested?: boolean } | { kind: 'group'; name: string };
 function linesOf(r: DeckRow): Line[] {
-  const out: Line[] = r.cards.filter((c) => c.group === null).map((c): Line => ({ kind: 'card', name: c.name, grouped: false, cardKind: c.kind }));
+  const out: Line[] = r.cards.filter((c) => c.group === null).map((c): Line => ({ kind: 'card', name: c.name, grouped: false, cardKind: c.kind, closeRequested: c.closeRequested }));
   const groups = new Map<string, CardRow[]>();
   for (const c of r.cards) if (c.group !== null) groups.set(c.group, [...(groups.get(c.group) ?? []), c]);
   for (const [name, members] of groups) {
     out.push({ kind: 'group', name });
-    for (const c of members) out.push({ kind: 'card', name: c.name, grouped: true, cardKind: c.kind });
+    for (const c of members) out.push({ kind: 'card', name: c.name, grouped: true, cardKind: c.kind, closeRequested: c.closeRequested });
   }
   return out;
 }
 /** 행 이름 — 덱 표시 이름, 없으면 첫 card 이름 (+N) */
 function labelOf(r: DeckRow): string {
   return r.label;
+}
+function deckCloseRequested(r: DeckRow): boolean {
+  return r.cards.every((c) => c.closeRequested === true);
 }
 /** multi 덱인가 — card 수가 아니라 상태로 (사용자 결정 2026-10-02: multi 는 card 가 하나로 줄어도 multi). 보관소가 없으면 card 수 */
 function isDeck(r: DeckRow): boolean {
@@ -410,7 +414,7 @@ async function askDelete(name: string): Promise<void> {
           @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
         />
         <template v-else>
-          <span class="row-name">{{ c.name }}</span>
+          <span class="row-name" :class="{ 'close-requested': c.closeRequested }">{{ c.name }}</span>
           <span class="row-desc">{{ isDeck(rows.find((r) => r.deck === c.deck)!) ? labelOf(rows.find((r) => r.deck === c.deck)!) : (c.info?.command ?? '') }}</span>
           <span class="row-meta">
             <TerminalBadge v-if="c.info" :inst="terminals.list.find((i) => i.tmux?.id === c.id)" :dot="listedDot(c.id)" />
@@ -458,7 +462,7 @@ async function askDelete(name: string): Promise<void> {
           @vue:mounted="(vn: { el: HTMLInputElement }) => vn.el.focus()"
         />
         <template v-else>
-          <span class="row-name">{{ labelOf(r) }}</span>
+          <span class="row-name" :class="{ 'close-requested': deckCloseRequested(r) }">{{ labelOf(r) }}</span>
           <span class="row-desc">{{ isDeck(r) ? `${r.cards.length} cards` : (r.rep?.command ?? '') }}</span>
           <span class="row-meta">
             <TerminalBadge v-if="r.rep" :inst="terminals.list.find((i) => i.tmux?.id === r.rep!.id)" :dot="listedDot(r.rep.id)" />
@@ -512,12 +516,12 @@ async function askDelete(name: string): Promise<void> {
     </div>
     <Teleport to="body">
       <div v-if="hover" class="deck-pop" :style="{ left: `${hover.x}px`, top: `${hover.y}px` }">
-        <div class="pop-title">{{ labelOf(hover.row) }}</div>
+        <div class="pop-title" :class="{ 'close-requested': deckCloseRequested(hover.row) }">{{ labelOf(hover.row) }}</div>
         <template v-for="(line, i) in linesOf(hover.row)" :key="i">
           <div v-if="line.kind === 'group'" class="pop-group">{{ line.name }}</div>
           <div v-else class="pop-card" :class="{ grouped: line.grouped }">
             <span class="codicon" :class="cardIcon(line.cardKind)" />
-            <span>{{ line.name }}</span>
+            <span :class="{ 'close-requested': line.closeRequested }">{{ line.name }}</span>
           </div>
         </template>
       </div>

@@ -78,7 +78,7 @@ watch(
       <div class="tabs">
         <div v-for="c in deckCards.tabs" :key="c.id" class="tab" :class="{ active: c.id === deckCards.activeTabId }" @click="selectCard(c)">
           <span v-if="c.kind === 'terminal'" class="codicon codicon-terminal kind" />
-          <span class="label">{{ cardLabel(c) }}</span>
+          <span class="label" :class="{ 'close-requested': c.closeRequested === true }">{{ cardLabel(c) }}</span>
           <button class="close" :class="{ dirty: c.dirty }" @click.stop="closeCard(c)"><span class="codicon" :class="c.dirty ? 'codicon-circle-filled' : 'codicon-close'" /></button>
         </div>
       </div>

@@ -591,13 +591,13 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   }
 
   // ---- 닫기 요청 (ticket superlite-card-control, 사용자 결정 2026-09-13·14): `superlite card close` 는 즉시 종료가 아니라
-  //      요청이다 — 세션 이름에 [D] 를 붙이고(옛 wtree post-destroy 훅의 window 표시와 같다) 요청을 기록한 뒤 알림 센터에
-  //      삭제/거부 항목으로 띄운다. 삭제면 tmux 세션 종료, 거부면 기록만 지우고 [D] 는 남긴다. closeRequested 는 상태 점
-  //      (agent.ts, 빨강 우선)이 본다 — 알림 항목과 같이 생기고 같이 사라진다
+  //      요청이다 — 보관소 card 에 닫기 요청 표시를 켜고(이름을 흐린 이탤릭·취소선으로, 와이어 v53, ticket card-close-request-style —
+  //      종전엔 세션 이름에 [D] 를 붙였다) 요청을 기록한 뒤 알림 센터에 삭제/거부 항목으로 띄운다. 삭제면 tmux 세션 종료, 거부면 기록만
+  //      지우고 표시는 남긴다. 보관소가 모르는 세션은 표시 없이 알림만. closeRequested 는 상태 점(agent.ts, 빨강 우선)이 본다 — 알림 항목과
+  //      같이 생기고 같이 사라진다
   const closeRequested = reactive(new Map<string, string>()); // tmux id → 사유
   async function requestClose(tmuxId: string, reason: string): Promise<void> {
-    const name = state.list.find((t) => t.id === tmuxId)?.name ?? terminals.list.find((t) => t.tmux?.id === tmuxId)?.title ?? tmuxId;
-    if (!name.startsWith('[D]')) await renameListed(tmuxId, `[D]${name}`);
+    if (storeOn()) await backend.storeCardUpdate!(tmuxId, { closeRequested: true }).catch((e: unknown) => console.warn(`닫기 요청 표시 실패: ${errText(e)}`));
     if (closeRequested.has(tmuxId)) return; // 같은 세션에 두 번 — 항목은 하나만
     closeRequested.set(tmuxId, reason);
     pushNotice(tmuxId, {

@@ -37,8 +37,9 @@ use crate::{err, log_line};
 
 /// 프로토콜 번호 — 하위 호환이 깨질 때만 올린다 (지금까지 없다)
 pub(crate) const PROTO: u64 = 1;
-/// 보관소 구현 버전 — 인계 판정. 보관소의 동작·스키마를 바꾸면 올린다 (2: card name·deckUpdate — ticket deck-unify-all-tabs)
-pub(crate) const VERSION: u64 = 2;
+/// 보관소 구현 버전 — 인계 판정. 보관소의 동작·스키마를 바꾸면 올린다 (2: card name·deckUpdate — ticket deck-unify-all-tabs,
+/// 3: card closeRequested — ticket card-close-request-style)
+pub(crate) const VERSION: u64 = 3;
 /// 파일 스키마 버전
 const SCHEMA: u64 = 1;
 /// 연결 0 으로 버티는 시간 — 본 데몬 교체 사이의 틈은 파일이 잇는다
@@ -59,8 +60,8 @@ pub(crate) async fn connect(sock: &Path) -> std::io::Result<Stream> {
 // ---------------------------------------------------------------- 모델
 
 /// 파일 내용 한 벌 — `{schema, cards: {nextId, roots: {<root>: {rev, decks: [{key, name, cards: [id], multi?, unlinked?}], cards: {id:
-/// {kind, desc, deck, group, name?}}, state: {id: {key: value}}}}}}`. deck 의 multi·unlinked 와 card 의 name 은 VERSION 2 에서 더한 칸이라
-/// 없으면 false·null 이다 (스키마는 그대로 — 옛 파일을 그대로 읽는다). deck 열쇠(`d<n>`)와 card id(`c<n>`)는 nextId 하나에서 나와 파일
+/// {kind, desc, deck, group, name?, closeRequested?}}, state: {id: {key: value}}}}}}`. deck 의 multi·unlinked 와 card 의 name 은 VERSION 2,
+/// card 의 closeRequested 는 VERSION 3 에서 더한 칸이라 없으면 false·null 이다 (스키마는 그대로 — 옛 파일을 그대로 읽는다). deck 열쇠(`d<n>`)와 card id(`c<n>`)는 nextId 하나에서 나와 파일
 /// 전체에서 유일하다 (card id 는 서비스 owner 라 root 가 달라도 겹치면 안 된다)
 pub(crate) struct Store {
     path: PathBuf,
@@ -130,7 +131,7 @@ fn fix_root(r: &mut Value) {
 }
 
 fn card_json(id: &str, c: &Value) -> Value {
-    json!({"id": id, "kind": c["kind"], "desc": c["desc"], "deck": c["deck"], "group": c["group"], "name": c["name"]})
+    json!({"id": id, "kind": c["kind"], "desc": c["desc"], "deck": c["deck"], "group": c["group"], "name": c["name"], "closeRequested": c["closeRequested"] == true})
 }
 
 fn deck_pos(r: &Value, key: &str) -> Option<usize> {
@@ -348,6 +349,10 @@ impl Store {
                 // 표시 이름 — null·빈 값은 해제 (기본 이름을 따른다)
                 if p.get("name").is_some() {
                     r["cards"][id]["name"] = json!(p["name"].as_str().filter(|n| !n.is_empty()));
+                }
+                // 닫기 요청 표시 (와이어 v53, ticket card-close-request-style) — 켜기만 한다. 거부해도 남는다 (사용자 결정 2026-09-13·10-15)
+                if p["closeRequested"] == true {
+                    r["cards"][id]["closeRequested"] = json!(true);
                 }
                 let card = card_json(id, &r["cards"][id]);
                 evs.push(ev(root, r, json!({"event": "card", "card": card})));
@@ -805,6 +810,19 @@ mod tests {
         let d = &call(&mut s, "snapshot", json!({})).0["decks"][0];
         assert_eq!((d["multi"].as_bool(), d["unlinked"].as_bool()), (Some(true), Some(true)));
         assert!(s.apply("deckUpdate", &json!({"root": "/ws", "deck": "없음", "multi": true})).is_err());
+    }
+
+    #[test]
+    fn card_close_requested_set_only() {
+        let mut s = store();
+        call(&mut s, "cardAdd", json!({"deck": "d1", "card": {"id": "$1", "kind": "terminal"}}));
+        assert_eq!(call(&mut s, "snapshot", json!({})).0["cards"][0]["closeRequested"], false, "기본 false");
+        let (_, e) = call(&mut s, "cardUpdate", json!({"card": "$1", "closeRequested": true}));
+        assert_eq!(e[0]["card"]["closeRequested"], true);
+        // 다른 칸만 고친 갱신·false 는 지우지 않는다
+        call(&mut s, "cardUpdate", json!({"card": "$1", "name": "빌드"}));
+        call(&mut s, "cardUpdate", json!({"card": "$1", "closeRequested": false}));
+        assert_eq!(call(&mut s, "snapshot", json!({})).0["cards"][0]["closeRequested"], true);
     }
 
     #[test]

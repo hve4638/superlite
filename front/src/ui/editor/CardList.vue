@@ -516,7 +516,7 @@ function onClose(card: Tab) {
           @commit="(v: string) => commitRename(row.item, v)"
           @cancel="renaming = null"
         />
-        <span v-else class="card-label">{{ labelOf(row.item) }}</span>
+        <span v-else class="card-label" :class="{ 'close-requested': row.item.closeRequested === true }">{{ labelOf(row.item) }}</span>
         <span v-if="row.item.kind === 'plugin' && row.item.badge" class="card-badge">{{ row.item.badge }}</span>
         <TerminalBadge v-if="row.term !== undefined" :inst="terminals.list.find((t) => t.id === row.term)" :dot="instanceDot(row.term)" />
         <span class="card-close" :title="row.item.kind === 'terminal' ? 'Kill Terminal' : 'Close'" @click.stop="onClose(row.item)">

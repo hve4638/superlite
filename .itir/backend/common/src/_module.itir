@@ -26,10 +26,10 @@ export fn ipc_dir() -> PathBuf {
   role: (unix) 0700 전용 IPC 디렉터리 <runtime>/<SLUG>-<user> — 데몬 소켓·락·pid 가 산다. /tmp fallback 의 권한 이상은 assert 로 죽는다 (소켓 하이재킹 방지). SUPERLITE_SOCK 우회 시 그 파일의 디렉터리
 }
 export fn statestore_path() -> PathBuf {
-  role: 상태 보관소 IPC 주소 (ticket card-ledger-daemon, 사용자 결정 2026-09-30) — 본 데몬과 달리 빌드로 갈리지 않는 채널별 고정 주소라 옛·새 빌드의 본 데몬이 모두 이 하나에 붙는다. 이름은 SLUG 가 아니라 TMUX_SERVER 에서 파생 (채널 미지정 빌드의 SLUG 는 stable 과 같아 워커 데모가 사용자 보관소에 붙는다). unix 는 ipc_dir 밑 statestore-<TMUX_SERVER>.sock (SUPERLITE_SOCK 우회면 그 폴더), Windows 는 named pipe <TMUX_SERVER>-<user>-statestore
+  role: 상태 보관소 IPC 주소 (ticket card-ledger-daemon, 사용자 결정 2026-09-30) — 본 데몬과 달리 빌드로 갈리지 않는 채널별 고정 주소라 옛·새 빌드의 본 데몬이 모두 이 하나에 붙는다. 이름은 SLUG 가 아니라 TMUX_SERVER 에서 파생 (채널 미지정 빌드의 SLUG 는 stable 과 같아 워커 데모가 사용자 보관소에 붙는다). unix 는 ipc_dir 밑 statestore-<TMUX_SERVER>.sock (SUPERLITE_SOCK 우회면 그 소켓 옆 statestore-<소켓 이름 줄기>.sock — 데모는 statestore-daemon.sock. 폴더 이름이 든 TMUX_SERVER 를 넣으면 긴 워크트리 데모가 소켓 경로 한도를 넘는다, ticket demo-statestore-long-socket-path), Windows 는 named pipe <TMUX_SERVER>-<user>-statestore
 }
 export fn statestore_file() -> PathBuf? {
-  role: 상태 보관소의 저장 파일 — unix $XDG_STATE_HOME|~/.local/state/<TMUX_SERVER>/statestore.json, Windows %LOCALAPPDATA%/<TMUX_SERVER>/statestore.json (캐시 폴더가 아니다 — 지워도 되는 자료가 아니다). SUPERLITE_SOCK 우회면 그 소켓 옆 statestore-<TMUX_SERVER>.json (격리 인스턴스가 공용 파일을 함께 쓰지 않게)
+  role: 상태 보관소의 저장 파일 — unix $XDG_STATE_HOME|~/.local/state/<TMUX_SERVER>/statestore.json, Windows %LOCALAPPDATA%/<TMUX_SERVER>/statestore.json (캐시 폴더가 아니다 — 지워도 되는 자료가 아니다). SUPERLITE_SOCK 우회면 그 소켓 옆 statestore-<소켓 이름 줄기>.json (격리 인스턴스가 공용 파일을 함께 쓰지 않게)
 }
 export fn lock_path(sock) -> PathBuf {
   role: 데몬 단독 보장용 락 파일 경로 — IPC 주소에서 파생해 SUPERLITE_SOCK 우회(격리 인스턴스)가 락에도 전파된다. Windows 의 pipe 이름은 파일 경로가 아니라 평탄화해 %TEMP% 밑에 둔다

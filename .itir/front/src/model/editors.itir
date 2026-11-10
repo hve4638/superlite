@@ -20,7 +20,7 @@ export fn toggleFolderPreviewPane() {
   role: 폴더 탭 미리보기 창(details·icons 스타일의 오른쪽 창) 토글 — 전역 folderPrefs.previewPane, localStorage 기억
 }
 export type TerminalTab
-// 덱 탭 (ticket card-hierarchy·deck-unify-all-tabs) — 모든 탭은 덱이다 (사용자 결정 2026-10-02, 고정 탭 settings·downloads 제외). single 덱은 그 card(Card — file·diff·hex·preview·terminal·plugin·folder·url) 자체를 그룹에 두고 TabMeta(label = card 표시 이름, deckName·unlinked·cardBar = single 덱의 덱 몫)를 덧붙인다 — 내부 표현 B, 사용자 2026-10-03. card 를 명시적으로 더하면(addCard·attachCards) 그 자리에서 DeckTab 으로 감싸 multi 가 되고 덱 몫은 덱 탭으로 옮긴다 (wrapInDeck). 보관소 열쇠가 필요한 single(터미널·보존 플러그인)은 DeckTab 에 multi 없이 산다. single→multi 는 일방향 (card 가 하나로 줄어도 multi). 이름은 표시 이름뿐이고 null 이면 기본(card 는 파일명·현재 폴더·주소·tmux 세션 이름, 덱은 첫 card 이름 — card 가 여럿이면 "(+N)", refreshDeckTitle). `deck N` 자동 이름 없음. 연동: single 에서 덱 이름을 바꾸면 첫 card 이름도 (renameDeck), single 에서 card 이름을 바꾸면 연동이 깨진다 (renameCard → unlinked). 옛 "카드 붙은 보통 탭"(저장본·핸드오프)은 legacyCards 가 multi 덱으로 올린다. id 는 이 창 안 일련번호 deck:N
+// 덱 탭 (ticket card-hierarchy·deck-unify-all-tabs) — 모든 탭은 덱이다 (사용자 결정 2026-10-02, 고정 탭 settings·downloads 제외). single 덱은 그 card(Card — file·diff·hex·preview·terminal·plugin·folder·url) 자체를 그룹에 두고 TabMeta(label = card 표시 이름, closeRequested = 닫기 요청 꾸밈 — 보존 card 는 model/decks 가 보관소 값을 맞춘다, deckName·unlinked·cardBar = single 덱의 덱 몫)를 덧붙인다 — 내부 표현 B, 사용자 2026-10-03. card 를 명시적으로 더하면(addCard·attachCards) 그 자리에서 DeckTab 으로 감싸 multi 가 되고 덱 몫은 덱 탭으로 옮긴다 (wrapInDeck). 보관소 열쇠가 필요한 single(터미널·보존 플러그인)은 DeckTab 에 multi 없이 산다. single→multi 는 일방향 (card 가 하나로 줄어도 multi). 이름은 표시 이름뿐이고 null 이면 기본(card 는 파일명·현재 폴더·주소·tmux 세션 이름, 덱은 첫 card 이름 — card 가 여럿이면 "(+N)", refreshDeckTitle). `deck N` 자동 이름 없음. 연동: single 에서 덱 이름을 바꾸면 첫 card 이름도 (renameDeck), single 에서 card 이름을 바꾸면 연동이 깨진다 (renameCard → unlinked). 옛 "카드 붙은 보통 탭"(저장본·핸드오프)은 legacyCards 가 multi 덱으로 올린다. id 는 이 창 안 일련번호 deck:N
 export type DeckTab
 export fn cardBarShown(tab) -> shown {
   role: card 바(오른쪽 카드 목록)가 보이는가 (사용자 결정 2026-10-02) — 탭의 cardBar(사용자가 토글한 값)가 있으면 그것, 없으면 multi 덱일 때만 (single 은 숨김 — card 수가 아니라 상태). 덱의 cardBar 는 워크스페이스 저장에 실린다
@@ -35,6 +35,9 @@ export fn cardLabel(tab) -> label {
 }
 export fn tabTitle(tab) -> title {
   role: 그룹 탭의 제목 — 덱 탭은 refreshDeckTitle 이 맞춘 name, single card 는 deckName ?? cardLabel. 탭바·모바일 탭 줄이 쓴다
+}
+export fn tabCloseRequested(tab) -> bool {
+  role: 그룹 탭 제목을 닫기 요청 꾸밈(흐린 이탤릭·취소선, base.css .close-requested)으로 그리는가 — 덱의 card 가 모두 closeRequested (ticket card-close-request-style)
 }
 export fn cardsOf(tab) -> Card[] {
   role: 덱의 card 들 — 덱 탭은 카드 목록, single card 는 자기 하나, 고정 탭은 없음

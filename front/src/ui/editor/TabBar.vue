@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { cardBarShown, cardsOf, isHtml, isMarkdown, isPdf, reloadPreview, tabTitle } from '../../model/editors';
+import { cardBarShown, cardsOf, isHtml, isMarkdown, isPdf, reloadPreview, tabCloseRequested, tabTitle } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
 import { DND_EDITOR, deferOpenUntilMirror, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
@@ -401,7 +401,7 @@ function onForeignDrop(e: DragEvent) {
           @click.stop
           @dblclick.stop
         />
-        <span v-else class="tab-label">{{ tabTitle(tab) }}</span>
+        <span v-else class="tab-label" :class="{ 'close-requested': tabCloseRequested(tab) }">{{ tabTitle(tab) }}</span>
         <!-- 플러그인 뷰의 상태 배지 (ctx.setBadge, ticket plugin-views) — 덱은 card 의 것을 모아 (ticket agent-plugin-card) -->
         <span v-if="badgeOf(tab)" class="tab-badge">{{ badgeOf(tab) }}</span>
         <!-- 상태 점 요약 (ticket agent-hooks-status): 탭 자신 + 카드들의 노랑/초록, 바닥 신호(벨·활동)는 터미널 탭 자신 것만 -->

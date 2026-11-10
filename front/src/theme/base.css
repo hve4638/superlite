@@ -120,3 +120,15 @@ input, textarea {
   vertical-align: middle;
   animation: codicon-spin 1.25s steps(30) infinite;
 }
+
+/* 닫기 요청을 받은 card 이름 (ticket card-close-request-style) — 이름 앞 [D] 대신. 탭 제목·카드 목록·Sessions 보기가 쓴다.
+   WHY: 반투명 글자색이 아니라 opacity 로 흐린다 — 반투명 색이면 취소선이 글자와 겹친 곳이 두 번 칠해져 선만 밝게 보인다 (사용자 지적 2026-11-10).
+   이름 바로 앞의 아이콘도 같은 값으로 흐린다 — codicon·파일 아이콘·플러그인 아이콘 등 종류를 가리지 않는다 */
+.close-requested {
+  opacity: 0.5;
+  font-style: italic;
+  text-decoration: line-through;
+}
+:has(+ .close-requested) {
+  opacity: 0.5;
+}

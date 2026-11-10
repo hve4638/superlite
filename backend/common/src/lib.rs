@@ -115,10 +115,15 @@ fn ipc_path(build: &str) -> PathBuf {
 /// 상태 보관소(statestore) IPC 주소 — 본 데몬과 달리 빌드로 갈리지 않는 채널별 고정 주소다 (ticket card-ledger-daemon,
 /// 사용자 결정 2026-09-30). 옛·새 빌드의 본 데몬이 모두 이 하나에 붙는다. 이름은 SLUG 가 아니라 TMUX_SERVER 에서 파생한다 —
 /// 채널 미지정 빌드(워커 데모·테스트)의 SLUG 는 stable 과 같아 데모가 사용자의 보관소에 붙기 때문이다. unix 는 ipc_dir 밑
-/// `statestore-<TMUX_SERVER>.sock` (SUPERLITE_SOCK 우회면 그 폴더 — 격리 인스턴스는 보관소도 격리된다), Windows 는 named pipe
+/// `statestore-<TMUX_SERVER>.sock` (SUPERLITE_SOCK 우회면 beside_sock — 격리 인스턴스는 보관소도 격리된다), Windows 는 named pipe
 pub fn statestore_path() -> PathBuf {
     #[cfg(unix)]
-    return ipc_dir().join(format!("statestore-{TMUX_SERVER}.sock"));
+    {
+        if let Ok(p) = std::env::var("SUPERLITE_SOCK") {
+            return beside_sock(&p, "sock");
+        }
+        ipc_dir().join(format!("statestore-{TMUX_SERVER}.sock"))
+    }
     #[cfg(windows)]
     {
         // 우회는 파이프 이름이다 — 그 이름에 접미를 붙여 격리한다
@@ -132,17 +137,14 @@ pub fn statestore_path() -> PathBuf {
 
 /// 상태 보관소의 저장 파일 — unix `$XDG_STATE_HOME|~/.local/state`/<TMUX_SERVER>/statestore.json, Windows
 /// `%LOCALAPPDATA%`/<TMUX_SERVER>/statestore.json. 캐시 폴더가 아닌 이유: 지워도 되는 자료가 아니다. SUPERLITE_SOCK 우회면
-/// 그 소켓 옆 `statestore-<TMUX_SERVER>.json` — 주소가 격리된 인스턴스가 공용 파일을 함께 쓰면 쓰는 쪽이 둘이 된다
+/// beside_sock — 주소가 격리된 인스턴스가 공용 파일을 함께 쓰면 쓰는 쪽이 둘이 된다
 pub fn statestore_file() -> Option<PathBuf> {
     if let Ok(p) = std::env::var("SUPERLITE_SOCK") {
         // Windows 의 우회는 파이프 이름이라 폴더가 없다 — lock_path 처럼 평탄화해 %TEMP% 밑에 둔다
         #[cfg(windows)]
         return Some(std::env::temp_dir().join(format!("superlite-{}-statestore.json", p.replace(['\\', '/', ':'], "_"))));
         #[cfg(unix)]
-        {
-            let dir = PathBuf::from(p).parent().map(Path::to_path_buf).unwrap_or_else(|| PathBuf::from("."));
-            return Some(dir.join(format!("statestore-{TMUX_SERVER}.json")));
-        }
+        return Some(beside_sock(&p, "json"));
     }
     #[cfg(windows)]
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -151,6 +153,17 @@ pub fn statestore_file() -> Option<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")));
     Some(base?.join(TMUX_SERVER).join("statestore.json"))
+}
+
+/// SUPERLITE_SOCK 우회의 보관소 소켓·파일 — 그 소켓 옆 `statestore-<소켓 이름 줄기>.<ext>` (데모는 `statestore-daemon.sock`).
+/// WHY: 폴더 이름이 든 TMUX_SERVER 를 넣으면 긴 워크트리의 데모 경로가 unix 소켓 한도(107자)를 넘어 보관소가 뜨지 않았다
+///      (ticket demo-statestore-long-socket-path). 소켓 이름에서 따면 경로가 우회 소켓보다 11자만 길고, 같은 폴더(/tmp 등)의
+///      우회 인스턴스끼리도 갈린다. 접두를 statestore 로 둔다 — daemon 으로 시작하면 clean_other_builds 가 락을 남의 빌드로 본다
+#[cfg(unix)]
+fn beside_sock(sock: &str, ext: &str) -> PathBuf {
+    let p = Path::new(sock);
+    let stem = p.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default();
+    p.with_file_name(format!("statestore-{stem}.{ext}"))
 }
 
 /// 데몬 단독 보장용 락 파일 경로 — IPC 주소에서 파생해 SUPERLITE_SOCK 우회가 락에도
@@ -395,6 +408,19 @@ mod tests {
         std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
         assert!(demo_verify(&dir).is_err());
         std::fs::remove_dir_all(&t).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn statestore_beside_sock_fits_demo() {
+        // 데모 폴더 이름은 relay 가 `<20자>-<번호>` 로 자른다 — 폴더 이름이 아무리 길어도 이 길이를 넘지 않는다
+        let sock = format!("/tmp/superlite-demo/{}-999/{DEMO_DAEMON_SOCK}", "x".repeat(20));
+        let s = beside_sock(&sock, "sock");
+        assert_eq!(s.file_name().unwrap(), "statestore-daemon.sock");
+        assert_eq!(s.parent(), Path::new(&sock).parent());
+        assert!(s.as_os_str().len() < 107, "{}", s.display());
+        assert_eq!(lock_path(&s).file_name().unwrap(), "statestore-daemon.lock", "clean_other_builds 의 daemon* 락과 겹치지 않는다");
+        assert_eq!(beside_sock("/tmp/a.sock", "json"), Path::new("/tmp/statestore-a.json"), "같은 폴더의 우회 인스턴스끼리 갈린다");
     }
 
     #[cfg(target_os = "linux")]

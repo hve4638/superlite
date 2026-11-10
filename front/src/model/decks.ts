@@ -81,6 +81,8 @@ export function createDecks(
   let loading: Promise<void> | null = null;
   /** snapshot 을 받는 동안 온 알림 — 받은 뒤 rev 로 걸러 적용한다 */
   let queued: StoreEvent[] = [];
+  /** 보관소에 닿지 못했다는 알림을 이미 띄웠다 — 다시 받기에 성공할 때까지 되풀이하지 않는다 */
+  let unreachableShown = false;
   function load(): Promise<void> {
     if (!backend.storeSnapshot) return Promise.resolve();
     loading ??= (async () => {
@@ -93,8 +95,15 @@ export function createDecks(
         store.live = true;
         sentOpen = null;
         pushOpen();
+        unreachableShown = false;
       } catch (e) {
         console.warn(`storeSnapshot 실패: ${errText(e)}`);
+        // WHY: 콘솔에만 남기면 터미널이 멀쩡히 열려 보여 보관소 없이 도는 줄 모른다 — 새로 고친 뒤에야 탭이 사라진다
+        //      (ticket demo-statestore-long-socket-path, 사용자 결정 2026-11-09)
+        if (!unreachableShown) {
+          unreachableShown = true;
+          notify('error', `State store unreachable — terminals and cards will not be restored after reload: ${errText(e)}`);
+        }
       } finally {
         loading = null;
       }
@@ -268,6 +277,7 @@ export function createDecks(
     for (const c of p.tab.cards.tabs) {
       const sc = store.cards.get(sidOf(c) ?? '');
       if (sc && sc.deck === key && (c.label ?? null) !== (sc.name ?? null)) c.label = sc.name ?? null;
+      if (sc && sc.deck === key && sc.closeRequested === true && c.closeRequested !== true) c.closeRequested = true;
     }
     editorsM.refreshDeckTitle(p.tab);
     if (p.tab.cards.tabs.length === 0) editorsM.closeTab(p.groupId, p.tab.id, true);
@@ -745,9 +755,22 @@ export function createDecks(
     editorsM.renameCard(groupId, host.id, cardId, name);
   }
 
+  /** 닫기 요청 표시 (ticket card-close-request-style, 와이어 v53) — 보존 card 는 보관소로(모든 창·새로고침에 남는다), 비보존은 이 자리만.
+   *  켜기만 한다 — 거부해도 남는다 (사용자 결정 2026-09-13·10-15) */
+  async function markCloseRequested(groupId: number, hostTabId: string, cardId: string): Promise<void> {
+    const host = editorsM.hostOf(hostTabId, groupId)?.tab;
+    const c = host ? cardsOf(host).find((x) => x.id === cardId) : undefined;
+    if (!c) return;
+    c.closeRequested = true;
+    const sid = sidOf(c);
+    if (store.live && sid !== undefined && store.cards.has(sid)) {
+      await backend.storeCardUpdate!(sid, { closeRequested: true }).catch((e: unknown) => console.warn(`닫기 요청 표시 실패: ${errText(e)}`));
+    }
+  }
+
   return {
     store, load, places, sidOf, preserved, removeCard, closeDeck, openDeck, updatePluginDesc, sharedFor, replaceCard, endStaged,
-    deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard,
+    deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard, markCloseRequested,
   };
 }
 
