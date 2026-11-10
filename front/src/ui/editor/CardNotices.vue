@@ -5,7 +5,7 @@ import { useSessionScope } from './sessionScope';
 import { pluginCardNotices, pluginCardNoticesCollapsed, runPluginCardNotice, setPluginCardNoticesCollapsed } from '../../model/pluginViews';
 import { focusTerminal } from './terminalHost';
 
-// 카드 알림 센터 (ticket card-notification-center) — 카드 본문 우측 상단. 알림이 있으면 펼친 목록, 접으면 대기 수 배지가
+// 카드 알림 센터 (ticket card-notification-center) — 카드 본문 우측 상단 (자리는 CardCorner 가 잡는다). 알림이 있으면 펼친 목록, 접으면 대기 수 배지가
 // 붙은 동그란 아이콘만. 알림이 없으면 아무것도 그리지 않는다. 항목의 버튼·x 는 model 의 runCardNotice 로 가고 뒤에
 // 터미널로 포커스를 돌려준다 (종전 닫기 요청 상자의 거절과 같다 — 삭제로 세션이 죽으면 focus 는 무동작).
 // term 은 터미널 카드(모델 terminal.ts), card 는 플러그인 뷰 탭·카드 id(모델 pluginViews — ticket plugin-views) — 둘 중 하나
@@ -64,10 +64,6 @@ function close(n: CardNotice): void {
 
 <style scoped>
 .card-notices {
-  position: absolute;
-  top: 12px;
-  right: 16px;
-  z-index: 5;
   width: 260px;
   display: flex;
   flex-direction: column;

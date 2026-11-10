@@ -6,11 +6,13 @@ import { envAsk } from '../model/pluginEnv';
 import { runSearch, clearSearch, collapseAllResults } from '../model/search';
 import { refreshHosts } from '../model/remote';
 import { refreshSshPasswords } from '../model/sshPasswords';
-import { collapseAll, refreshTree } from '../model/files';
+import { collapseAll } from '../model/files';
+import { refreshExplorer } from '../model/watch';
 import { activeSessionEmpty } from '../model/sessions';
 import { createTerminal, refreshTerminals } from '../model/terminal';
 import { openSshConfig, openTmuxConf } from '../model/configfiles';
 import { loadPlugins } from '../model/plugin';
+import { loadMarket } from '../model/pluginSources';
 import { openSettings, setFocusHold } from '../model/editors';
 import SideBarTitle from './SideBarTitle.vue';
 import ExplorerView from './views/ExplorerView.vue';
@@ -64,7 +66,7 @@ const ACTIONS: Record<string, { icon: string; label: string; run: () => void }[]
   explorer: [
     { icon: 'codicon-new-file', label: 'New File...', run: () => viewRef.value?.newFile?.() },
     { icon: 'codicon-new-folder', label: 'New Folder...', run: () => viewRef.value?.newFolder?.() },
-    { icon: 'codicon-refresh', label: 'Refresh Explorer', run: () => void refreshTree() },
+    { icon: 'codicon-refresh', label: 'Refresh Explorer', run: () => void refreshExplorer() },
     { icon: 'codicon-collapse-all', label: 'Collapse Folders in Explorer', run: collapseAll },
   ],
   search: [
@@ -85,7 +87,7 @@ const ACTIONS: Record<string, { icon: string; label: string; run: () => void }[]
     { icon: 'codicon-refresh', label: 'Refresh', run: () => void refreshSshPasswords() },
   ],
   plugins: [
-    { icon: 'codicon-refresh', label: 'Reload Plugins', run: () => void loadPlugins() },
+    { icon: 'codicon-refresh', label: 'Reload Plugins', run: () => { void loadMarket(true); void loadPlugins(); } }, // 목록도 캐시를 건너뛰고 새로 읽는다
     { icon: 'codicon-settings-gear', label: 'Plugin Settings (Dev Folders)', run: openSettings },
   ],
 };

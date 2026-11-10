@@ -28,8 +28,9 @@ let inFlight = false;
 async function poll(): Promise<void> {
   const backend = activeSessionCtx()?.backend;
   const { cpu, mem, disk } = settings.statusBar;
-  // 다 끄면 묻지 않는다. CPU 만 꺼도 다시 켰을 때 바로 평균을 내도록 나머지가 켜져 있는 동안은 계속 쌓는다
-  if (!(cpu || mem || disk) || !backend?.systemStats || sessionLocation().kind === 'none' || !connection.ok || connection.stage !== null) {
+  // 다 끄면 묻지 않는다. CPU 만 꺼도 다시 켰을 때 바로 평균을 내도록 나머지가 켜져 있는 동안은 계속 쌓는다.
+  // Minimal 세션(와이어 v54)은 원격 명령을 주기적으로 돌려야 해 데몬이 지원하지 않는다 — 묻지 않는다
+  if (!(cpu || mem || disk) || !backend?.systemStats || sessionLocation().kind === 'none' || !connection.ok || connection.stage !== null || connection.mode === 'minimal') {
     stats.value = null;
     return;
   }

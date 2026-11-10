@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import CardNotices from './CardNotices.vue';
 import { useSessionScope } from './sessionScope';
 import { TERMINAL_BACKGROUND, attachTerminal, fitTerminal, focusTerminal } from './terminalHost';
 
@@ -62,8 +61,6 @@ onBeforeUnmount(() => {
   <!-- 브라우저·웹뷰 기본 컨텍스트 메뉴 차단 (사용자 지시 2026-09-09) — 우클릭은 xterm 에 그대로 간다 -->
   <div class="terminal-wrap">
     <div ref="host" class="terminal-view" :style="{ background: TERMINAL_BACKGROUND }" @contextmenu.prevent />
-    <!-- 카드 알림 센터 (ticket card-notification-center) — 닫기 요청 등 이 카드에 걸린 알림, 우측 상단 -->
-    <CardNotices :term="term" />
   </div>
 </template>
 

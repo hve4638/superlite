@@ -58,6 +58,12 @@ fn program() {
 fn spawn_term() {
   role: PTY 생성 + 전용 리더 스레드. 프로그램은 program() — tmux 세션에 붙었으면 첫 출력 전에 termTmux{term,id,name}, tmux 대체면 termTmux{term,error} 를 sink 로 보내고 사유 한 줄을 daemon.log 에도 남긴다 (plain 터미널은 프론트 저장에 실리지 않아 재실행 뒤 되짚을 흔적이 이것뿐, ticket term-restore-observe) (와이어 v17). — 출력은 UTF-8 경계 분할로 termData 푸시(id·sink 는 Route 에서 매번 읽음), 셸 자연 종료 시 자기 정리(소속 맵도 Route 기준 — adopt 로 옮겨졌으면 그쪽에서 빠진다). 자연 종료 termExit 에는 exit code 를 싣는다 (spawn 실패·dispose 경유는 code 없음). 셸 기본값은 $SHELL(unix) / COMSPEC(Windows). 환경변수 SUPERLITE_SOCK(이 데몬의 socket_path — common 의 우회 변수와 같은 이름이라 셸 안의 심·백엔드가 격리 인스턴스 포함 이 데몬에 붙는다)·SUPERLITE_SESSION(세션 id, 익명은 생략)을 주입한다 (와이어 v9) — 셸 심이 이 데몬·세션을 찾는 좌표, 원격에서는 원격 데몬 소켓. GIT_CONFIG_*(credential.helper 에 이 데몬 실행 파일의 helper 모드를 덧붙임)도 주입한다 (와이어 v18) — 터미널의 git 이 그 머신의 helper 로 못 채운 인증은 앱 대화상자로 가고, 성공 store·실패 erase 도 받는다 (VS Code git.terminalAuthentication 대응). 대상 세션은 요청자 tty 로 데몬이 해석하므로(main.rs resolve_requester) 세션 id 환경변수가 낡아도 된다. Term 은 tty·tmux_id 를 들어 그 대조에 쓴다. 쓰기 스레드는 셸에 쓴 몫을 termInputAck(UTF-16 단위 — 프론트 data.length 와 일치)로 통지한다 — 프론트 입력 배압 창의 반쪽. reader 가 끝나면 termExit 뒤 store::term_ended 로 상태 보관소와 tmux 를 맞춘다 (와이어 v34 — 셸이 스스로 끝난 터미널 card 의 'exited')
 }
+export fn spawn_cmd(id, cols, rows, cmd, terms, sink) {
+  role: Minimal 데몬 (와이어 v54) — 호출자가 만든 명령(이 PC 의 ssh)을 PTY 에서 그대로 띄운다. tmux·상태 보관소와 엮지 않는다(spawn_pty 에 at 없음). ssh 가 255(접속 실패·끊김)로 끝나면 사유 한 줄을 내고 code 없는 termExit 로 탭을 남긴다
+}
+fn spawn_pty() {
+  role: spawn_term·spawn_cmd 공통 — 열린 PTY 위에 Program 을 띄우고 입출력 스레드를 붙인다. at(데몬 본체의 root·attach)이 있을 때만 tmux 대체 로그와 store::term_ended
+}
 fn kill_term() {
   role: 터미널 정리를 전용 스레드로 (read 루프를 안 막고 좀비를 안 남긴다). tmux 클라이언트는 detach-client 로 clean detach 하고 wait_client_gone 으로 서버가 detach 를 끝낼 때까지 기다린 뒤에야 master 를 닫는다 — SIGHUP·master 급종료는 그 pane(셸)까지 죽인다 (실측 2026-09-07). plain 은 SIGHUP(unix)/TerminateProcess(Windows)
 }

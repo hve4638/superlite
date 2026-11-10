@@ -147,6 +147,7 @@ export async function selectTmuxProfile(name: string): Promise<void> {
  *  attach 직후 active 프로필을 밀어 넣는다 */
 async function applyTmuxConf(content: string): Promise<void> {
   for (const c of allSessionCtxs()) {
+    if (c.watch.connection.mode === 'minimal') continue; // tmux 가 없다 (와이어 v54)
     const msg = await c.backend.applyTmuxConf?.(content).catch((e) => errText(e));
     if (msg) notify('warning', `tmux.conf: ${msg}`);
   }

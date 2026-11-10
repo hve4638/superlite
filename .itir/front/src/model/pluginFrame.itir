@@ -11,5 +11,5 @@ fn themeCss() -> String {
   role: 창의 CSS 사용자 변수(계산값)와 color-scheme — 다르면 Chrome 이 다른 출처 iframe 을 불투명 배경으로 칠한다. 한 번 계산해 둔다
 }
 export class PluginFrame {
-  role: iframe 하나 — ready(activate·mount 끝, 실패면 거부), gone(사라짐), stop(deactivate·unmount 를 최대 1초 기다린 뒤 지운다 — 잇기 전이거나 DOM 에서 빠졌으면 바로)
+  role: iframe 하나 — ready(activate·mount 끝, 실패면 거부), gone(사라짐), stop(deactivate·unmount 를 최대 1초 기다린 뒤 지운다 — 잇기 전이거나 DOM 에서 빠졌으면 바로). 생성 때 floatMax 를 주면 떠 있는 창 (ticket plugin-card-hover-popup): init 의 float 로 부트가 mousedown 기본 동작을 capture 단계에서 막아 누름이 키보드 포커스를 옮기지 않고(click 은 그대로 — Chromium 실측 2026-11-09), 루트를 내용 크기(max-content, 너비 상한 floatMax — setFloatMax 로 바꾼다)로 두고 크기가 바뀌면 size{w, h} → FrameSpec.onSize. 눌러 4px 넘게 끌면 부트가 끌기 시작에 drag{x, y, sx, sy}(문서 좌표) 한 번·놓으면 drop 을 보내고 끈 누름의 click 을 플러그인에 보내지 않는다 — 창은 iframe 자리를 더해 FrameSpec.onDrag(창 좌표, from)·onDrop. 그 사이의 움직임은 창이 깐 막이 받는다 — 부트는 포인터를 잡지 않는다 (잡으면 실제 마우스의 움직임이 옮겨 가는 iframe 기준 좌표로 와서 되먹임된다, ticket floats-drag-jitter). 커서가 문서에 들어오고 나가면 hover{on} → onHover (창은 출처 없는 iframe 위의 커서를 :hover 로 알 수 없다) (ticket card-corner-placement)
 }

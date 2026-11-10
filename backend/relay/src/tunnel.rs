@@ -79,6 +79,8 @@ pub struct Failure {
     pub interactive: bool,
     /// 망이 돌아와 멈춘 시도를 접었다 — 실패가 아니라 곧바로 다시 합류할 일이다
     pub restart: bool,
+    /// 헬퍼를 원격에 둘 수 없었다 (와이어 v54, ssh::HELPER_FAIL) — 프런트가 Minimal 로 열지 묻는다
+    pub helper: bool,
 }
 
 struct Attempt {
@@ -136,7 +138,7 @@ impl Join {
         match self.rx.recv().await {
             Some(ev) => ev,
             // 시도 태스크가 소식 없이 사라졌다 (abort·panic)
-            None => Event::Done(Err(Failure { reason: "접속 시도가 중단됐다".into(), auth: false, interactive: true, restart: false })),
+            None => Event::Done(Err(Failure { reason: "접속 시도가 중단됐다".into(), auth: false, interactive: true, restart: false, helper: false })),
         }
     }
 
@@ -237,6 +239,13 @@ pub fn join(host: &str, interactive: bool) -> Join {
 
 /// 창 없이 통로 얻기 — 플러그인 조회·포워드. 물을 수 없으므로 기억한 비밀번호나 키로만 열린다
 pub async fn get(host: &str) -> Result<Arc<Tunnel>, String> {
+    // Minimal 로 둔 원격 머신에는 새 통로를 열지 않는다 — 통로는 헬퍼를 올린다 (와이어 v54, ticket remote-mode-shell). Full 로 연 세션의
+    // 통로가 이미 있거나 열리는 중이면 그대로 쓴다 (열린 세션은 연 때의 모드를 유지한다)
+    let live = matches!(TUNNELS.lock().unwrap().get(host).map(|h| &h.slot), Some(Slot::Up(t)) if !t.client.is_closed())
+        || matches!(TUNNELS.lock().unwrap().get(host).map(|h| &h.slot), Some(Slot::Connecting(_)));
+    if !live && ssh::connect_mode(host) == "minimal" {
+        return Err("Minimal 로 접속하는 원격 머신에는 헬퍼를 올리지 않는다".into());
+    }
     let mut j = join(host, false);
     loop {
         if let Event::Done(r) = j.next().await {
@@ -246,7 +255,7 @@ pub async fn get(host: &str) -> Result<Arc<Tunnel>, String> {
 }
 
 /// ssh 의 인증 거부 문구 — OpenSSH 는 이 문구를 번역하지 않는다. 원격 셸의 "Permission denied"(noexec 홈 등)와 가르려고 괄호까지 본다
-fn is_auth_failure(reason: &str) -> bool {
+pub(crate) fn is_auth_failure(reason: &str) -> bool {
     reason.contains("Permission denied (") || reason.contains("Host key verification failed") || reason.contains("Too many authentication failures")
 }
 
@@ -362,9 +371,12 @@ async fn run_attempt(host: String, attempt: Arc<Attempt>, mut replies: mpsc::Unb
                 }
             }
             Err(match stop {
-                Stop::Failed(reason) => Failure { auth: is_auth_failure(&reason), reason, interactive, restart: false },
-                Stop::Cancelled(reason) => Failure { auth: false, reason, interactive, restart: false },
-                Stop::PathBack => Failure { auth: false, reason: "망이 돌아와 다시 접속한다".into(), interactive, restart: true },
+                Stop::Failed(reason) => match reason.strip_prefix(crate::ssh::HELPER_FAIL) {
+                    Some(r) => Failure { auth: false, reason: r.to_string(), interactive, restart: false, helper: true },
+                    None => Failure { auth: is_auth_failure(&reason), reason, interactive, restart: false, helper: false },
+                },
+                Stop::Cancelled(reason) => Failure { auth: false, reason, interactive, restart: false, helper: false },
+                Stop::PathBack => Failure { auth: false, reason: "망이 돌아와 다시 접속한다".into(), interactive, restart: true, helper: false },
             })
         }
     };

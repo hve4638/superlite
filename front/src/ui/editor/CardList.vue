@@ -507,7 +507,7 @@ function onClose(card: Tab) {
       >
         <span v-if="row.item.kind === 'terminal'" class="codicon codicon-terminal card-icon" />
         <span v-else-if="row.item.kind === 'folder'" class="codicon codicon-folder card-icon" />
-        <span v-else-if="row.item.kind === 'plugin'" class="codicon card-icon" :class="`codicon-${row.item.icon ?? 'extensions'}`" />
+        <span v-else-if="row.item.kind === 'plugin'" class="codicon card-icon" :class="`codicon-${row.item.icon ?? 'package'}`" />
         <FileIcon v-else :name="iconName(row.item)" />
         <InlineNameInput
           v-if="renaming === row.item.id"

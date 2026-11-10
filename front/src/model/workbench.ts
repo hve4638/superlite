@@ -29,6 +29,8 @@ export interface ContextMenuItem {
   run?: () => void;
   /** 색 견본 한 줄 — label 대신 네모 칸들을 그린다. 누르면 그 run 뒤 메뉴가 닫힌다 (ticket sticky-memo 메모 색) */
   swatches?: { color: string; title: string; checked?: boolean; run: () => void }[];
+  /** 하위 메뉴 — 마우스를 올리거나 누르면 옆에 펼친다 (한 단계만). 이 항목의 run 은 쓰지 않는다 */
+  submenu?: ContextMenuItem[];
 }
 
 /**

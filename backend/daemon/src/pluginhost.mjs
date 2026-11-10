@@ -286,11 +286,71 @@ function createApi(p) {
 
 // ---- 켜기
 
+// depends 항목 "id" 또는 "id<범위>" — 프론트 front/src/model/pluginVersion.ts 의 parseDep·satisfies 사본이다 (npm semver 범위의 부분집합:
+// ^ ~ >= > <= < = 와 연산자 없는 판, 공백은 AND, prerelease 는 semver 우선순위·npm 규칙). 규칙을 고치면 두 곳을 함께 고친다
+function semver(v) {
+  const m = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/.exec(String(v ?? '').trim());
+  return m ? { nums: [Number(m[1]), Number(m[2]), Number(m[3])], pre: m[4] ? m[4].split('.') : [] } : null;
+}
+function compareSemver(a, b) {
+  for (let i = 0; i < 3; i++) if (a.nums[i] !== b.nums[i]) return a.nums[i] - b.nums[i];
+  if (a.pre.length === 0 || b.pre.length === 0) return b.pre.length - a.pre.length;
+  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
+    const x = a.pre[i];
+    const y = b.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const nx = /^\d+$/.test(x);
+    const ny = /^\d+$/.test(y);
+    if (nx && ny && Number(x) !== Number(y)) return Number(x) - Number(y);
+    if (nx !== ny) return nx ? -1 : 1;
+    if (!nx && x !== y) return x < y ? -1 : 1;
+  }
+  return 0;
+}
+function comparators(range) {
+  const out = [];
+  for (const tok of range.trim().split(/\s+/).filter(Boolean)) {
+    const m = /^(\^|~|>=|<=|>|<|=)?(.*)$/.exec(tok);
+    const v = m ? semver(m[2]) : null;
+    if (m === null || v === null) return null;
+    const op = m[1] ?? '=';
+    if (op === '^' || op === '~') {
+      const [a, b, c] = v.nums;
+      const hi = op === '~' ? [a, b + 1, 0] : a > 0 ? [a + 1, 0, 0] : b > 0 ? [0, b + 1, 0] : [0, 0, c + 1];
+      out.push({ op: '>=', v }, { op: '<', v: { nums: hi, pre: ['0'] } });
+    } else out.push({ op, v });
+  }
+  return out;
+}
+function parseDep(s) {
+  const m = /^\s*([A-Za-z0-9][A-Za-z0-9._-]*)(.*)$/.exec(String(s));
+  if (m === null) return null;
+  const rest = m[2].trim();
+  if (rest !== '' && /^[0-9v]/.test(rest) && !/^\s/.test(m[2])) return null;
+  if (comparators(rest) === null) return null;
+  return { id: m[1], range: rest.split(/\s+/).filter(Boolean).join(' ') };
+}
+function satisfies(version, range) {
+  const cs = comparators(range);
+  const v = semver(version);
+  if (cs === null || v === null) return false;
+  if (v.pre.length > 0 && !cs.some((c) => c.v.pre.length > 0 && c.v.nums.every((n, i) => n === v.nums[i]))) return false;
+  return cs.every(({ op, v: w }) => {
+    const d = compareSemver(v, w);
+    return op === '<' ? d < 0 : op === '<=' ? d <= 0 : op === '>' ? d > 0 : op === '>=' ? d >= 0 : d === 0;
+  });
+}
+
 async function activate(p) {
   try {
-    for (const dep of p.manifest.depends ?? []) {
+    for (const raw of p.manifest.depends ?? []) {
+      const parsed = parseDep(raw);
+      if (parsed === null) throw new Error(`invalid depends entry "${raw}"`);
+      const { id: dep, range } = parsed;
       const d = plugins.get(dep);
       if (d === undefined) throw new Error(`depends on "${dep}" which is not a main on this machine`);
+      if (range !== '' && !satisfies(d.manifest.version, range)) throw new Error(`depends on "${dep}" ${range} (installed ${d.manifest.version})`);
       await ensureActive(d);
       if (d.status !== 'active') throw new Error(`depends on "${dep}" which failed: ${d.error ?? d.status}`);
     }

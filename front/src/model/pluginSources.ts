@@ -1,8 +1,8 @@
 // 플러그인 출처 (ticket plugin-github-install, plugin-local-source-install, plugin-remote-source-install) — Plugins 뷰 검색과 외부 출처의
 // 설치·업데이트·새 버전 확인. 출처 하나가 PluginSource 하나다. 지금은 GitHub(`github:`)·로컬 git 저장소(`local:`)·원격 git 저장소(`remote:`) 셋이고, 자체 마켓 같은 출처는 relay 에 같은 꼴의
 // 끝점(/plugins/<출처>/lookup·install·update·check, relay source.rs 의 Kind)을 두고 SOURCES 에 하나를 더한다. 설치본의 출처 기록은 relay 가 설치본 안 `.superlite-source.json` 에 적고(GET /plugins 항목의 source),
-// source 칸이 어느 출처인지 가른다.
-// 검색 (사용자 결정 2026-10-06): 설치본과 설치하지 않은 동봉 플러그인은 입력하는 즉시 이름으로 거르고, 출처 조회는 검색어가 그 출처를
+// source 칸이 어느 출처인지 가른다. 마켓플레이스(`market`, ticket plugin-marketplace-source)는 같은 꼴이되 검색어 조회 대신 목록을 통째로 읽는다.
+// 검색 (사용자 결정 2026-10-06): 설치본과 마켓플레이스 목록의 줄은 입력하는 즉시 이름으로 거르고, 출처 조회는 검색어가 그 출처를
 // 명시할 때만(GitHub 은 `github:owner/repo` 또는 github.com URL) 입력이 멈춘 뒤 한 번 한다 — 있는 repo 이고 plugin.json 이 있을
 // 때만 결과가 뜬다. 관련도 순, 검색어와 정확히 맞는 것은 exact. 새 버전 확인은 플러그인 로드 때(relay 가 6시간 간격으로 거른다)와
 // 사용자가 요청할 때만 (사용자 결정 2026-10-05). GitHub 조회는 relay 가 API 없이 한다 (2026-10-06 — 시간당 60회 한도를 피한다)
@@ -13,14 +13,14 @@ import { reactive } from '@vue/reactivity';
 import type { PluginManifest } from '../../../plugin-api';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
-import { activeMachine, bundledUpdateOf, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, replaceWithBundled, typeOf, type BundledRecord, type PluginRecord, type PluginType } from './plugin';
-import { confirm } from './dialog';
+import { activeMachine, copyToRemote, folderName, keyOf, loadPlugins, plugins, reloadMachine, typeOf, type PluginRecord, type PluginType } from './plugin';
 import { readNdjson } from './pluginApps';
 import { confirmPluginEnv, declaredEnv } from './pluginEnv';
 import { binTaken, declaredBin } from './pluginBin';
 import { setMainEnabled } from './pluginMain';
 import { remoteHost, sessions } from './sessions';
-import { versionStep, type VersionStep } from './pluginVersion';
+import { settings } from './settings';
+import { parseDep, satisfies, versionStep, type VersionStep } from './pluginVersion';
 import { showViewlet } from './workbench';
 import { subWindow } from './window';
 
@@ -54,6 +54,8 @@ export interface SourceItem {
   env: string[];
   /** PATH 에 넣을 명령 이름 (pluginBin.declaredBin) — 그 머신의 다른 플러그인이 쓰는 이름이면 설치하지 않는다 (ticket plugin-command-path) */
   bin: string[];
+  /** 설치할 수 없는 사유 — 있으면 행이 사유를 보이고 Install 을 막는다 (마켓플레이스 목록의 어긋남·superlite 판 미달·같은 id 의 다른 설치본) */
+  error?: string;
 }
 
 interface OpResult {
@@ -134,6 +136,7 @@ function relaySource(d: {
   query?(q: string): string;
   keys(g: GitRecord): string[];
   pageUrl(g: GitRecord): string;
+  updateOf?(g: GitRecord): string | null;
 }): PluginSource {
   const path = (op: string): string => `/plugins/${d.id}/${op}`;
   // relay 가 같은 플러그인으로 보는 자리 (source.rs work — 출처·repo(대소문자 무시)·path)
@@ -178,6 +181,7 @@ function relaySource(d: {
     },
     updateOf(rec) {
       const g = rec as GitRecord;
+      if (d.updateOf) return d.updateOf(g);
       return g.latest && g.latest.commit !== g.commit ? g.latest.resolved : null;
     },
     describe(rec) {
@@ -234,7 +238,20 @@ const remote = relaySource({
   pageUrl: () => '',
 });
 
-const SOURCES: PluginSource[] = [github, local, remote];
+/** 마켓플레이스 (ticket plugin-marketplace-source) — 저장소 최상위의 marketplace.json 이 플러그인마다 id·version·path·depends 를 적는다. 검색어로
+ *  조회하지 않고 목록을 통째로 받는다 (loadMarket). 기록의 repo 는 `github:owner/repo`·`local:/저장소`, path 는 id, resolved 는 목록의 version 이고,
+ *  업데이트는 커밋이 아니라 이 version 이 높아졌을 때만이다 — 같은 저장소의 다른 플러그인을 올려도 Update 가 뜨지 않는다 */
+const market = relaySource({
+  id: 'market',
+  label: 'Plugin list', // 화면에서는 마켓플레이스를 따로 내세우지 않는다 (사용자 지시 2026-11-07) — 절 이름은 Available, 태그 없음
+  icon: 'github', // pageUrl 이 GitHub 저장소일 때만 버튼이 뜬다
+  claims: () => false,
+  keys: (g) => [g.path, g.repo],
+  pageUrl: (g) => (g.repo.startsWith('github:') ? `https://github.com/${g.repo.slice('github:'.length)}` : ''),
+  updateOf: (g) => (g.latest && versionStep(g.resolved, g.latest.resolved) === 'upgrade' ? g.latest.resolved : null),
+});
+
+const SOURCES: PluginSource[] = [github, local, remote, market];
 
 export function sourceOf(rec: PluginRecord): PluginSource | null {
   return SOURCES.find((s) => s.id === rec.source?.source) ?? null;
@@ -333,28 +350,6 @@ export async function updatePlugin(rec: PluginRecord): Promise<void> {
   await askNewEnv(name, rec.machine, had, wasOn);
 }
 
-/** 고친 동봉 설치본을 동봉판으로 덮는다 (ticket bundled-plugin-update) — 고친 내용이 사라진다는 확인 뒤. 고치지 않은 설치본은 로드가
- *  자동으로 덮으므로(plugin refreshBundled) 이 길은 고친 것·기록 없는 옛 설치본만 온다 */
-export async function updateBundled(rec: PluginRecord): Promise<void> {
-  const to = bundledUpdateOf(rec);
-  if (to === null) return;
-  const name = folderName(rec);
-  const on = rec.machine !== '' ? ` on ${rec.machine}` : '';
-  const choice = await confirm({
-    message: `Update ${rec.id}${on} to the built-in ${to}?`,
-    detail: `${rec.id} ${rec.version} may have been changed after it was installed. Updating replaces its files with the built-in version, and those changes are lost. Files the plugin created itself are kept.`,
-    confirmLabel: 'Update',
-  });
-  if (choice !== 'confirm') return;
-  await runOp(opKey(name, rec.machine), async (p) => {
-    p(`Updating to ${to}…`);
-    await replaceWithBundled(name, rec.machine);
-    return { id: rec.id, resolved: to };
-  });
-  await reloadAt(rec.machine);
-  notify('info', `Updated ${rec.id}${on} to ${to}.`);
-}
-
 /** Update 뒤 — 새 판이 늘린 env 이름이 있으면 그 main 을 먼저 끄고 묻는다 (사용자 결정 2026-10-23). 받기 전에는 새 매니페스트를 모른다.
  *  Continue 면 업데이트 전 켜짐 상태로 되돌리고, Cancel 이면 꺼 둔다 */
 async function askNewEnv(name: string, machine: string, had: string[], wasOn: boolean): Promise<void> {
@@ -400,6 +395,167 @@ export async function checkSourceUpdates(only?: PluginRecord, machine?: string):
   }
 }
 
+// ---- 마켓플레이스 목록
+
+/** 내장 공식 마켓플레이스 — 설정의 plugins.marketplace 가 비었을 때 */
+const OFFICIAL_MARKETPLACE = 'github:hve4638/superlite-plugins@main';
+
+/** relay GET /plugins/market/list (market.rs Market) */
+interface MarketResponse {
+  name: string;
+  repo: string;
+  commit: string;
+  url: string;
+  /** newer: 이전 판(previous)을 골랐을 때 최신 판을 못 쓰는 사유 — 빈 값이면 최신 판 */
+  plugins: { id: string; version: string; depends: string[]; description: string; url: string; manifest: string; error: string; newer: string }[];
+  /** 캐시에서 준 목록이 다시 읽을 때가 지났는지 (cached=1 일 때만) */
+  stale: boolean;
+}
+
+/** 읽어 온 목록 — 그 저장소의 플러그인 전부. 설치 여부를 반영한 행은 marketItems */
+export const marketList = reactive({ loaded: false, loading: false, items: [] as SourceItem[], error: '' });
+let marketRun = 0;
+/** 지금 marketList 가 보이는 목록의 주소 — 설정이 바뀌면 지난 목록을 버린다 */
+let marketSpec = '';
+
+/** 줄의 depends 버전 범위에 목록의 그 의존 판이 맞지 않을 때의 사유 — 설치해도 그 의존을 올릴 수 없어 플러그인이 error 가 된다.
+ *  목록에 없는 의존은 보지 않는다 */
+function tooLowDepends(depends: string[], m: MarketResponse): string {
+  for (const raw of depends) {
+    const d = parseDep(raw);
+    const have = d && d.range !== '' ? m.plugins.find((q) => q.id === d.id)?.version : undefined;
+    if (d && have !== undefined && !satisfies(have, d.range)) return `Requires ${d.id} ${d.range} (the list has ${have})`;
+  }
+  return '';
+}
+
+function marketItemsOf(spec: string, m: MarketResponse): SourceItem[] {
+  return m.plugins.map((p): SourceItem => {
+    let mf: Partial<PluginManifest> = {};
+    try {
+      mf = JSON.parse(p.manifest) as Partial<PluginManifest>;
+    } catch {
+      // error 칸이 이미 사유를 말한다
+    }
+    const error = p.error || tooLowDepends(p.depends, m);
+    return {
+      source: 'market',
+      id: p.id,
+      version: p.version,
+      title: p.id,
+      detail: [p.newer, p.description, p.depends.length > 0 ? `Requires ${p.depends.join(', ')}` : ''].filter(Boolean).join(' · '),
+      url: p.url || m.url, // 다른 저장소를 가리키는 줄이면 그 저장소 페이지
+      src: `${spec}#${p.id}`,
+      place: `market:${m.repo.toLowerCase()}:${p.id}`,
+      revision: m.commit,
+      type: typeOf(mf as PluginManifest),
+      env: declaredEnv(mf),
+      bin: declaredBin(mf),
+      ...(error !== '' ? { error } : {}),
+    };
+  });
+}
+
+/** 목록을 읽는다 — Plugins 뷰를 열 때, 이미 읽은 뒤의 플러그인 재로드 때, 의존을 찾을 때. 앱 시작만으로는 읽지 않는다. 먼저 relay 의 캐시를
+ *  받아 보이고(cached=1), 다시 읽을 때가 지났으면(stale — github 6시간, local 매번) 저장소에서 새로 읽는다. 읽는 동안·실패해도 지난 목록을
+ *  그대로 보인다 (사용자 지시 2026-11-07). force 는 캐시를 건너뛴다 (Reload Plugins) */
+export async function loadMarket(force = false): Promise<void> {
+  const spec = settings.plugins.marketplace.trim() || OFFICIAL_MARKETPLACE;
+  if (spec !== marketSpec) {
+    marketSpec = spec;
+    Object.assign(marketList, { loaded: false, items: [], error: '' });
+  }
+  const get = async (cached: boolean): Promise<MarketResponse | null> => {
+    const url = backendApiUrl('/plugins/market/list', cached ? { src: spec, cached: '1' } : { src: spec });
+    if (url === null) return null;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
+    return (await res.json()) as MarketResponse;
+  };
+  const run = ++marketRun;
+  marketList.loading = true;
+  try {
+    for (const cached of force ? [false] : [true, false]) {
+      const m = await get(cached);
+      if (m === null || run !== marketRun) return;
+      Object.assign(marketList, { loaded: true, items: marketItemsOf(spec, m), error: '' });
+      if (!m.stale) return; // 캐시가 아직 새것이거나 방금 저장소에서 읽었다
+    }
+  } catch (e) {
+    if (run === marketRun) Object.assign(marketList, { loaded: true, error: errText(e) }); // 지난 목록은 남긴다 — 절의 안내는 행이 없을 때만 보인다
+  } finally {
+    if (run === marketRun) marketList.loading = false;
+  }
+}
+
+/** Available 절의 행 — 설치할 머신에 마켓플레이스 설치본이 있으면 빼고(위 절의 설치본 행이 말한다), 다른 출처의 같은 id 가 있으면 먼저 제거하라는
+ *  사유를 붙인다 (사용자 결정 2026-11-06 — 한 머신에 id 하나, 이미 설치된 쪽을 유지하고 자동으로 덮지 않는다) */
+export function marketItems(): SourceItem[] {
+  const out: SourceItem[] = [];
+  for (const item of marketList.items) {
+    const rec = plugins.list.find((r) => r.id === item.id && r.machine === installHostOf(item));
+    if (rec === undefined) out.push(item);
+    else if (rec.source?.source !== 'market') {
+      const from = sourceOf(rec)?.label ?? (rec.dev ? 'a dev folder' : 'the plugins folder');
+      out.push({ ...item, error: item.error ?? `Installed from ${from}. Uninstall it first to install this one.` });
+    }
+  }
+  return out;
+}
+
+/** depends 의 버전 범위에 맞지 않는 목록 설치본을 목록의 판으로 올린다 (plugin.installMissingDepends) — 목록의 판이 더 높고 모든 범위에 맞을 때만(아니면
+ *  올려도 모자라 로드마다 다시 받게 된다). 무언가 바뀌었으면 true */
+export async function updateMarketDepends(deps: { id: string; name: string; version: string; ranges: string[] }[], host: string): Promise<boolean> {
+  if (!marketList.loaded) await loadMarket();
+  const on = host !== '' ? ` on ${host}` : '';
+  let any = false;
+  for (const d of deps) {
+    const item = marketList.items.find((i) => i.id === d.id && i.error === undefined);
+    if (item === undefined || versionStep(d.version, item.version) !== 'upgrade' || !d.ranges.every((r) => satisfies(item.version, r))) continue;
+    try {
+      const r = await market.update(d.name, host, () => {});
+      if (r.unchanged) continue;
+      notify('info', `Updated plugin dependency ${d.id} to ${r.resolved}${on}.`);
+      any = true;
+    } catch (e) {
+      notify('warning', `Failed to update plugin dependency "${d.id}"${on}: ${errText(e)}`);
+      return any;
+    }
+  }
+  return any;
+}
+
+/** 의존 설치에서 거절한 env 확인 — 이 창에서 로드마다 다시 묻지 않는다 */
+const declinedDepends = new Set<string>();
+
+/** 없는 의존을 마켓플레이스 목록에서 찾아 그 머신에 설치 (plugin.installMissingDepends). 사유가 있는 줄은 건너뛰고(그대로 두면
+ *  로더가 Errors 로 보인다), 실패는 경고 한 건. 무언가 설치했으면 true */
+export async function installMarketDepends(missing: string[], host: string): Promise<boolean> {
+  if (missing.length === 0) return false;
+  if (!marketList.loaded) await loadMarket();
+  const on = host !== '' ? ` on ${host}` : '';
+  let any = false;
+  for (const item of marketList.items) {
+    const key = `${host} ${item.id} ${item.version}`;
+    if (!missing.includes(item.id) || item.error !== undefined || declinedDepends.has(key)) continue;
+    try {
+      const taken = binTaken(plugins.list, item.id, item.bin, host);
+      if (taken !== null) throw new Error(taken);
+      if (!(await confirmPluginEnv(item.id, item.env))) {
+        declinedDepends.add(key);
+        continue;
+      }
+      await market.install(item, host, () => {});
+      notify('info', `Installed plugin dependency ${item.id} (${item.version})${on}.`);
+      any = true;
+    } catch (e) {
+      notify('warning', `Failed to install plugin dependency "${item.id}"${on}: ${errText(e)}`);
+      return any;
+    }
+  }
+  return any;
+}
+
 // ---- 검색
 
 /** 출처 조회 상태 — query 는 조회 대상 검색어, label 은 묻는 출처, pending 은 입력 대기·조회 중, error 는 조회 실패 사유 */
@@ -439,11 +595,10 @@ export function lookupSources(query: string): void {
   }, LOOKUP_DELAY_MS);
 }
 
-/** 검색 결과 한 줄 — 설치본(rec)·설치하지 않은 동봉(bundled)·출처 조회 결과(item) 중 하나 */
+/** 검색 결과 한 줄 — 설치본(rec)·출처 조회 결과나 마켓플레이스 목록의 줄(item) 중 하나 */
 export interface SearchHit {
   key: string;
   rec?: PluginRecord;
-  bundled?: BundledRecord;
   item?: SourceItem;
   /** rec 과 id 가 같은 출처 조회 결과 — step 은 같은 자리의 다른 버전이면 그 방향, 다른 자리(다른 출처·repo·경로, 출처 없는
    *  설치본)면 null (바꿔 설치할 수 없다). 같은 자리·같은 판이면 두지 않는다 */
@@ -470,7 +625,7 @@ function foundOn(rec: PluginRecord, item: SourceItem): SearchHit['found'] {
 }
 
 function hitName(h: SearchHit): string {
-  return h.rec?.id ?? h.bundled?.id ?? h.item?.id ?? '';
+  return h.rec?.id ?? h.item?.id ?? '';
 }
 
 /** 검색 결과 (관련도 순). 출처 조회 결과의 id 가 이미 설치되어 있으면 따로 띄우지 않고 그 설치본을 exact 로 올리며, 다른 버전이나 다른
@@ -487,10 +642,9 @@ export function searchHits(query: string): SearchHit[] {
     const score = scoreOf(q, rec.id === rec.dir ? folderName(rec) : rec.id, keys);
     if (score > 0) hits.push({ key: `rec:${rec.machine}:${rec.dir}`, rec, score, exact: score === 100 });
   }
-  for (const b of plugins.bundled) {
-    if (b.installed) continue; // 설치본으로 위에서 나온다
-    const score = scoreOf(q, b.id, [b.name]);
-    if (score > 0) hits.push({ key: `bundled:${b.name}`, bundled: b, score, exact: score === 100 });
+  for (const item of marketItems()) {
+    const score = scoreOf(q, item.id, [item.detail]);
+    if (score > 0) hits.push({ key: `${item.source}:${item.title}`, item, score, exact: score === 100 });
   }
   if (lookupState.query.toLowerCase() === q) {
     for (const item of lookupState.items) {

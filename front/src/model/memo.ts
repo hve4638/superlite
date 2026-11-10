@@ -103,7 +103,8 @@ export function memoPlaces(): MemoPlace[] {
   const root = c?.root ?? null;
   const b = c?.backend;
   const out: MemoPlace[] = [];
-  const connected = root !== null && !isRemoteEmpty(root) && b?.memoList !== undefined;
+  // Minimal 세션(와이어 v54)은 원격에 파일을 만들지 않는다 — 작업 공간·환경 메모가 없다
+  const connected = root !== null && !isRemoteEmpty(root) && b?.memoList !== undefined && c?.watch.connection.mode !== 'minimal';
   const host = root !== null ? remoteHost(root) : null;
   if (connected && b) {
     const path = host ? root.replace(/^ssh:\/\/[^/]+/, '') || '/' : root;

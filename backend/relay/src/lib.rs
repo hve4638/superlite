@@ -52,6 +52,8 @@ mod source;
 mod github;
 mod local;
 mod remote;
+// 마켓플레이스 출처 — 저장소의 목록 파일 (ticket plugin-marketplace-source)
+mod market;
 // 원격 머신의 플러그인 설치 폴더 — 목록·파일·놓기·제거·받기 (ticket plugin-placement-local-remote)
 mod rplugins;
 // 플러그인 main 런타임의 node 설치 (/runtime/node, ticket plugin-main-renderer 2단계)
@@ -157,14 +159,13 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/settings", get(settings_get).put(settings_put).options(conf_options))
         .route("/plugins", get(plugins_get))
         .route("/plugins/file", get(plugin_file_get))
-        .route("/plugins/bundled", get(plugins_bundled_get))
-        .route("/plugins/install", axum::routing::post(plugin_install_post))
         .route("/plugins/uninstall", axum::routing::post(plugin_uninstall_post))
         .route("/plugin-storage", get(plugin_storage_get).put(plugin_storage_put).options(conf_options))
         .route("/plugins/copy", axum::routing::post(plugin_copy_post))
         .route("/plugins/fetch", axum::routing::post(plugin_fetch_post))
         .route("/runtime/node", axum::routing::post(runtime_node_post))
         .route("/plugins/platform", get(plugin_platform_get))
+        .route("/plugins/market/list", get(plugin_market_list_get))
         .route("/plugins/{source}/lookup", get(plugin_source_lookup_get))
         .route("/plugins/{source}/install", axum::routing::post(plugin_source_install_post))
         .route("/plugins/{source}/update", axum::routing::post(plugin_source_update_post))
@@ -507,80 +508,7 @@ fn source_target(query: &std::collections::HashMap<String, String>) -> source::T
     remote_host(query).map_or(source::Target::Here, |h| source::Target::Remote(h.to_string()))
 }
 
-/// GET /plugins/bundled — 앱 옆 plugins/ 의 동봉 플러그인 목록 (폴더 이름·매니페스트 원문·설치 여부·고쳤는지, ticket orchestration-plugin·
-/// bundled-plugin-update). 로더 목록(/plugins)과 별개 — 설치해야 로드된다. `host=<ssh host>` 면 설치 여부·고쳤는지는 그 원격의 설치본
-/// 것이다 (rplugins::bundled_modified, ssh 실패는 502)
-async fn plugins_bundled_get(
-    State(app): State<App>,
-    Query(query): Query<std::collections::HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    if !authed(&app, &query, &headers) {
-        return cors(StatusCode::FORBIDDEN.into_response());
-    }
-    let mut list = conf::list_bundled();
-    if let Some(host) = remote_host(&query) {
-        let names: Vec<String> = list.iter().map(|b| b.name.clone()).collect();
-        let there = match rplugins::bundled_modified(host, &names).await {
-            Ok(m) => m,
-            Err(e) => return cors((StatusCode::BAD_GATEWAY, e).into_response()),
-        };
-        for b in &mut list {
-            b.installed = there.contains_key(&b.name);
-            b.modified = there.get(&b.name) == Some(&true);
-        }
-    }
-    cors(Json(list).into_response())
-}
-
-/// POST /plugins/install?name=<폴더 이름> — 동봉 플러그인을 설치 폴더로 복사 (이미 있으면 409). `update=1` 이면 설치본을 동봉판으로 갈아
-/// 끼운다 (ticket bundled-plugin-update — conf::install_bundled). `host=<ssh host>` 는 update 만 — 그 원격의 설치본을 갈아 끼우고, 새 판이 더한 의존처럼 없는 것은 놓는다
-/// (rplugins::update_bundled, 다른 설치·업데이트와 한 번에 하나 409). 사용자가 원격에 처음 까는 길은 Install on <원격>(/plugins/copy) 이다
-async fn plugin_install_post(
-    State(app): State<App>,
-    Query(query): Query<std::collections::HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    if !authed(&app, &query, &headers) {
-        return cors(StatusCode::FORBIDDEN.into_response());
-    }
-    let Some(name) = query.get("name") else {
-        return cors((StatusCode::BAD_REQUEST, "name 필요").into_response());
-    };
-    let update = query.get("update").is_some_and(|v| v == "1");
-    if let Some(host) = remote_host(&query) {
-        if !update {
-            return cors((StatusCode::BAD_REQUEST, "원격에는 update=1 만").into_response());
-        }
-        let Some(_op) = source::begin_op() else {
-            return cors((StatusCode::CONFLICT, "다른 플러그인 설치·업데이트가 진행 중입니다. 끝난 뒤 다시 시도하세요").into_response());
-        };
-        let r = match conf::bundled_stage(name, "remote") {
-            Ok((src, stage)) => match conf::stage_bundled(&src, &stage) {
-                Ok(()) => {
-                    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(16);
-                    tokio::spawn(async move { while rx.recv().await.is_some() {} }); // 진행은 버린다 — 동봉판은 작다
-                    let r = rplugins::update_bundled(host, name, &stage, &tx).await;
-                    conf::drop_stage(&stage);
-                    r
-                }
-                Err(e) => Err(e),
-            },
-            Err(e) => Err(e),
-        };
-        return cors(match r {
-            Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-        });
-    }
-    cors(match conf::install_bundled(name, update) {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) if e.starts_with("이미 설치됨") => (StatusCode::CONFLICT, e).into_response(),
-        Err(e) => (StatusCode::BAD_REQUEST, e).into_response(),
-    })
-}
-
-/// POST /plugins/uninstall?name=<폴더 이름> — 설치본 폴더 삭제 (동봉 원본이 있는 이름과 외부 출처 설치본만). `host=<ssh host>` 면
+/// POST /plugins/uninstall?name=<폴더 이름> — 설치본 폴더 삭제 (외부 출처 설치본과 예전 동봉 설치본만, conf::uninstall_plugin). `host=<ssh host>` 면
 /// 그 원격의 설치본 (원격 설치 폴더의 것은 다 지운다, rplugins::uninstall)
 async fn plugin_uninstall_post(
     State(app): State<App>,
@@ -755,6 +683,22 @@ async fn source_job(job: impl std::future::Future<Output = Result<source::Job, S
     ndjson(rx)
 }
 
+/// GET /plugins/market/list?src=<마켓플레이스> → market::Market JSON — Plugins 뷰 Marketplace 절의 목록 (ticket plugin-marketplace-source).
+/// src 는 `github:owner/repo[@ref]` 또는 `local:/절대경로[@ref]`. 저장소·목록을 읽지 못하면 502 + 사유
+async fn plugin_market_list_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    cors(match market::list_cached(query.get("src").map_or("", String::as_str), query.get("cached").is_some_and(|v| v == "1")).await {
+        Ok(m) => Json(m).into_response(),
+        Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
+    })
+}
+
 /// GET /plugins/<출처>/lookup?q=<검색어> → source::Found JSON — Plugins 뷰 검색의 출처 결과 (github: GitHub repo, local: 호스트 git
 /// 저장소, remote: ssh 원격 git 저장소). 검색어가 그 출처로 읽히고 저장소와 그 ref 의 plugin.json 이 있을 때만 200, 아니면 404 (결과
 /// 없음). 출처 조회 실패(접속·git)는 502 + 사유 — remote 는 없는 폴더·ref·plugin.json 도 사유로 (remote.rs lookup)
@@ -906,6 +850,10 @@ async fn forward_post(
     let Some(ssh_host) = forward_ssh_host(&app, &query, session) else {
         return cors((StatusCode::BAD_REQUEST, "원격 세션이 아니다 — 포워드 대상이 없다").into_response());
     };
+    // Minimal 세션의 포워드는 후속 ticket — 통로(헬퍼)를 올리지 않는 접속이다 (와이어 v54)
+    if session_mode_of(session).as_deref() == Some("minimal") {
+        return cors((StatusCode::BAD_REQUEST, "Minimal 세션에서는 포트 포워드를 쓸 수 없다").into_response());
+    }
     cors(match app.forwards.open(session, &ssh_host, host, port).await {
         Ok(p) => Json(json!({ "port": p, "url": format!("http://127.0.0.1:{p}/") })).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, e).into_response(),
@@ -1727,6 +1675,98 @@ async fn forward_client_line(w: &mut DaemonWrite, line: &str) -> bool {
     !line.contains('\n') && write_line(w, line).await.is_ok()
 }
 
+/// 세션 id → 접속 모드 (와이어 v54, ticket remote-mode-shell) — 이미 열린 세션은 연 때의 모드를 유지한다 (재접속도 같은 모드). 새 세션은
+/// remote.json 의 그 원격 머신 설정을 따른다. relay 메모리에만 — 앱을 다시 띄우면 복원되는 세션은 그때의 설정을 따른다.
+/// ponytail: 닫힌 세션의 항목을 지우지 않는다 (세션 id 와 낱말 하나뿐이라 작다)
+static SESSION_MODES: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
+
+fn session_mode_of(session: &str) -> Option<String> {
+    SESSION_MODES.lock().unwrap().as_ref()?.get(session).cloned()
+}
+
+/// 이 연결의 접속 모드 — 세션에 적힌 것, 없으면 지금 설정. 적는 것은 attach 가 성공한 뒤(remember_mode)다 — 실패한 세션(4504 등)은
+/// 모드를 바꾸고 같은 세션으로 다시 열 수 있어야 한다
+fn connect_mode(session: Option<&str>, host: &str) -> String {
+    session.and_then(session_mode_of).unwrap_or_else(|| ssh::connect_mode(host))
+}
+
+fn remember_mode(session: Option<&str>, mode: &str) {
+    if let Some(s) = session {
+        SESSION_MODES.lock().unwrap().get_or_insert_with(Default::default).entry(s.to_string()).or_insert_with(|| mode.to_string());
+    }
+}
+
+/// Minimal 접속 하나 (와이어 v54) — 이 PC 의 `superlite-daemon --minimal` 자식과 이 연결의 질문 통로. 이 연결의 ssh(작업 연결과
+/// 터미널마다의 ssh)가 묻는 질문은 이 창에만 간다. drop 하면 자식의 stdin 이 닫혀 스스로 끝나고, 3초 안에 끝나지 않으면 죽인다
+struct MinimalConn {
+    host: String,
+    browse_only: bool,
+    child: Option<tokio::process::Child>,
+    _conv: askpass::ConvGuard,
+    asks: Option<tokio::sync::mpsc::UnboundedReceiver<askpass::Ask>>,
+    ssh: serde_json::Value,
+}
+
+impl Drop for MinimalConn {
+    fn drop(&mut self) {
+        let Some(mut child) = self.child.take() else { return };
+        tokio::spawn(async move {
+            if tokio::time::timeout(Duration::from_secs(3), child.wait()).await.is_err() {
+                let _ = child.kill().await;
+            }
+        });
+    }
+}
+
+/// Minimal 데몬을 띄운다 — ssh 골격은 이 연결의 질문 통로 안에서 만든다 (askpass::configure 가 창에 묻는 접속으로 본다)
+async fn start_minimal(host: String, path: &str) -> Result<(DaemonRead, DaemonWrite, MinimalConn), String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let conv = askpass::ConvGuard::open(&host, tx);
+    let skeleton = conv.scope(async { ssh::ssh_skeleton(&host, &ssh::ssh_opts(&host)) }).await;
+    let bin = daemon_bin_path()?;
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.arg("--minimal")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW — ssh_cmd 와 같은 이유
+    let mut child = cmd.spawn().map_err(|e| format!("Minimal 데몬 spawn 실패 {}: {e}", bin.display()))?;
+    let (Some(w), Some(r), Some(err)) = (child.stdin.take(), child.stdout.take(), child.stderr.take()) else {
+        return Err("Minimal 데몬 stdio 없음".into());
+    };
+    // 자식의 로그(ssh stderr 포함)는 백엔드 로그로
+    let h = host.clone();
+    tokio::spawn(async move {
+        let mut lines = BufReader::new(err).lines();
+        while let Ok(Some(l)) = lines.next_line().await {
+            eprintln!("backend: minimal {h}: {l}");
+        }
+    });
+    let conn = MinimalConn { host, browse_only: path.is_empty(), child: Some(child), _conv: conv, asks: Some(rx), ssh: skeleton };
+    Ok((Box::new(r), Box::new(w), conn))
+}
+
+/// Minimal 연결의 질문 번호 — 창이 sshAskReply 로 되돌려준다
+static ASK_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+type AskReplies = Arc<Mutex<std::collections::HashMap<u64, tokio::sync::oneshot::Sender<Option<String>>>>>;
+
+/// 질문 하나를 창에 — {"event":"sshAsk",…} (connect_remote 와 같은 꼴)
+fn ask_frame(host: &str, a: askpass::Ask, replies: &AskReplies) -> String {
+    let id = ASK_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    replies.lock().unwrap().insert(id, a.reply);
+    json!({"event": "sshAsk", "id": id, "host": host, "prompt": a.prompt, "secret": a.secret, "retry": a.retry}).to_string()
+}
+
+/// 창의 답 — 기다리던 질문이면 답을 넘기고 sshAskDone 프레임을 돌려준다
+fn ask_answer(replies: &AskReplies, id: u64, answer: Option<String>) -> Option<String> {
+    let reply = replies.lock().unwrap().remove(&id)?;
+    let cancelled = answer.is_none();
+    let _ = reply.send(answer);
+    Some(json!({"event": "sshAskDone", "id": id, "cancelled": cancelled}).to_string())
+}
+
 /// 원격 접속 하나 — 통로는 함께 쓰고 이 연결은 그 안의 스트림 하나다. _enter drop 이 이 원격의 접속 leave (통로 유휴 만료의 기준)
 struct RemoteConn {
     _enter: tunnel::Enter,
@@ -1776,7 +1816,9 @@ async fn connect_remote(
                             continue;
                         }
                         eprintln!("backend: ssh {host} 연결 실패: {}", f.reason);
-                        close_with(ws_tx, ws_rx, if f.auth { 4503 } else { 4502 }, &f.reason).await;
+                        // 4504 (와이어 v54): 헬퍼를 원격에 둘 수 없다 — 프런트가 실패 알림에서 Minimal 로 열지 묻는다
+                        let code = if f.auth { 4503 } else if f.helper { 4504 } else { 4502 };
+                        close_with(ws_tx, ws_rx, code, &f.reason).await;
                         return None;
                     }
                 };
@@ -1856,6 +1898,12 @@ async fn relay(
     // 포워드를 거둔다 (ticket remote-port-forward). 익명 세션(체크 스크립트)은 포워드가 없다
     let _forward_conn = session.as_deref().map(|s| forwards.enter(s));
     let (mut ws_tx, mut ws_rx) = ws.split();
+    let mut minimal: Option<MinimalConn> = None;
+    // 원격이면 이 연결의 접속 모드 (와이어 v54) — attach 가 성공하면 세션에 적는다
+    let mode = match &target {
+        Target::Remote { host, .. } => Some(connect_mode(session.as_deref(), host)),
+        Target::Local(_) => None,
+    };
     let (read_half, mut write_half, root_str, mut remote): (
         DaemonRead,
         DaemonWrite,
@@ -1869,6 +1917,21 @@ async fn relay(
             let (r, w) = tokio::io::split(stream);
             (Box::new(r), Box::new(w), root.to_string_lossy().into_owned(), None)
         }
+        Target::Remote { host, path } if mode.as_deref() == Some("minimal") => {
+            // Minimal (와이어 v54) — 통로·헬퍼 없이 이 PC 의 Minimal 데몬. 루트 해소(~ 포함)는 그 데몬이 원격에서 한다
+            send_ssh_stage(&mut ws_tx).await;
+            match start_minimal(host, &path).await {
+                Ok((r, w, m)) => {
+                    minimal = Some(m);
+                    (r, w, path, None)
+                }
+                Err(e) => {
+                    eprintln!("backend: {e}");
+                    close_with(&mut ws_tx, &mut ws_rx, 4502, &e).await;
+                    return;
+                }
+            }
+        }
         Target::Remote { host, path } => {
             let Some((r, w, root, conn)) = connect_remote(&mut ws_tx, &mut ws_rx, host, path).await else {
                 return;
@@ -1878,7 +1941,7 @@ async fn relay(
     };
     // 첫 줄은 attach. 응답(id 0)이 프론트로 중계돼도 무시된다 — 프론트 id 는 1부터.
     let mut attach = json!({"id": 0, "method": "attach", "params": {"root": root_str}});
-    if let Some(s) = session {
+    if let Some(s) = &session {
         attach["params"]["session"] = json!(s);
     }
     // grace (와이어 v26): 단독 bin 의 연결만 — 폰의 화면 잠금을 견디는 detach 유예. 원격 데몬에도 이 값이
@@ -1888,6 +1951,10 @@ async fn relay(
     }
     if remote.as_ref().is_some_and(|r| r.browse_only) {
         attach["params"]["watch"] = json!(false);
+    }
+    // Minimal 데몬이 원격에 붙을 ssh 골격 (와이어 v54)
+    if let Some(m) = &minimal {
+        attach["params"]["ssh"] = m.ssh.clone();
     }
     if write_line(&mut write_half, &attach.to_string()).await.is_err() {
         return;
@@ -1911,35 +1978,65 @@ async fn relay(
     // 기다리는 동안의 프론트 요청은 그대로 데몬에 흘리고(프론트는 attach 응답을 기다리지
     // 않고 첫 요청을 보낸다), 프론트가 끊으면(탭 닫기·페이지 이탈) 그대로 접는다 — ssh child
     // 는 drop 으로 죽는다. read_frame 취소는 어차피 이 연결을 버리므로 무해
+    // Minimal 은 attach 가 곧 ssh 접속·인증이라 이 사이에 질문(sshAsk)이 오고 답(sshAskReply)을 받는다
+    let ask_replies: AskReplies = Arc::default();
+    let mut asks = minimal.as_mut().and_then(|m| m.asks.take());
+    let ask_host = minimal.as_ref().map(|m| m.host.clone()).unwrap_or_default();
     let mut reader = BufReader::new(read_half);
-    let frame = tokio::select! {
-        f = read_frame(&mut reader) => f,
-        _ = async {
-            while let Some(Ok(m)) = ws_rx.next().await {
-                match m {
-                    Message::Text(t) => {
+    let frame = {
+        // read_frame 은 취소에 안전하지 않다 — 고정해 두고 다른 갈래가 끝나도 이어 읽는다
+        let rf = read_frame(&mut reader);
+        tokio::pin!(rf);
+        loop {
+            tokio::select! {
+                f = &mut rf => break f,
+                m = ws_rx.next() => match m {
+                    Some(Ok(Message::Text(t))) => {
+                        if asks.is_some() {
+                            if let Some((id, answer)) = askpass::parse_reply(&t) {
+                                if let Some(done) = ask_answer(&ask_replies, id, answer) {
+                                    if ws_tx.send(Message::Text(done.into())).await.is_err() {
+                                        return;
+                                    }
+                                }
+                                continue;
+                            }
+                        }
                         if !forward_client_line(&mut write_half, t.as_str()).await {
-                            break;
+                            return;
                         }
                     }
-                    Message::Close(_) => break,
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => return,
                     _ => {}
+                },
+                Some(a) = async { match asks.as_mut() { Some(rx) => rx.recv().await, None => std::future::pending().await } } => {
+                    let frame = ask_frame(&ask_host, a, &ask_replies);
+                    if ws_tx.send(Message::Text(frame.into())).await.is_err() {
+                        return;
+                    }
                 }
             }
-        } => return,
+        }
     };
     let first = match frame {
         Ok(Some(DaemonFrame::Line(l))) => {
             let v: serde_json::Value = serde_json::from_str(&l).unwrap_or_default();
             if let Some(e) = v["error"].as_str() {
                 eprintln!("backend: attach 실패 ({root_str}): {e}");
-                close_with(&mut ws_tx, &mut ws_rx, 4502, e).await;
+                // Minimal 의 attach 는 ssh 인증이다 — 거부면 4503 (자동 재시도하지 않는다, connect_remote 와 같다)
+                let code = if minimal.is_some() && tunnel::is_auth_failure(e) { 4503 } else { 4502 };
+                close_with(&mut ws_tx, &mut ws_rx, code, e).await;
                 return;
             }
             // 원격 폴더 세션은 데몬이 돌려준 정규화 경로(rootPath)를 최근 폴더로 적는다
-            if let Some(r) = remote.as_ref().filter(|r| !r.browse_only) {
+            if let Some(m) = &mode {
+                remember_mode(session.as_deref(), m);
+            }
+            let recent = remote.as_ref().filter(|r| !r.browse_only).map(|r| &r.host);
+            let recent = recent.or(minimal.as_ref().filter(|m| !m.browse_only).map(|m| &m.host));
+            if let Some(host) = recent {
                 if let Some(p) = v["result"]["rootPath"].as_str() {
-                    ssh::record_recent(&r.host, p);
+                    ssh::record_recent(host, p);
                 }
             }
             l
@@ -1985,6 +2082,19 @@ async fn relay(
             }
         })
     });
+    // 접속 뒤의 질문 — 터미널 탭마다의 ssh 가 묻는다 (Minimal)
+    let ask_task = asks.map(|mut rx| {
+        let (tx, replies, host) = (ws_tx.clone(), ask_replies.clone(), ask_host.clone());
+        tokio::spawn(async move {
+            while let Some(a) = rx.recv().await {
+                let frame = ask_frame(&host, a, &replies);
+                if tx.lock().await.send(Message::Text(frame.into())).await.is_err() {
+                    return;
+                }
+            }
+        })
+    });
+    let up_ws = ask_task.as_ref().map(|_| (ws_tx.clone(), ask_replies.clone()));
     let mut down = tokio::spawn(async move {
         if ws_tx.lock().await.send(Message::Text(first.into())).await.is_err() {
             return;
@@ -2018,6 +2128,14 @@ async fn relay(
             tokio::select! {
                 msg = ws_rx.next() => match msg {
                     Some(Ok(Message::Text(t))) => {
+                        if let Some((tx, replies)) = &up_ws {
+                            if let Some((id, answer)) = askpass::parse_reply(&t) {
+                                if let Some(done) = ask_answer(replies, id, answer) {
+                                    let _ = tx.lock().await.send(Message::Text(done.into())).await;
+                                }
+                                continue;
+                            }
+                        }
                         if !forward_client_line(&mut write_half, t.as_str()).await {
                             break;
                         }
@@ -2053,6 +2171,12 @@ async fn relay(
     };
     if let Some(l) = link {
         l.abort();
+    }
+    if let Some(t) = ask_task {
+        t.abort();
+    }
+    if let Some(m) = minimal.as_ref() {
+        eprintln!("backend: minimal {} 연결 종료 ({root_str}) — {first_end}이 먼저 끊김", m.host);
     }
     // 원격 연결의 끝을 남긴다 (ticket remote-new-session-drops-all) — 여러 세션이 한꺼번에 끊길 때 ssh 가 먼저 죽었는지
     // (네트워크·sshd 쪽) 프론트가 먼저 닫았는지와 ssh 종료 코드를 가른다. ssh 의 마지막 stderr 줄(client_loop: … 등)은

@@ -205,7 +205,7 @@ export function createAgentStatus(
   window.addEventListener('focus', seenVisible);
 
   /** 옛 설치 정리 — agent-hooks-status 시절 데몬(원격이면 원격)이 그 머신 홈의 settings.json 에 병합한 superlite 항목을 지운다.
-   *  설치는 본체에서 빠져 동봉 플러그인 superlite-for-agents 가 Claude·Codex 플러그인으로 한다 (ticket superlite-agent-skills, 2026-10-10) */
+   *  설치는 본체에서 빠져 플러그인 superlite-for-agents 가 Claude·Codex 플러그인으로 한다 (ticket superlite-agent-skills, 2026-10-10) */
   async function removeLegacyHooks(): Promise<void> {
     if (!backend.agentHooks) {
       notify('warning', 'This session cannot remove agent hooks (no daemon)');

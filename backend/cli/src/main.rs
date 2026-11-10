@@ -18,7 +18,7 @@
 //! 않도록 0.5초 타임아웃, 어떤 실패도 조용히 exit 0 (훅 실패가 에이전트 화면에 오류로 뜨지 않게).
 //!
 //! 예외 동사 `agents.md` (ticket superlite-agent-skills): 에이전트용 글을 심이 조합해 stdout 으로 낸다 — `agents.md --brief` 는
-//! 동봉 플러그인 superlite-for-agents 가 Claude·Codex 에 설치한 SessionStart 훅이 부르는 초기 안내로, 심 혼자 낸다(데몬에 묻지
+//! 플러그인 superlite-for-agents 가 Claude·Codex 에 설치한 SessionStart 훅이 부르는 초기 안내로, 심 혼자 낸다(데몬에 묻지
 //! 않는다 — 훅이 느려지거나 실패하지 않게). `agents.md` 는 그 안내가 가리키는 가이드 뒤에 광고(advertise) 동사 절을 붙인다 —
 //! 목록은 데몬 직접 요청 `verbList`(와이어 v46, 내장 표 + 그 머신의 main 동사)로 받고 조합은 심이 한다 (사용자 결정 2026-10-16).
 //! 글은 include_str! 로 내장해 심과 함께 갱신된다 (원격 musl 심 포함). 데몬에 닿지 못하면 가이드만 내고 exit 3.

@@ -9,13 +9,13 @@
  *
  * 재연결: 끊기면 1초 뒤 재시도, 무한. 원격 접속 실패(close 4502)만 대기를 2배씩 늘려
  * 15초까지 (attach 성공이 1초로 되돌린다) — 불안정한 링크에서 ssh 를 1초마다 난타하지
- * 않으면서도 링크가 돌아오면 스스로 붙는다. 서버가 인증을 거부하면(close 4503) 멈추고 Retry 를 기다린다. WS URL 의 session id 로 데몬이 같은 세션
+ * 않으면서도 링크가 돌아오면 스스로 붙는다. 서버가 인증을 거부하거나(close 4503) 헬퍼를 원격에 둘 수 없으면(close 4504) 멈추고 Retry 를 기다린다. WS URL 의 session id 로 데몬이 같은 세션
  * (터미널·끊김 중 출력 버퍼)을 이어 붙인다. 끊김 중 요청은 큐에 남아 재연결 후 전송되고,
  * 끊기는 순간 진행 중이던 요청만 실패한다 (실행 여부 불명 — 네트워크 실패의 본질).
  */
 import type {
   AgentInfo, AgentStatus, IfaceDecl, MainHostState, MainWindowInfo,
-  ConnectStage, SshAsk, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, MemoCheck, MemoFile, MemoScope, MemoStamp, ProcResult, QuickOpenResult, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
+  ConnectStage, SshAsk, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, MemoCheck, MemoFile, MemoScope, MemoStamp, ProcResult, QuickOpenResult, RemoteMode, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
   SystemStats, TrafficSecond, TrafficStats,
 } from './types';
 
@@ -78,6 +78,7 @@ export class WsBackend implements ThinBackend {
   private termExitHandlers = new Map<number, (code: number | null) => void>();
   private termTmuxHandlers = new Map<number, (info: { id: string; name: string } | null, error?: string) => void>();
   private terminalModeHandler: ((mode: TerminalMode, error: string | null) => void) | null = null;
+  private remoteModeHandler: ((mode: RemoteMode) => void) | null = null;
   private termAgentHandler: ((tmuxId: string, status: AgentStatus) => void) | null = null;
   private mainWindowHandler: ((info: MainWindowInfo) => void) | null = null;
   /** 메인 창 (와이어 v42) — 데몬이 연결마다 잊는 이 창의 id·AFK. attach 응답마다 다시 보낸다 */
@@ -106,7 +107,7 @@ export class WsBackend implements ThinBackend {
   private watchLimitedHandler: ((watched: number, reason: 'cap' | 'os') => void) | null = null;
   /** 구독 전에 온 watchLimited — attach 직후 등록이 곧바로 한도에 닿으면 initWatch 보다 먼저 온다 */
   private watchLimitedPending: [number, 'cap' | 'os'] | null = null;
-  private connHandler: ((connected: boolean, error?: string) => void) | null = null;
+  private connHandler: ((connected: boolean, error?: string, placeFailed?: boolean) => void) | null = null;
   private stageHandler: ((stage: ConnectStage | null, bytes?: number) => void) | null = null;
   private askHandler: ((ask: SshAsk | null) => void) | null = null;
   private linkHandler: ((unstable: boolean) => void) | null = null;
@@ -355,6 +356,10 @@ export class WsBackend implements ThinBackend {
       // 데몬이 세션을 회수한 것 — 끊김 이전 세대의 터미널만 죽었다.
       // 끊김 중 만든 터미널(현재 세대)은 큐 flush 로 새 세션에 살아 있으므로 제외
       if (msg.id === 0) {
+        // mode (와이어 v54) — 접속 모드. Full 데몬은 늘 full, 옛 데몬은 필드가 없다 (full 취급).
+        // WHY: 단계 완료(stageHandler null → attached)보다 먼저 — attached 를 지켜보는 플러그인 머신 동기화가 모드를 보기 전에 원격 폴더를 읽는다
+        const m = msg.result?.mode;
+        this.remoteModeHandler?.(m === 'lite' || m === 'minimal' ? m : 'full');
         this.stageHandler?.(null); // attach 응답 = 접속 단계 완료
         // 이 연결은 원격까지 닿았다 — 백오프를 되돌린다. onopen 이 아니라 여기서 — 4502 는
         // upgrade 뒤에 오는 close 라 onopen 만으로는 "접속이 된다" 를 뜻하지 않는다
@@ -441,6 +446,17 @@ export class WsBackend implements ThinBackend {
         for (const p of this.pending.values()) p.reject(new Error(reason));
         this.pending.clear();
         this.connHandler?.(false, reason);
+        return;
+      }
+      // 4504 = 헬퍼를 원격에 둘 수 없다 (와이어 v54 — OS·arch 바이너리 없음·업로드 실패·noexec). 다시 해도 같은 자리에서 실패하므로 4503 처럼
+      // 자동 재시도를 멈춘다. 구독자(model/watch)가 Minimal 로 다시 열기를 권하고, 그 길과 Retry 가 reconnect() 로 다시 연다
+      if (ev.code === 4504) {
+        this.gaveUp = true;
+        this.opened = false;
+        const reason = ev.reason || '헬퍼를 원격에 둘 수 없다';
+        for (const p of this.pending.values()) p.reject(new Error(reason));
+        this.pending.clear();
+        this.connHandler?.(false, reason, true);
         return;
       }
       // 4502 = relay 의 접속 실패. 원인이 영구적일 수도(공개키 거부·바이너리 부재) 일시적일 수도
@@ -754,7 +770,7 @@ export class WsBackend implements ThinBackend {
     this.authHandler = cb;
   }
 
-  onConnection(cb: (connected: boolean, error?: string) => void): void {
+  onConnection(cb: (connected: boolean, error?: string, placeFailed?: boolean) => void): void {
     this.connHandler = cb;
   }
 
@@ -841,6 +857,9 @@ export class WsBackend implements ThinBackend {
   }
   onTerminalMode(cb: (mode: TerminalMode, error: string | null) => void): void {
     this.terminalModeHandler = cb;
+  }
+  onRemoteMode(cb: (mode: RemoteMode) => void): void {
+    this.remoteModeHandler = cb;
   }
   onTermAgent(cb: (tmuxId: string, status: AgentStatus) => void): void {
     this.termAgentHandler = cb;

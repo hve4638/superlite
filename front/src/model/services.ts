@@ -57,7 +57,8 @@ export const servicesState = reactive({ list: [] as ServiceInfo[] });
 
 export async function refreshServices(): Promise<void> {
   const be = activeCtx.value?.backend;
-  if (!be?.serviceList) {
+  // Minimal 세션(와이어 v54)에는 백그라운드 서비스가 없다 — 3초 폴링이 오류 왕복만 쌓지 않게 묻지 않는다
+  if (!be?.serviceList || activeCtx.value?.watch.connection.mode === 'minimal') {
     servicesState.list = [];
     return;
   }

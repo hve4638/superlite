@@ -18,6 +18,7 @@ import FolderView from './FolderView.vue';
 import SettingsView from './SettingsView.vue';
 import DownloadsView from './DownloadsView.vue';
 import PluginView from './PluginView.vue';
+import CardCorner from './CardCorner.vue';
 import { fmtDownloadSize, fmtMB } from './folderFmt';
 import { stableOrder } from '../stableOrder';
 
@@ -131,6 +132,9 @@ const downloadLabel = computed(() => {
     />
     <!-- 플러그인 뷰 탭·카드 (ticket plugin-views) — 같은 까닭으로 v-show (뷰가 iframe 을 들 수 있다, agent-plugin-card). 카드면 where card (알림 센터 대상) -->
     <PluginView v-else-if="t.kind === 'plugin'" v-show="t.id === holder.activeTabId" :tab="t" :where="isGroup ? 'tab' : 'card'" @focus="emit('focus')" />
+    <!-- 카드 알림 센터와 떠 있는 창 (ticket card-notification-center·plugin-card-hover-popup) — 카드마다 마운트한 채 보이는 것만 보인다:
+         떠 있는 창의 iframe 이 카드를 오갈 때 다시 로드되지 않게 -->
+    <CardCorner v-if="t.kind === 'terminal' || t.kind === 'plugin'" v-show="t.id === holder.activeTabId" :tab="t" />
   </template>
   <!-- overlay 종류별 뷰 (hex 는 path 키라 탭 전환 시 컴포넌트가 갈린다) -->
   <HexView v-if="overlay?.kind === 'hex'" :key="overlay.path" :path="overlay.path" />
@@ -164,6 +168,7 @@ const downloadLabel = computed(() => {
 
 <style scoped>
 .tab-body {
+  position: relative;
   flex: 1;
   min-width: 0;
   min-height: 0;

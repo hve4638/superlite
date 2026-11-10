@@ -65,3 +65,4 @@ fn tmux_request(method, params, root?, tmux_id?) {
 fn err() {
   role: Display → String 에러 축약 (크레이트 공용)
 }
+// --minimal (와이어 v54, ticket remote-mode-shell): Minimal 원격 접속 — relay 가 이 PC 에서 연결마다 띄우는 모드 (minimal 모듈). args_ok·USAGE 에 있다. 본체 attach 응답에는 mode:"full" 을 싣는다 (Minimal 은 "minimal", 이후 Lite 는 "lite")

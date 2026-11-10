@@ -445,48 +445,6 @@ pub async fn copy(host: &str, dir: &Path, tx: &Sender<String>) -> Result<Value, 
     Ok(json!({ "id": id }))
 }
 
-// ---------------------------------------------------------------- 동봉 설치본 (ticket bundled-plugin-update)
-
-/// 원격의 동봉 설치본 중 고친 것 — names 중 원격에 설치본이 있는 것마다 (이름, 고쳤는지). 판정은 conf::bundled_modified 와 같다: 기록
-/// (conf::BUNDLED_RECORD)을 원격에서 sha256sum -c(없으면 shasum -a 256 -c)로 재고, 기록이 없거나 도구가 없거나 한 파일이라도 다르면 고친 것
-pub async fn bundled_modified(host: &str, names: &[String]) -> Result<HashMap<String, bool>, String> {
-    for n in names {
-        name_check(n)?;
-    }
-    let list = names.iter().map(|n| sq(n)).collect::<Vec<_>>().join(" ");
-    let script = format!(
-        r#"{root}
-ck() {{ if command -v sha256sum >/dev/null 2>&1; then sha256sum -c "$1"; elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -c "$1"; else return 1; fi; }}
-for n in {list}; do
-  d="$P/$n"
-  [ -d "$d" ] || continue
-  if [ -f "$d/{rec}" ] && (cd "$d" && ck {rec}) >/dev/null 2>&1; then echo "S $n"; else echo "M $n"; fi
-done
-"#,
-        root = root_line(),
-        rec = crate::conf::BUNDLED_RECORD
-    );
-    let out = run(host, &script).await?;
-    if !out.status.success() {
-        return Err(failed(&out));
-    }
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| l.split_once(' ').map(|(k, n)| (n.to_string(), k == "M")))
-        .collect())
-}
-
-/// 원격의 동봉 설치본을 stage(conf::stage_bundled 가 기록과 함께 준비한 동봉판)로 갈아 끼운다. 출처 기록이 있는 설치본은 거부하고, 원격의
-/// 지난 파일 목록은 모르므로 새 판에 없는 최상위 항목은 남긴다 (플러그인이 만든 bin/ 등과 함께)
-pub async fn update_bundled(host: &str, name: &str, stage: &Path, tx: &Sender<String>) -> Result<(), String> {
-    let _claim: Claim = fetch::claim(&spot(host, name)).ok_or_else(|| format!("{host} 의 {name} 폴더를 다른 작업이 쓰는 중입니다. 끝난 뒤 다시 시도하세요"))?;
-    match existing(host, name).await? {
-        Existing::Recorded(r) => Err(format!("{host} 의 {name} 은 외부 출처({}:{}) 설치본이라 동봉판으로 갈아 끼우지 않는다", r.source, r.repo)),
-        // 없는 것은 새 동봉판이 더한 의존 — 프론트 installMissingDepends 가 이 길로 놓는다
-        Existing::None | Existing::Plain => place(host, name, stage, None, &[], tx).await,
-    }
-}
-
 // ---------------------------------------------------------------- 받기 (api.folder.fetch 의 원격 설치본)
 
 /// 직접 받기가 접속에 실패한 원격 — relay 가 도는 동안 다음 받기는 바로 이 PC 를 거친다 (원격 접속 제한 10초를 매번 기다리지 않게)
@@ -752,41 +710,6 @@ pub(crate) mod tests {
             latest: None,
             check_error: None,
         }
-    }
-
-    /// 원격 동봉 설치본 — 기록 그대로면 S, 고치거나 기록이 없으면 M, 없는 이름은 빠진다. 갱신은 기록 없는 설치본만 (출처 설치본 거부)
-    #[tokio::test]
-    async fn bundled_modified_and_update() {
-        let host = "bmu";
-        let _ = std::fs::remove_dir_all(home(host));
-        let src = home(host).join("src");
-        put(&src.join("plugin.json"), r#"{"id":"p","version":"0.2.0","main":"main.js"}"#);
-        put(&src.join("main.js"), "v2");
-        let stage = home(host).join("stage/p");
-        crate::conf::stage_bundled(&src, &stage).unwrap();
-        let (tx, _rx) = sink();
-        place(host, "p", &stage, None, &[], &tx).await.unwrap();
-        let names = vec!["p".to_string(), "q".to_string()];
-        let m = bundled_modified(host, &names).await.unwrap();
-        assert_eq!(m.get("p"), Some(&false), "기록 그대로");
-        assert!(!m.contains_key("q"), "설치본이 없는 이름은 빠진다");
-        let t = plugins(host).join("p");
-        put(&t.join("main.js"), "edited");
-        assert_eq!(bundled_modified(host, &names).await.unwrap().get("p"), Some(&true), "고친 파일");
-        std::fs::remove_file(t.join(crate::conf::BUNDLED_RECORD)).unwrap();
-        assert_eq!(bundled_modified(host, &names).await.unwrap().get("p"), Some(&true), "기록 없음");
-
-        put(&t.join("bin/tool"), "made");
-        update_bundled(host, "p", &stage, &tx).await.unwrap();
-        assert_eq!(std::fs::read_to_string(t.join("main.js")).unwrap(), "v2");
-        assert!(t.join("bin/tool").is_file(), "플러그인이 만든 항목은 남는다");
-        assert_eq!(bundled_modified(host, &names).await.unwrap().get("p"), Some(&false), "갱신 뒤 기록은 새 판의 것");
-
-        put(&t.join(SOURCE_RECORD), &serde_json::to_string(&rec(&["main.js"])).unwrap());
-        assert!(update_bundled(host, "p", &stage, &tx).await.unwrap_err().contains("외부 출처"));
-        update_bundled(host, "q", &stage, &tx).await.unwrap();
-        assert!(plugins(host).join("q/main.js").is_file(), "없으면 새로 놓는다 (새 판이 더한 의존)");
-        let _ = std::fs::remove_dir_all(home(host));
     }
 
     #[tokio::test]

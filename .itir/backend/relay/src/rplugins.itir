@@ -91,13 +91,6 @@ fn same_place(a, b) -> bool {
 export fn copy(host, dir, tx) -> result {
   role: POST /plugins/copy — 이 PC 의 설치본(또는 개발 폴더)을 원격 설치 폴더에 (Install on <원격>). 출처 설치본은 기록의 files 와 기록만(원격 설치본도 같은 출처로 Update 된다), 그 밖은 `.fetch` 를 뺀 폴더 전체. 원격에 같은 id 가 있으면 같은 자리(같은 출처·repo·path, 또는 둘 다 기록 없음)일 때만 갈아 끼운다. 결과 {"id"}
 }
-// 원격의 동봉 설치본 (ticket bundled-plugin-update)
-export fn bundled_modified(host, names) -> map {
-  role: names 중 원격에 설치본이 있는 것마다 (이름, 고쳤는지) — 기록(conf::BUNDLED_RECORD)을 원격에서 sha256sum -c(없으면 shasum -a 256 -c)로 잰다. 기록·도구가 없거나 한 파일이라도 다르면 고친 것 (conf::bundled_modified 와 같은 판정)
-}
-export fn update_bundled(host, name, stage, tx) {
-  role: 원격 설치본을 stage(conf::stage_bundled 의 동봉판 + 기록)로 갈아 끼운다 — 없으면 놓고(새 동봉판이 더한 의존, 프론트 installMissingDepends), 출처 기록이 있으면 거부. 원격의 지난 파일 목록은 모르므로 prev 없이 place (새 판에 없는 최상위 항목은 남는다)
-}
 // 직접 받기가 접속에 실패한 원격 — relay 가 도는 동안 다음 받기는 바로 이 PC 를 거친다 (원격 접속 제한 10초를 매번 기다리지 않게)
 export val NO_DIRECT
 export class Job {

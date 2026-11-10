@@ -88,6 +88,11 @@ pub async fn archive(src: &Src, commit: &str, zip: &Path, tx: &Sender<String>) -
     git_line(&src.repo, &args).await.map(|_| ()).map_err(|e| format!("git archive 실패: {e}"))
 }
 
+/// 그 커밋의 파일 하나 (마켓플레이스 목록·plugin.json, market.rs) — 없으면 None
+pub async fn show(repo: &str, commit: &str, file: &str) -> Option<String> {
+    git_line(repo, &["show", &format!("{commit}:{file}")]).await.ok()
+}
+
 /// 검색 — 검색어가 로컬 출처로 읽히고, ref 가 있고, 그 커밋의 (path/)plugin.json 이 있고 id 가 쓸 수 있을 때만 Some. 설명은 그 커밋의
 /// 제목 줄, 페이지는 없다
 pub async fn lookup(q: &str) -> Result<Option<Found>, String> {

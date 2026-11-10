@@ -19,6 +19,7 @@ import { openSettingsJson, openSshConfig, openTmuxConf } from './configfiles';
 import { showAllDownloads } from './downloads';
 import { refreshScm } from './scm';
 import { activeSessionEmpty, cycleSession, sessionsEnabled } from './sessions';
+import { connection } from './watch';
 import { imeProbe, inApp, reloadWindow, setImeRefocus, zoomWindow } from './window';
 import { showAbout } from './version';
 import { toggleVimMode, vimAvailable } from './nvim';
@@ -154,7 +155,7 @@ export function setupCommands(): void {
   void setImeRefocus(null).then((on) => (nativeMoveFocus = on === true));
   // URL 탭 (ticket browser-tab-iframe) — 빈 탭을 열고 주소칸에 포커스. 입력 대화상자 대신 탭 자체의 주소칸이 입력처
   // 원격 세션의 앱은 데몬 위치 접속 토글을 켠 빈 탭 (ticket remote-port-forward — 기본 켬)
-  register({ id: 'view.openUrl', title: 'View: Open URL...', run: () => openUrl('', { proxy: forwardSupported(ctx().root) }) });
+  register({ id: 'view.openUrl', title: 'View: Open URL...', run: () => openUrl('', { proxy: forwardSupported(ctx().root, ctx().watch.connection.mode) }) });
   // 사용자 설정 (ticket user-settings) — 폼 탭과 JSON 원문 탭 (VS Code 의 두 명령과 같은 이름)
   register({ id: 'preferences.openSettings', title: 'Preferences: Open Settings', run: () => openSettings() });
   register({ id: 'downloads.showAll', title: 'Downloads: Show All Downloads', run: () => showAllDownloads() });
@@ -320,11 +321,13 @@ export function setupCommands(): void {
     run: () => toggleMemos(),
   }, 'ctrl+m');
 
-  // 옛 에이전트 훅 정리 (ticket agent-hooks-status → superlite-agent-skills 2026-10-10) — 설치는 동봉 플러그인 superlite-for-agents 몫이고,
+  // 옛 에이전트 훅 정리 (ticket agent-hooks-status → superlite-agent-skills 2026-10-10) — 설치는 플러그인 superlite-for-agents 몫이고,
   // 여기는 예전에 이 세션 데몬 머신의 ~/.claude/settings.json 에 병합한 superlite 항목만 지운다
   register({
     id: 'agent.uninstallClaudeHooks',
     title: 'Agent: Remove Legacy Claude Code Hooks',
+    // Minimal 세션(와이어 v54)의 데몬은 이 PC 에 있고 원격 홈의 파일을 고치지 않는다 — 팔레트에서 뺀다
+    when: () => connection.mode !== 'minimal',
     run: () => {
       if (activeSessionEmpty()) return;
       void removeLegacyAgentHooks();

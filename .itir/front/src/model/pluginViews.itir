@@ -1,5 +1,5 @@
 import { NotifyAction, OpenViewOpts, PluginCommands, PluginViewCtx, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, Severity, SettingItem, SettingsSection, SidebarItem } from '../../../plugin-api'
-import { activeMachine, createStorage, inScope, instanceKey, machineOf, onPluginDeactivate, plugins, recordOf, scopeSessions, sessionFor, PluginRecord } from './plugin'
+import { activeMachine, createStorage, inScope, instanceKey, machineOf, minimalMachine, onPluginDeactivate, plugins, recordOf, scopeSessions, sessionFor, PluginRecord } from './plugin'
 import { wakePlugins } from './pluginBus'
 import { baseName, editors, setViewOpener, Card, PluginTab, Tab, TabHolder } from './editors'
 import { freshCardId } from './decks'
@@ -89,6 +89,9 @@ export fn notifyFromPlugin(pluginId, severity, message, action?, opts?) {
 export fn createViewsApi(rec) -> PluginViews {
   role: api.views — register(id 형식 검사, 같은 id 는 교체 — 인스턴스 키 아래)·open(대상 세션은 위 규칙)·openFor·active(활성 세션의 활성 그룹에 보이는 이 플러그인의 탭·카드, 덱이면 보이는 카드)
 }
+export fn locateCard(ref) -> hit? {
+  role: 떠 있는 창(pluginFloats)의 대상 card {at, card} — 이 창의 세션에 열린 터미널·플러그인 탭·카드 가운데 ref 가 tmux id(터미널, 또는 그 tmux 의 서비스를 연 플러그인 card — findServiceCard)·card id(보관소 id, 터미널은 tmux id)·탭 id 인 것. 없으면 null
+}
 fn sessionWithOpener(ref) -> SessionCtx? {
   role: 이 창에서 그 요청자(tmux 터미널 또는 플러그인 탭·카드)가 든 세션 (views.open 의 opener·near)
 }
@@ -107,10 +110,10 @@ export fn createCommandsApi(rec) -> PluginCommands {
   role: api.commands — 팔레트 명령 등록 (id `<pluginId>.<id>`, run 은 활성 세션에서 켜지는 인스턴스의 것, when 은 그런 인스턴스가 있을 때)
 }
 export fn missingOnRemote(pluginId, machine) -> PluginRecord? {
-  role: 이 PC 에만 설치되어 그 원격 머신의 세션에서 꺼진 workspace 플러그인 — 뷰 슬롯이 Install on <원격> 을 띄운다. 켜져 있는 것만(꺼짐은 id 단위), 로드 중이면 없음
+  role: 이 PC 에만 설치되어 그 원격 머신의 세션에서 꺼진 workspace 플러그인 — 뷰 슬롯이 Install on <원격> 을 띄운다. 켜져 있는 것만(꺼짐은 id 단위), 로드 중이거나 Minimal 세션만 붙은 머신(plugin.minimalMachine, 와이어 v54)이면 없음
 }
 export fn missingViewNote(pluginId, viewId, machine) -> Text {
-  role: 뷰 슬롯의 안내 문구 — 그 머신에서 켜지는 인스턴스의 상태(로딩·그 원격에 미설치·어디에도 미설치·꺼짐·오류·대기·뷰 미등록)로 고른다. 어디에도 없으면 유형을 몰라 머신을 적지 않는다
+  role: 뷰 슬롯의 안내 문구 — 그 머신에서 켜지는 인스턴스의 상태(로딩·그 원격에 미설치·Minimal 세션이라 workspace 플러그인 없음·어디에도 미설치·꺼짐·오류·대기·뷰 미등록)로 고른다. 어디에도 없으면 유형을 몰라 머신을 적지 않는다
 }
 fn viewFor(path, machine) -> hit? {
   role: files glob 대응 — 그 머신에서 켜지는 인스턴스의 것 중 등록 순 첫 것

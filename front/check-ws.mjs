@@ -84,7 +84,7 @@ server.on('upgrade', (req, sock) => {
   if (p?.close) {
     sendClose(p.close.code, p.close.reason ?? '');
   } else {
-    sendJson({ id: 0, result: { resumed: n > 1 } });
+    sendJson({ id: 0, result: { resumed: n > 1, ...(p?.mode ? { mode: p.mode } : {}) } });
   }
   sock.on('data', (d) => {
     buf = Buffer.concat([buf, d]);
@@ -153,6 +153,32 @@ try {
   const req2d = b2d.stat('/d');
   b2d.reconnect();
   assert.deepStrictEqual(await Promise.race([req2d, sleep(1500).then(() => 'timeout')]), { echo: 'stat' }, '4503 → reconnect 뒤 큐 전송');
+
+  // ---- 2a'') 4504(헬퍼를 원격에 둘 수 없다, 와이어 v54) — 4503 처럼 멈추고 placeFailed 로 알린다. reconnect() 로 다시 붙으면
+  //           attach 응답의 mode 가 onRemoteMode 로 온다 (없으면 full)
+  state.conns = 0;
+  state.received.length = 0;
+  policy = (n) => (n === 1 ? { close: { code: 4504, reason: 'no helper for linux-riscv64' } } : { mode: 'minimal' });
+  const b2f = new WsBackend(url, 's2f');
+  backends.push(b2f);
+  const conn2f = [];
+  const mode2f = [];
+  b2f.onConnection((ok, err, placeFailed) => conn2f.push([ok, err, placeFailed]));
+  b2f.onRemoteMode((m) => mode2f.push(m));
+  await sleep(2500); // 4502 였다면 이 사이에 자동 재연결이 붙었을 시간
+  assert.deepStrictEqual(conn2f.at(-1), [false, 'no helper for linux-riscv64', true], `4504 통보: ${JSON.stringify(conn2f)}`);
+  assert.strictEqual(state.conns, 1, `4504 뒤 자동 재연결이 없어야 한다 (conns=${state.conns})`);
+  const req2f = b2f.stat('/f');
+  b2f.reconnect();
+  assert.deepStrictEqual(await Promise.race([req2f, sleep(1500).then(() => 'timeout')]), { echo: 'stat' }, '4504 → reconnect 뒤 큐 전송');
+  assert.deepStrictEqual(mode2f, ['minimal'], `attach mode 통보: ${JSON.stringify(mode2f)}`);
+  const mode2g = [];
+  policy = () => null;
+  const b2g = new WsBackend(url, 's2g');
+  backends.push(b2g);
+  b2g.onRemoteMode((m) => mode2g.push(m));
+  await b2g.stat('/g');
+  assert.deepStrictEqual(mode2g, ['full'], `mode 없는 attach 는 full: ${JSON.stringify(mode2g)}`);
 
   // ---- 2a') linkState — 소켓은 열린 채 불안정을 알리고 되돌린다. 연결 상태 통보는 일어나지 않는다 (ticket remote-ssh-robust)
   state.conns = 0;

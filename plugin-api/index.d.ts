@@ -12,7 +12,8 @@ export interface PluginManifest {
   /** 지연 활성화 필터 — 있으면 시작 때 코드를 로드하지 않고 대기한다 (판정·깨우기는 plugin-event-bus).
    *  예: "file:**\/*.csv", "verb:itir", "event:terminal.agent", "app:agent" */
   activate?: string[];
-  /** 먼저 activate 되어야 하는 플러그인 id — plugins.get(id) 로 그 반환값을 받는다 */
+  /** 먼저 activate 되어야 하는 플러그인 — "id" 또는 최소 버전을 붙인 "id>=major.minor.patch". plugins.get(id) 로 그 반환값을 받는다. 최소
+   *  버전보다 낮은 판이 플러그인 목록에서 설치되어 있으면 목록에서 올리고, 올리지 못하면 이 플러그인을 error 로 둔다 */
   depends?: string[];
   /** 데몬이 띄우는 앱 백엔드 정의 (plugin-apps) — "workspace·stdio·persistent" 서비스의 축약형 */
   apps?: PluginAppDef[];
@@ -312,9 +313,9 @@ export interface PluginCommands {
 
 // ---- 화면 (ticket plugin-views, 결정 C). 탭 kind 는 `plugin` 하나 — 탭·카드는 {pluginId, viewId, state} 를 기억하고, 그리는 것은
 //      플러그인이다. 코어가 준 el 은 Shadow DOM 안의 요소라 플러그인 CSS 가 앱 스타일과 갈린다 (CSS 변수 --vscode-* 는 상속된다).
-//      같은 뷰가 탭·카드·사이드바 뷰릿 세 자리에 다 들어간다
+//      같은 뷰가 탭·카드·사이드바 뷰릿과 카드에 붙는 떠 있는 창(floats) 네 자리에 다 들어간다
 
-export type ViewSlot = 'tab' | 'card' | 'sidebar';
+export type ViewSlot = 'tab' | 'card' | 'sidebar' | 'float';
 
 /** mount 가 받는 컨텍스트 — 자기 자리(탭·카드)의 state·메타를 바꾼다 (사용자 확정 2026-09-24: ctx 개별 함수).
  *  사이드바 뷰릿은 탭이 없어 tabId 가 null 이고 set* 은 무동작이다.
@@ -348,6 +349,10 @@ export interface PluginViewCtx {
   setIcon(codicon: string): void;
   /** 탭·카드 라벨 옆 상태 배지 (짧은 글자·숫자). null 이면 없앤다 */
   setBadge(badge: string | number | null): void;
+  /** 탭·카드 — 이 화면이 위쪽에서 비울 높이 (px, 화면이 그리는 머리줄 등). superlite 가 이 자리의 카드 알림과 떠 있는 창(floats)을 이
+   *  선 아래에 그린다 (ticket card-corner-placement). 기본 0(본문 맨 위). 화면이 있는 동안만 유지되므로 mount 때와 높이가 바뀔 때 알린다.
+   *  사이드바·떠 있는 창 자리에서는 무동작 */
+  setTopInset(px: number): void;
   /** 이 뷰가 든 card 의 창과 무관한 id (ticket deck-card-model) — 보존 card 는 보관소가 발급한 id, 비보존은 탭 id. api.services 의
    *  owner 와 같은 값이라 그대로 넘기면 card 가 제거될 때 그 서비스가 끝난다. 보존 card 는 등록이 끝나기 전 mount 되면 탭 id 일 수 있다.
    *  사이드바는 null */
@@ -364,6 +369,38 @@ export interface PluginViewCtx {
   cancelReplace(): void;
   /** 이 card 를 대상으로 준비 중인 숨긴 교체 card 를 끝낸다 ('cancelled') — 정해 둔 시간 안에 확정되지 않을 때 대상 card 가 부른다. 없으면 무동작 */
   cancelStaged(): void;
+  /** slot 'float' — 이 떠 있는 창을 닫는다 (floats.close 와 같다). 다른 자리에서는 무동작 */
+  close(): void;
+  /** slot 'float' — 창 바깥을 눌렀다(카드·다른 떠 있는 창·다른 iframe 포함) 또는 superlite 창이 포커스를 잃었다. 펼친 목록을 접는 데 쓴다.
+   *  떠 있는 창은 키보드 포커스를 받지 않아 문서의 blur 로는 알 수 없다. 반환은 해제 함수. 다른 자리에서는 불리지 않는다 */
+  onOutside(cb: () => void): () => void;
+}
+
+/** 카드에 붙는 떠 있는 창 (ticket plugin-card-hover-popup, 사용자 확정 2026-11-09) — 터미널 card·플러그인 card 본문의 오른쪽 위에 이
+ *  플러그인의 뷰를 띄운다. 편집기 배치에 자리를 만들지 않고 그 card 에 딸린다: card 가 보이는 자리마다(덱을 나누면 자리마다, 다른 창도) 보이고,
+ *  card 를 다른 덱·그룹·창으로 옮기면 따라가며(그때 화면은 다시 mount), card 가 제거되면 끝난다. 열린 창은 card 상태 보관소에 적혀
+ *  새로고침·재실행 뒤 superlite 가 다시 붙인다 — 플러그인이 다시 열 필요가 없다 (보존하지 않는 플러그인 card 는 창 메모리뿐이라 새로고침에
+ *  사라진다). 한 card 에 여러 창이 붙으면 연 순서대로 세로로 쌓는다. 그 card 의 카드 알림과 같은 칸에 있고, 플러그인 화면이면 화면이 알린
+ *  위쪽 높이(PluginViewCtx.setTopInset) 아래에서 시작한다.
+ *
+ *  사용자가 칸을 눌러 4px 넘게 끌면 칸(알림과 창들)이 옮겨 가고, 그 자리는 card 마다 기억된다 — 끌기로 끝난 누름에는 click 이 가지 않으므로
+ *  펼치기 등은 click 으로 한다 (pointerdown·mousedown 에 걸면 끌 때도 불린다). 사용자가 창을 줄이면 superlite 가 화면을 숨기고 뷰 아이콘
+ *  (ViewDecl.icon) 네모를 그린다 — 화면은 mount 된 채 남고, 다시 펼칠 때 다시 mount 되지 않는다 (ticket card-corner-placement).
+ *
+ *  크기는 내용이 정한다: 뷰 루트 el 은 내용 너비(max-content)·내용 높이이고 superlite 가 창을 그 크기에 맞춘다. card 보다 크면 잘라서 창 안에서
+ *  스크롤한다. 창 경계 밖(그림자 포함)은 그려지지 않는다. 창 바깥의 클릭·휠은 아래 card 로 간다. 누름이 키보드 포커스를 옮기지 않는다 —
+ *  알약을 눌러도 터미널에 계속 입력된다. 그래서 창 안의 입력칸에 클릭으로 들어갈 수 없고 글 선택도 되지 않는다. 바깥 누름은 ctx.onOutside.
+ *
+ *  state 는 "무엇을 보일지"(거의 바뀌지 않는 값)만 둔다 — 바꿀 때마다 보관소에 쓰고 그 창을 다시 mount 한다. 자주 바뀌는 내용은 화면이
+ *  ctx.main.call 로 읽고, 바뀌었다는 알림은 main → api.window.all → renderer 의 views.post(대상 없이 — 떠 있는 창도 받는다) → 화면의
+ *  onMessage 로 받는다. 떠 있는 창의 ctx.card 는 붙은 card 의 id, ctx.tabId 는 null 이다 */
+export interface PluginFloats {
+  /** card 에 이 플러그인의 뷰(id)를 띄운다. card 는 터미널 card 의 tmux id(VerbContext.tmux — slcode 처럼 서비스 card 안의 셸이면 그
+   *  card), card id(PluginViewCtx.card), 탭·카드 id(PluginViewCtx.tabId) 가운데 하나 — 이 창의 세션에 열려 있어야 한다(없으면 throw).
+   *  같은 (card, id, key) 의 창이 있으면 state 만 바꾼다(같은 값이면 무동작). key 는 한 card 에 같은 뷰를 둘 이상 붙일 때만 */
+  open(card: string, id: string, state?: unknown, opts?: { key?: string }): Promise<void>;
+  /** 그 창을 닫는다. 없으면 무동작 */
+  close(card: string, id: string, opts?: { key?: string }): Promise<void>;
 }
 
 /** PluginViewCtx.shared — card 단위 공유 state */
@@ -690,6 +727,8 @@ export interface PluginApi {
   /** 코어 사건 구독 (ticket plugin-event-bus) — 활성 세션의 사건만 */
   events: PluginEvents;
   views: PluginViews;
+  /** 카드에 붙는 떠 있는 창 (ticket plugin-card-hover-popup) */
+  floats: PluginFloats;
   sidebar: PluginSidebar;
   settings: PluginSettings;
   /** 동사 레지스트리 — `superlite <이름>` 으로 부르는 동사 등록·실행 (ticket plugin-verbs) */
@@ -825,7 +864,7 @@ export interface MainModule {
 //      Origin: null 로 온다 — Origin 을 검사하는 서버는 막는다
 
 /** 바로 해제 함수를 주는 등록의 이름 — Async 가 감싸지 않는다 */
-type SubscribeName = 'on' | 'onMessage' | 'onData' | 'onClose' | 'onChange' | 'expose';
+type SubscribeName = 'on' | 'onMessage' | 'onData' | 'onClose' | 'onChange' | 'onOutside' | 'expose';
 /** Promise 로 감싼 꼴 — sandbox 의 api 는 창에 메시지를 보내고 답을 기다린다 (등록은 해제 함수를 바로 준다) */
 type Async<T> = {
   [K in keyof T]: K extends SubscribeName ? T[K]
@@ -847,12 +886,14 @@ export interface RendererApi {
     openFor(path: string): Promise<boolean>;
     /** 떠 있는 화면에 메시지 — tabId 가 있으면 그 탭·카드의 화면에만 (ViewCtx.onMessage) */
     post(message: unknown, tabId?: string): Promise<void>;
-    /** 화면이 보낸 메시지 (ViewCtx.post) — from 은 보낸 화면 */
-    onMessage(cb: (message: unknown, from: { tabId: string | null; viewId: string; slot: ViewSlot }) => void): () => void;
+    /** 화면이 보낸 메시지 (ViewCtx.post) — from 은 보낸 화면. card 는 그 화면의 ViewCtx.card (떠 있는 창이면 붙은 card) */
+    onMessage(cb: (message: unknown, from: { tabId: string | null; viewId: string; slot: ViewSlot; card: string | null }) => void): () => void;
     active(): Promise<ActiveView | null>;
   };
   /** item.view 는 매니페스트 views 의 id */
   sidebar: Async<PluginSidebar>;
+  /** id 는 매니페스트 views 의 id */
+  floats: PluginFloats;
   settings: { get<T = unknown>(key: string): Promise<T | undefined>; onChange(fn: (key: string, value: unknown) => void): () => void };
   verbs: { run(name: string, argv?: string[], as?: VerbContext): Promise<unknown> };
   apps: Async<PluginApps>;
@@ -902,6 +943,8 @@ export interface ViewCtx {
   commitReplace(): Promise<void>;
   cancelReplace(): Promise<void>;
   cancelStaged(): Promise<void>;
+  close(): Promise<void>;
+  onOutside(cb: () => void): () => void;
   notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): Promise<void>;
   main: { call<T = unknown>(name: string, method: string, ...args: unknown[]): Promise<T> };
   /** renderer 에 메시지 (RendererApi.views.onMessage) — renderer 가 없으면 버려진다 */
@@ -912,7 +955,7 @@ export interface ViewCtx {
   llm: PluginLlm;
 }
 
-/** 화면 진입 파일의 계약 — el 은 iframe 문서의 빈 요소 (높이 100%). unmount 는 다시 로드로 바뀔 때 불린다 — 자리가 사라질 때는 iframe 이
+/** 화면 진입 파일의 계약 — el 은 iframe 문서의 빈 요소 (높이 100%, 떠 있는 창이면 내용 크기 — PluginFloats). unmount 는 다시 로드로 바뀔 때 불린다 — 자리가 사라질 때는 iframe 이
  *  함께 사라져 불리지 않을 수 있다 (창이 그 화면의 구독·연결을 정리한다) */
 export interface ViewModule {
   mount(el: HTMLElement, ctx: ViewCtx): void | Promise<void>;

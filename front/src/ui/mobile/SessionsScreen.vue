@@ -68,7 +68,7 @@ async function kill(t: TerminalInfo): Promise<void> {
       <FullscreenButton />
     </header>
     <div v-if="!connection.ok" class="m-banner"><span class="msg">{{ connection.error ?? 'Reconnecting…' }}</span></div>
-    <div v-else-if="terminalState.mode === 'plain' || terminalState.mode === 'unsupported'" class="m-banner">
+    <div v-else-if="(terminalState.mode === 'plain' && connection.mode !== 'minimal') || terminalState.mode === 'unsupported'" class="m-banner">
       <span class="msg">tmux unavailable — {{ terminalState.error ?? 'no session list' }}</span>
     </div>
     <div class="m-list">

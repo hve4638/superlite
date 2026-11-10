@@ -97,6 +97,9 @@ struct RemoteState {
     /// 항상 normalize_items 를 거친 형태로 저장한다
     #[serde(default)]
     items: std::collections::BTreeMap<String, Vec<Item>>,
+    /// host → 접속 모드 (와이어 v54, ticket remote-mode-shell) — "lite"·"minimal". 없으면 full (기본값은 적지 않는다)
+    #[serde(default)]
+    modes: std::collections::BTreeMap<String, String>,
     /// 구 형식(2026-09-02 이전 고정 목록) — 읽을 때 favorites 로 옮긴다
     #[serde(default, skip_serializing)]
     pinned: Vec<Favorite>,
@@ -216,6 +219,20 @@ pub struct HostEntry {
     pub drift: bool,
     /// config 에 없고 고정도 안 됨 (즐겨찾기만 남은 host) — 접속 시도는 ssh 가 거절한다
     pub missing: bool,
+    /// 접속 모드 full|lite|minimal (와이어 v54)
+    pub mode: String,
+}
+
+/// 접속 모드 값 — remote.json modes 와 attach 의 mode 가 같은 낱말을 쓴다 (remote-mode-lite 가 lite 를 이어 쓴다)
+pub const MODES: [&str; 3] = ["full", "lite", "minimal"];
+
+fn mode_in(st: &RemoteState, host: &str) -> String {
+    st.modes.get(host).filter(|m| MODES.contains(&m.as_str())).cloned().unwrap_or_else(|| "full".into())
+}
+
+/// 원격 머신의 접속 모드 — 접속을 시작할 때 relay 가 한 번 읽는다
+pub fn connect_mode(host: &str) -> String {
+    mode_in(&load_state(), host)
 }
 
 /// 원격 탐색기 전체 응답 — FAVORITE pane(즐겨찾기 순), ALL pane(config 순, 즐겨찾기 표시),
@@ -298,6 +315,7 @@ pub fn host_list() -> HostList {
                 pinned: f.options.is_some(),
                 drift,
                 missing: cur.is_none() && f.options.is_none(),
+                mode: mode_in(&st, &f.host),
             }
         })
         .collect();
@@ -309,6 +327,7 @@ pub fn host_list() -> HostList {
             pinned: false,
             drift: false,
             missing: false,
+            mode: mode_in(&st, h),
         })
         .collect();
     let panes = st.panes.unwrap_or_default();
@@ -324,6 +343,7 @@ pub fn host_list() -> HostList {
 /// 그 최근 항목을 덮을 수 있다 — 세션 변화마다 목록을 다시 읽으므로 감수).
 /// pane 은 접힘 상태(q.host = favorite|all, q.open = 0|1),
 /// expand 는 호스트 행의 경로 아이템 펼침(q.open = 0|1 — 0 이면 collapsed 에 기록).
+/// mode 는 접속 모드(q.mode = full|lite|minimal, 와이어 v54) — full 은 항목을 지운다.
 pub fn update_state(op: &str, q: &std::collections::HashMap<String, String>) -> Result<HostList, String> {
     let host = q.get("host").map(String::as_str).unwrap_or("");
     if host.is_empty() || !host_ok(host) {
@@ -385,6 +405,15 @@ pub fn update_state(op: &str, q: &std::collections::HashMap<String, String>) -> 
                 _ => return Err("알 수 없는 pane".into()),
             }
         }
+        "mode" => match q.get("mode").map(String::as_str) {
+            Some("full") => {
+                st.modes.remove(host);
+            }
+            Some(m) if MODES.contains(&m) => {
+                st.modes.insert(host.to_string(), m.to_string());
+            }
+            _ => return Err("알 수 없는 접속 모드".into()),
+        },
         "expand" => {
             let open = q.get("open").map(String::as_str) == Some("1");
             st.collapsed.retain(|h| h != host);
@@ -459,6 +488,28 @@ fn ssh_cmd(host: &str, opts: &[String]) -> Command {
     c.kill_on_drop(true);
     c.arg(host);
     c
+}
+
+/// Minimal 데몬(데몬 `--minimal`)에 넘기는 ssh 호출 골격 (와이어 v54) — ssh_cmd 와 같은 옵션·askpass 환경을 {program, args, host, env} 로.
+/// 묻는 창이 있는 접속(askpass::ConvGuard::scope) 안에서 부른다. 데몬이 원격 이름 앞에 -t/-T 를, 뒤에 원격 명령을 붙이고 ssh 마다 nonce 를 바꾼다
+pub fn ssh_skeleton(host: &str, opts: &[String]) -> serde_json::Value {
+    let c = ssh_cmd(host, opts);
+    let std = c.as_std();
+    let mut args: Vec<String> = std.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+    args.pop(); // 끝의 host
+    let env: serde_json::Map<String, serde_json::Value> = std
+        .get_envs()
+        .filter_map(|(k, v)| Some((k.to_string_lossy().into_owned(), serde_json::Value::String(v?.to_string_lossy().into_owned()))))
+        .collect();
+    serde_json::json!({"program": std.get_program().to_string_lossy(), "args": args, "host": host, "env": env})
+}
+
+/// 헬퍼를 원격에 둘 수 없었다는 표식 (와이어 v54) — 해당 OS·arch 바이너리 없음, 업로드 실패(용량 부족 등), 헬퍼 실행 불가(noexec 126·127).
+/// tunnel 이 이 접두를 떼어 Failure.helper 로 옮기고, 프런트는 close 4504 로 받아 Minimal 로 열지 묻는다
+pub(crate) const HELPER_FAIL: &str = "\u{1}helper:";
+
+fn helper_fail(e: String) -> String {
+    format!("{HELPER_FAIL}{e}")
 }
 
 /// 호스트의 고정 저장본 ssh 옵션 — config 보다 명령줄 -o 가 우선하므로 config 가 바뀌거나
@@ -674,7 +725,7 @@ pub async fn open_tunnel(host: &str, opts: &[String], tx: Option<&StageTx>) -> R
     let a = b.answer().await?;
     let info = parse_info(&a).ok_or("원격 정보($HOME·uname) 확인 실패")?;
 
-    let bin = remote_daemon_bin(&info)?;
+    let bin = remote_daemon_bin(&info).map_err(helper_fail)?;
     let data = std::fs::read(&bin).map_err(|e| format!("데몬 바이너리 읽기 실패 {}: {e}", bin.display()))?;
     let dir = format!("$HOME/.cache/{}/bin/{:016x}", superlite_common::SLUG, superlite_common::fnv64(&data));
     let target = format!("{dir}/superlite-daemon");
@@ -693,18 +744,18 @@ pub async fn open_tunnel(host: &str, opts: &[String], tx: Option<&StageTx>) -> R
     let have = b.answer().await?.concat();
     if !have.contains('D') {
         stage(tx, "upload", Some(data.len() as u64));
-        b.upload(&target, &data, "").await.map_err(|e| format!("헬퍼 업로드 실패: {e}"))?;
+        b.upload(&target, &data, "").await.map_err(|e| helper_fail(format!("헬퍼 업로드 실패: {e}")))?;
         eprintln!("backend: ssh {host} — 헬퍼 업로드 완료 ({} bytes)", data.len());
     }
     if let Some(t) = tmux.filter(|_| !have.contains('T')) {
         stage(tx, "upload", Some(t.len() as u64));
-        b.upload(&tmux_target, &t, "").await.map_err(|e| format!("tmux 업로드 실패: {e}"))?;
+        b.upload(&tmux_target, &t, "").await.map_err(|e| helper_fail(format!("tmux 업로드 실패: {e}")))?;
         eprintln!("backend: ssh {host} — tmux 업로드 완료 ({} bytes)", t.len());
     }
     if let Some(c) = cli.filter(|_| !have.contains('C')) {
         stage(tx, "upload", Some(c.len() as u64));
         let link = format!(r#" && ln -sfn superlite "{dir}/cli/sl""#);
-        b.upload(&cli_target, &c, &link).await.map_err(|e| format!("셸 심 업로드 실패: {e}"))?;
+        b.upload(&cli_target, &c, &link).await.map_err(|e| helper_fail(format!("셸 심 업로드 실패: {e}")))?;
         eprintln!("backend: ssh {host} — 셸 심 업로드 완료 ({} bytes)", c.len());
     }
 
@@ -713,7 +764,12 @@ pub async fn open_tunnel(host: &str, opts: &[String], tx: Option<&StageTx>) -> R
     let mut hello = String::new();
     match b.so.read_line(&mut hello).await {
         Ok(n) if n > 0 && hello.trim_end() == superlite_tunnel::HELLO => {}
-        _ => return Err(b.failure().await),
+        _ => {
+            let reason = b.failure().await;
+            // 126(실행 권한 없음 — noexec)·127(없음) 은 헬퍼를 둘 수 없는 머신이다
+            let code = b.child.try_wait().ok().flatten().and_then(|s| s.code());
+            return Err(if matches!(code, Some(126 | 127)) { helper_fail(reason) } else { reason });
+        }
     }
     let Boot { child, si, so, last, .. } = b;
     Ok(Opened { child, reader: so, writer: si, info, bin: target, stderr_last: last })

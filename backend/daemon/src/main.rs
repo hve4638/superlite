@@ -51,6 +51,7 @@ mod clean;
 mod demo;
 mod front;
 mod mainwin;
+mod minimal;
 mod pluginhost;
 mod proc;
 mod req;
@@ -295,6 +296,7 @@ const USAGE: &str = "\
 
 superlite 내부에서 부르는 모드:
   superlite-daemon --tunnel [--demo <데모 이름>]  ssh 헬퍼 (ssh 통로의 원격 쪽 끝)
+  superlite-daemon --minimal                      Minimal 원격 접속 (이 PC 에서 stdio, 원격에는 아무것도 올리지 않는다)
   superlite-daemon --demo-guard <데모 이름>       데모 감시 프로세스
   superlite-daemon --demo-clean <데모 이름>       이 머신의 데모 폴더 정리
   superlite-daemon --service-host                 백그라운드 서비스 헬퍼 (unix 전용)
@@ -306,7 +308,7 @@ superlite 내부에서 부르는 모드:
 fn args_ok(args: &[&str]) -> bool {
     let is_value = |s: &str| !s.is_empty() && !s.starts_with('-');
     match *args {
-        [] | ["--version" | "--tunnel" | "--statestore" | "--clean"] => true,
+        [] | ["--version" | "--tunnel" | "--minimal" | "--statestore" | "--clean"] => true,
         ["--service-host"] => cfg!(unix),
         ["--tunnel", "--demo", v] | ["--demo-guard" | "--demo-clean" | "--credential", v] => is_value(v),
         _ => false,
@@ -373,6 +375,11 @@ async fn main() {
             }
         }
         tunnel_main().await;
+        return;
+    }
+    // --minimal: Minimal 원격 접속 (와이어 v54, ticket remote-mode-shell) — relay 가 이 PC 에서 연결마다 띄운다. 데몬 본체가 아니다
+    if std::env::args().any(|a| a == "--minimal") {
+        minimal::main_mode().await;
         return;
     }
     // --service-host: 서비스 헬퍼 모드 (와이어 v33, ticket background-service) — tmux pane 안에서 서비스 프로세스를 띄우고
@@ -1000,6 +1007,10 @@ async fn conn_writer(
         if !ok {
             break;
         }
+        // Minimal 데몬(stdout)은 줄 단위 버퍼라 개행 없는 payload 프레임이 다음 줄까지 묶인다 — 프레임마다 비운다. 소켓에는 무동작
+        if w.flush().await.is_err() {
+            break;
+        }
     }
 }
 
@@ -1316,9 +1327,10 @@ async fn handle_conn(
                             watch::start_watcher(r, tx.clone(), watcher_slot.clone(), watch_extra.clone());
                         }
                         cleanup.session = Some(s);
-                        // terminal (와이어 v17): 이 데몬의 터미널 방식 — 프론트가 사이드바 아이콘·경고를 정한다
+                        // terminal (와이어 v17): 이 데몬의 터미널 방식 — 프론트가 사이드바 아이콘·경고를 정한다.
+                        // mode (와이어 v54, ticket remote-mode-shell): 접속 모드 — 본체는 full, Minimal 데몬(minimal 모듈)은 minimal, 이후 Lite 는 lite
                         let _ = tx.send(
-                            json!({"id": req["id"], "result": {"rootPath": path, "resumed": resumed, "terminal": tmux::mode_json(), "terms": live_terms}})
+                            json!({"id": req["id"], "result": {"rootPath": path, "resumed": resumed, "terminal": tmux::mode_json(), "terms": live_terms, "mode": "full"}})
                                 .to_string(),
                         );
                     }
@@ -1478,6 +1490,7 @@ mod args_tests {
             &[][..],
             &["--version"],
             &["--tunnel"],
+            &["--minimal"],
             &["--tunnel", "--demo", "repo-1"],
             &["--demo-guard", "repo-1"],
             &["--demo-clean", "repo-1"],
@@ -1510,6 +1523,8 @@ mod args_tests {
             &["--pipe", "--demo", "repo-1"],
             &["--version", "--help"],
             &["--statestore", "x"],
+            &["--minimal", "x"],
+            &["--minimal", "--tunnel"],
         ] {
             assert!(!args_ok(args), "{args:?}");
         }

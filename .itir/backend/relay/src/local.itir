@@ -21,6 +21,9 @@ export fn resolve(src) -> resolved_and_commit? {
 export fn archive(src, commit, zip, tx) {
   role: 진행 {"phase":"archive"} 뒤 `git archive --format=zip --prefix=src/ -o <zip> <커밋> [-- <path>]` — 최상위 폴더 `src/` 아래에 저장소 내용(path 가 있으면 그 아래만)
 }
+export fn show(repo, commit, file) -> text? {
+  role: 그 커밋의 파일 하나 (git show). 없으면 None — 마켓플레이스 목록·plugin.json (market.rs)
+}
 export fn lookup(q) -> Found? {
   role: 검색 — parse 가 못 읽거나 resolve 가 None 이거나 그 커밋의 (path/)plugin.json(git show <커밋>:<파일>)이 없거나 id 가 manifest_id 규칙에 안 맞으면 None. src 는 `local:<repo>[/path][@ref]`, 설명은 그 커밋의 제목 줄(git log -1 --format=%s), 페이지(url)는 없다
 }

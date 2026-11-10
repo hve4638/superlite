@@ -3,6 +3,19 @@ role: 플러그인 버전의 높낮이 (사용자 결정 2026-10-06) — Plugins
 // 'upgrade' | 'older' | 'other'
 export type VersionStep
 fn parts(v) -> parts?
+fn semver(v) -> SemVer?
+fn compare(a, b) -> order {
+  role: semver 2.0 우선순위 (prerelease 는 같은 판보다 낮고, 식별자는 숫자는 숫자로·숫자가 문자보다 낮다)
+}
+fn comparators(range) -> comparators? {
+  role: 범위 → 비교식들 (공백은 AND). ^ 는 왼쪽에서 처음 나오는 0 아닌 자리를, ~ 는 minor 를 고정하고 상한은 -0 (npm). ||·하이픈·x 자리·부분 판은 null
+}
+export fn parseDep(s) -> id_and_range? {
+  role: depends 항목 "id" 또는 "id<범위>" → id·범위 (사용자 결정 2026-11-08 — npm semver 범위의 부분집합을 같은 뜻으로: ^ ~ >= > <= < = 와 연산자 없는 판). 꼴이 아니면 null. 데몬 main 호스트(pluginhost.mjs)가 같은 규칙의 사본을 갖는다
+}
+export fn satisfies(version, range) -> bool {
+  role: 판이 범위에 맞는가 — npm 규칙대로 prerelease 판은 같은 major.minor.patch 의 prerelease 를 적은 비교식이 있을 때만. 판을 읽지 못하면 false (front/test/pluginVersion.test.ts)
+}
 export fn versionStep(installed, found) -> VersionStep {
   role: 설치본 버전 → 받을 버전의 방향 — 꼴이 아니거나, 받을 쪽에 꼬리가 붙었거나, 숫자 부분이 같으면 other (1.1.0 → 1.1.1 upgrade, 1.1.0 → 1.1.1-dev other, 1.1.0-alpha → 1.1.1 upgrade, 1.1.0 ↔ 1.1.0-dev other)
 }

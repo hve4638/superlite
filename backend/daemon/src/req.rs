@@ -13,7 +13,12 @@ use crate::err;
 /// (mtime_ms, size) 기반 etag — VS Code 와 동일한 구성. 내용 해시가 아니라 stat 스냅샷이다.
 fn file_etag(meta: &std::fs::Metadata) -> String {
     // mtime 미지원 fs 에선 0 — etag 가 크기 전용으로 강등된다 (리눅스에선 사실상 없음)
-    format!("{}-{}", file_mtime(meta), meta.len())
+    etag_of(file_mtime(meta), meta.len())
+}
+
+/// etag 문자열 꼴 — Minimal 데몬(minimal 모듈)도 원격 stat 값으로 같은 꼴을 만든다
+pub(crate) fn etag_of(mtime_ms: u64, size: u64) -> String {
+    format!("{mtime_ms}-{size}")
 }
 
 /// 수정 시각(ms) — 못 읽으면 0. etag 의 앞 절반이고, stat hash(와이어 v38)·rename overwrite 응답이 따로 싣는다
@@ -51,16 +56,16 @@ static FS_LOCK: LazyLock<tokio::sync::Mutex<()>> = LazyLock::new(|| tokio::sync:
 
 /// readFile 의 기본 크기 상한 — VS Code 의 텍스트 편집기 상한(50MB)과 동일. 초과는 에러가
 /// 아니라 unopenable(large) 반환이다 — 프론트가 탭을 열고 실측 크기와 함께 안내를 띄운다.
-const READ_MAX_BYTES: u64 = 50 * 1024 * 1024;
+pub(crate) const READ_MAX_BYTES: u64 = 50 * 1024 * 1024;
 
 /// 트리(readDir)에서 숨기는 basename — VS Code files.exclude 기본값.
 /// node_modules 는 VS Code 기본과 동일하게 트리에 보인다.
 /// ponytail: 설정 시스템이 없어 하드코딩 — 사용자 설정이 생기면 여기로 합류.
-const FILES_EXCLUDED: [&str; 5] = [".git", ".svn", ".hg", ".DS_Store", "Thumbs.db"];
+pub(crate) const FILES_EXCLUDED: [&str; 5] = [".git", ".svn", ".hg", ".DS_Store", "Thumbs.db"];
 
 /// 검색(rg)·quickOpen 걷기(ignore 크레이트) 공통 제외 글롭 — files.exclude + search.exclude 기본값
 /// (node_modules 등). rg 의 -g 와 ignore::overrides 는 같은 글롭 문법·같은 부정(!) 의미다.
-const EXCLUDE_GLOBS: [&str; 8] = [
+pub(crate) const EXCLUDE_GLOBS: [&str; 8] = [
     "!**/.git",
     "!**/.svn",
     "!**/.hg",
@@ -76,7 +81,7 @@ const EXCLUDE_GLOBS: [&str; 8] = [
 /// (useIgnoreFiles=true, useParentIgnoreFiles/useGlobalIgnoreFiles=false).
 /// --no-require-git 만 주면 부모·글로벌 gitignore 까지 새어 들어와 파일이 조용히 사라진다.
 /// quickOpen 걷기의 WalkBuilder 설정(list_files)은 이 인자들의 라이브러리 대응이다.
-fn rg_exclude_args() -> Vec<&'static str> {
+pub(crate) fn rg_exclude_args() -> Vec<&'static str> {
     let mut args = vec!["--hidden", "--no-require-git", "--no-ignore-parent", "--no-ignore-global"];
     for g in EXCLUDE_GLOBS {
         args.extend(["-g", g]);
@@ -99,9 +104,14 @@ const PAYLOAD_MIN_BYTES: usize = 4096;
 
 /// base64 요청분의 응답 — 대형은 부풀림(1.33x) 없이 원본 바이트를 payload 로, 소형은 base64 JSON
 fn base64_out(bytes: Vec<u8>, meta: &std::fs::Metadata) -> ReadOut {
+    base64_out_etag(bytes, file_etag(meta))
+}
+
+/// base64_out 의 etag 판 — Minimal 데몬이 원격 stat 값으로 부른다
+pub(crate) fn base64_out_etag(bytes: Vec<u8>, etag: String) -> ReadOut {
     if bytes.len() >= PAYLOAD_MIN_BYTES {
         return ReadOut::Payload {
-            meta: json!({"etag": file_etag(meta)}),
+            meta: json!({"etag": etag}),
             body: bytes,
             enc: "raw",
             typ: "base64",
@@ -109,7 +119,36 @@ fn base64_out(bytes: Vec<u8>, meta: &std::fs::Metadata) -> ReadOut {
     }
     use base64::Engine as _;
     let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    ReadOut::Json(json!({"content": b64, "etag": file_etag(meta)}))
+    ReadOut::Json(json!({"content": b64, "etag": etag}))
+}
+
+/// 텍스트 읽기 응답 — UTF-8 이면 내용(대형은 deflate-raw payload), 아니면 unopenable binary. read_file 과 Minimal 데몬이 함께 쓴다
+pub(crate) fn text_out(bytes: Vec<u8>, etag: String) -> Result<ReadOut, String> {
+    match String::from_utf8(bytes) {
+        Ok(content) => {
+            if content.len() >= PAYLOAD_MIN_BYTES {
+                // deflate-raw: 브라우저 DecompressionStream('deflate-raw') 대응 (zlib 헤더 없음)
+                use std::io::Write as _;
+                let mut enc = flate2::write::DeflateEncoder::new(
+                    Vec::new(),
+                    flate2::Compression::default(),
+                );
+                enc.write_all(content.as_bytes()).map_err(err)?;
+                let body = enc.finish().map_err(err)?;
+                return Ok(ReadOut::Payload {
+                    meta: json!({"etag": etag}),
+                    body,
+                    enc: "deflate-raw",
+                    typ: "text",
+                });
+            }
+            Ok(ReadOut::Json(json!({"content": content, "etag": etag})))
+        }
+        Err(_) => Ok(ReadOut::Json(json!({
+            "unopenable": {"kind": "binary"},
+            "etag": etag,
+        }))),
+    }
 }
 
 pub(crate) async fn read_file(p: &Value, root: &Path) -> Result<ReadOut, String> {
@@ -154,31 +193,7 @@ pub(crate) async fn read_file(p: &Value, root: &Path) -> Result<ReadOut, String>
     if b64 {
         return Ok(base64_out(bytes, &meta));
     }
-    match String::from_utf8(bytes) {
-        Ok(content) => {
-            if content.len() >= PAYLOAD_MIN_BYTES {
-                // deflate-raw: 브라우저 DecompressionStream('deflate-raw') 대응 (zlib 헤더 없음)
-                use std::io::Write as _;
-                let mut enc = flate2::write::DeflateEncoder::new(
-                    Vec::new(),
-                    flate2::Compression::default(),
-                );
-                enc.write_all(content.as_bytes()).map_err(err)?;
-                let body = enc.finish().map_err(err)?;
-                return Ok(ReadOut::Payload {
-                    meta: json!({"etag": file_etag(&meta)}),
-                    body,
-                    enc: "deflate-raw",
-                    typ: "text",
-                });
-            }
-            Ok(ReadOut::Json(json!({"content": content, "etag": file_etag(&meta)})))
-        }
-        Err(_) => Ok(ReadOut::Json(json!({
-            "unopenable": {"kind": "binary"},
-            "etag": file_etag(&meta),
-        }))),
-    }
+    text_out(bytes, file_etag(&meta))
 }
 
 pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<Value, String> {
@@ -550,27 +565,8 @@ pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<V
             if hash.is_empty() || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
                 return Err("hash 는 커밋 해시만".into());
             }
-            let out = run(&git_dir(root, p)?, "git", &[
-                "diff-tree", "--no-commit-id", "-m", "--first-parent", "--root", "-r", "-M", "-z", "--name-status", hash,
-            ]).await?;
-            let mut items = Vec::new();
-            let mut f = out.split('\0');
-            while let Some(status) = f.next() {
-                let Some(path) = f.next() else { break };
-                let letter = status.chars().next().unwrap_or('M');
-                let (kind, from, path) = match letter {
-                    'A' => ("added", None, path),
-                    'D' => ("deleted", None, path),
-                    // R·C 는 옛 경로 다음에 새 경로 — 복사는 옛 파일이 남으므로 added
-                    'R' => ("modified", Some(path), f.next().unwrap_or("")),
-                    'C' => ("added", None, f.next().unwrap_or("")),
-                    _ => ("modified", None, path),
-                };
-                let mut item = json!({"path": path, "kind": kind});
-                if let Some(from) = from { item["from"] = json!(from); }
-                items.push(item);
-            }
-            Ok(json!(items))
+            let out = run(&git_dir(root, p)?, "git", &commit_files_args(hash)).await?;
+            Ok(parse_commit_files(&out))
         }
         // 인덱스(스테이징) 만 커밋 — 전체 커밋은 프론트가 gitStage(전부) 를 먼저 보낸다
         "gitCommit" => {
@@ -607,20 +603,9 @@ pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<V
         "gitLog" => {
             let n = p["limit"].as_u64().unwrap_or(50).to_string();
             // %x1f 구분 — subject(%s) 는 한 줄이라 행 단위 파싱이 안전하다
-            let out = run(&git_dir(root, p)?, "git", &["log", "--format=%H%x1f%s%x1f%an%x1f%ar", "-n", &n]).await;
+            let out = run(&git_dir(root, p)?, "git", &log_args(&n)).await;
             // unborn/비 git 은 빈 목록
-            let out = out.unwrap_or_default();
-            let items: Vec<Value> = out
-                .lines()
-                .filter_map(|l| {
-                    let mut f = l.split('\x1f');
-                    Some(json!({
-                        "hash": f.next()?, "subject": f.next()?,
-                        "author": f.next()?, "date": f.next()?,
-                    }))
-                })
-                .collect();
-            Ok(json!(items))
+            Ok(parse_git_log(&out.unwrap_or_default()))
         }
         "gitBranches" => {
             let out = run(&git_dir(root, p)?, "git", &["for-each-ref", "refs/heads", "--format=%(refname:short)"]).await?;
@@ -640,13 +625,24 @@ async fn search(root: &Path, p: &Value) -> Result<Value, String> {
     if query.is_empty() {
         return Ok(json!([]));
     }
+    let args = search_args(query, p["opts"]["caseSensitive"].as_bool().unwrap_or(false));
+    let out = run_rg(root, &args).await?;
+    Ok(parse_rg(&out))
+}
+
+/// 검색의 rg 인자 (질의·대소문자 옵션 포함) — Minimal 데몬이 원격 rg 에 같은 인자를 준다
+pub(crate) fn search_args<'a>(query: &'a str, case_sensitive: bool) -> Vec<&'a str> {
     let mut args = vec!["--json", "--fixed-strings"];
     args.extend(rg_exclude_args());
-    if !p["opts"]["caseSensitive"].as_bool().unwrap_or(false) {
+    if !case_sensitive {
         args.push("--ignore-case");
     }
     args.extend(["--", query]);
-    let out = run_rg(root, &args).await?;
+    args
+}
+
+/// rg --json 출력 → [{path, matches:[{line, lineText, ranges}]}]
+pub(crate) fn parse_rg(out: &str) -> Value {
     let mut files: Vec<(String, Vec<Value>)> = Vec::new();
     for line in out.lines() {
         let Ok(v) = serde_json::from_str::<Value>(line) else { continue };
@@ -676,9 +672,7 @@ async fn search(root: &Path, p: &Value) -> Result<Value, String> {
             _ => files.push((path, vec![m])),
         }
     }
-    Ok(Value::Array(
-        files.into_iter().map(|(path, ms)| json!({"path": path, "matches": ms})).collect(),
-    ))
+    Value::Array(files.into_iter().map(|(path, ms)| json!({"path": path, "matches": ms})).collect())
 }
 
 /// git 계열 RPC 의 작업 디렉토리 — repo 파라미터(와이어 v13, 루트 상대 디렉토리, 없거나 '' 면
@@ -746,7 +740,60 @@ fn scan_repos(root: &Path) -> Vec<String> {
 async fn git_status(root: &Path) -> Result<Value, String> {
     // WHY: -z(NUL 구분)라야 경로가 quote 없이 원문 그대로 나온다 — 비ASCII·따옴표·제어문자 모두.
     // -uall: 신규 디렉토리를 'dir/' 한 줄이 아니라 파일 단위로 — 파일별 stage/discard 의 단위
-    let out = run(root, "git", &["status", "--porcelain=v2", "--branch", "-uall", "-z"]).await?;
+    let out = run(root, "git", &STATUS_ARGS).await?;
+    Ok(parse_git_status(&out))
+}
+
+pub(crate) const STATUS_ARGS: [&str; 5] = ["status", "--porcelain=v2", "--branch", "-uall", "-z"];
+
+/// 커밋의 변경 파일 목록 인자 (와이어 v20)
+pub(crate) fn commit_files_args(hash: &str) -> [&str; 10] {
+    ["diff-tree", "--no-commit-id", "-m", "--first-parent", "--root", "-r", "-M", "-z", "--name-status", hash]
+}
+
+/// diff-tree -z --name-status 출력 → [{path, kind, from?}]
+pub(crate) fn parse_commit_files(out: &str) -> Value {
+    let mut items = Vec::new();
+    let mut f = out.split('\0');
+    while let Some(status) = f.next() {
+        let Some(path) = f.next() else { break };
+        let letter = status.chars().next().unwrap_or('M');
+        let (kind, from, path) = match letter {
+            'A' => ("added", None, path),
+            'D' => ("deleted", None, path),
+            // R·C 는 옛 경로 다음에 새 경로 — 복사는 옛 파일이 남으므로 added
+            'R' => ("modified", Some(path), f.next().unwrap_or("")),
+            'C' => ("added", None, f.next().unwrap_or("")),
+            _ => ("modified", None, path),
+        };
+        let mut item = json!({"path": path, "kind": kind});
+        if let Some(from) = from { item["from"] = json!(from); }
+        items.push(item);
+    }
+    json!(items)
+}
+
+/// git log 인자 — %x1f 구분, subject(%s) 는 한 줄이라 행 단위 파싱이 안전하다
+pub(crate) fn log_args(n: &str) -> [&str; 4] {
+    ["log", "--format=%H%x1f%s%x1f%an%x1f%ar", "-n", n]
+}
+
+pub(crate) fn parse_git_log(out: &str) -> Value {
+    let items: Vec<Value> = out
+        .lines()
+        .filter_map(|l| {
+            let mut f = l.split('\x1f');
+            Some(json!({
+                "hash": f.next()?, "subject": f.next()?,
+                "author": f.next()?, "date": f.next()?,
+            }))
+        })
+        .collect();
+    json!(items)
+}
+
+/// git status --porcelain=v2 --branch -z 출력 → {branch, head, ahead, dirty, changes}
+pub(crate) fn parse_git_status(out: &str) -> Value {
     let mut branch = String::new();
     let mut head = String::new();
     let mut ahead = 0u64;
@@ -791,13 +838,13 @@ async fn git_status(root: &Path) -> Result<Value, String> {
             }
         }
     }
-    Ok(json!({"branch": branch, "head": head, "ahead": ahead, "dirty": !changes.is_empty(), "changes": changes}))
+    json!({"branch": branch, "head": head, "ahead": ahead, "dirty": !changes.is_empty(), "changes": changes})
 }
 
 /// quickOpen 걷기의 파일 수 상한 — 규칙을 다 적용해도 이 위로는 (gitignore 없는 홈 디렉터리 등)
 /// 빠른 열기 목록의 가치보다 걷는 비용이 크다. VS Code 의 maxResults 자리. 부분 목록이 되면
 /// 빠른 열기만 손해다 (탐색기는 readDir, 검색은 rg)
-const WALK_MAX: usize = 50_000;
+pub(crate) const WALK_MAX: usize = 50_000;
 
 /// quickOpen 응답 상한 — VS Code anythingQuickAccess MAX_RESULTS. 와이어로 나가는 것은 항상 이 이하
 const QUICK_MAX: usize = 512;
@@ -822,6 +869,11 @@ pub(crate) async fn quick_open(p: &Value, root: &Path, cache: &QuickCache) -> Re
         }
         Arc::clone(slot.as_ref().unwrap())
     };
+    Ok(quick_filter(&files, &pattern))
+}
+
+/// 빠른 열기 거르기 — 파일명 subsequence 매치가 앞, 전체 경로 매치가 뒤. pattern 은 소문자 문자열. Minimal 데몬도 쓴다
+pub(crate) fn quick_filter(files: &[String], pattern: &[char]) -> Value {
     let mut name_hits = Vec::new();
     let mut path_hits = Vec::new();
     for path in files.iter() {
@@ -838,7 +890,7 @@ pub(crate) async fn quick_open(p: &Value, root: &Path, cache: &QuickCache) -> Re
     name_hits.append(&mut path_hits);
     let limit_hit = name_hits.len() > QUICK_MAX;
     name_hits.truncate(QUICK_MAX);
-    Ok(json!({"items": name_hits, "limitHit": limit_hit}))
+    json!({"items": name_hits, "limitHit": limit_hit})
 }
 
 /// 대소문자 무시 subsequence 매칭 — 매치 문자들의 UTF-16 인덱스(프론트 하이라이트 좌표계).

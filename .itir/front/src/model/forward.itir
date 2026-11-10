@@ -1,10 +1,11 @@
+import { RemoteMode } from '../backend/types'
 import { backendApiUrl } from './host'
 import { tauri } from './tauri'
 
 role: 원격 포트 포워드 (ticket remote-port-forward) — URL 탭의 "데몬 위치 기준 접속" 토글이 relay 의 /forward·/forward/close 를 부르는 HTTP 모듈. 데몬 와이어가 아니다 — 포워드는 relay 가 `ssh -N -L 127.0.0.1:N:host:port` 로 relay(=사용자 PC) 안에서 끝낸다. 그래서 앱 모드 + 원격 세션에서만 의미가 있다: 웹 모드는 브라우저가 relay 머신 밖일 수 있어 범위 밖(사용자 결정 2026-09-24), 로컬 세션은 대상이 없다. 수명은 탭이 쥔다 — UrlView 가 켤 때 open, 끌 때·닫힐 때 close. 세션의 마지막 /ws 가 끊기면 relay 가 거두므로 재접속 뒤 다시 open (포트가 달라도 무방 — 주소칸은 원래 URL). 같은 (세션, host, port) 는 relay 가 참조 수로 공유. 프로그램 진입로(plugin-url-app 등)는 editors.openUrl(url, { proxy: true }) — 이 모듈을 직접 부르지 않는다. sessions 를 import 하지 않는다 (window 와 순환) — root 는 SessionCtx.root 로 받는다
 
-export fn forwardSupported(root) -> boolean {
-  role: 이 세션에서 토글이 의미 있는가 — 앱(tauri) + ssh://host root. 토글 버튼 표시·기본값(켬)·프로그램 열기의 proxy 기본값이 같은 판정
+export fn forwardSupported(root, mode?) -> boolean {
+  role: 이 세션에서 토글이 의미 있는가 — 앱(tauri) + ssh://host root + 접속 모드(SessionCtx.watch.connection.mode, 기본 full)가 minimal 아님 (Minimal 은 relay 가 /forward 를 거절한다, 와이어 v54 — 포워드는 후속 ticket). 토글 버튼 표시·기본값(켬)·프로그램 열기의 proxy 기본값이 같은 판정
 }
 export fn forwardTarget(url) -> target? {
   role: URL 의 포워드 대상 — http 만 (https 는 인증서 이름 불일치, 후속 ticket url-tab-forward-https). 기본 포트 80, IPv6 대괄호 제거

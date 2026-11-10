@@ -177,6 +177,18 @@ pub fn archive_url(repo: &str, commit: &str) -> String {
     format!("{WEB}/{repo}/archive/{commit}.zip")
 }
 
+/// 그 커밋의 파일 하나 (raw.githubusercontent.com, API 한도 밖) — 없으면 None (마켓플레이스 목록·plugin.json, market.rs)
+pub async fn raw(c: &reqwest::Client, repo: &str, commit: &str, file: &str) -> Result<Option<String>, String> {
+    let r = c.get(format!("https://raw.githubusercontent.com/{repo}/{commit}/{file}")).send().await.map_err(|e| format!("GitHub 접속 실패: {e}"))?;
+    if r.status() == 404 {
+        return Ok(None);
+    }
+    if !r.status().is_success() {
+        return Err(format!("GitHub 응답 HTTP {}", r.status()));
+    }
+    r.text().await.map(Some).map_err(|e| format!("GitHub 응답 읽기 실패: {e}"))
+}
+
 /// 검색 — 검색어가 GitHub 출처로 읽히고, repo 가 있고, 그 ref 의 (path/)plugin.json 이 있고 id 가 쓸 수 있을 때만 Some. 접속 실패는
 /// Err. 확인은 API 를 쓰지 않는다(resolve·raw.githubusercontent.com). repo 설명만 repo_info 로
 pub async fn lookup(q: &str) -> Result<Option<Found>, String> {

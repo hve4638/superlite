@@ -14,7 +14,7 @@ import { reactive, toRaw, watch } from '@vue/reactivity';
 import type {
   NotifyAction, OpenViewOpts, PluginCommands, PluginViewCtx, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, Severity, SettingItem, SettingsSection, SidebarItem,
 } from '../../../plugin-api';
-import { activeMachine, createStorage, inScope, instanceKey, machineOf, onPluginDeactivate, plugins, recordOf, scopeSessions, sessionFor, type PluginRecord } from './plugin';
+import { activeMachine, createStorage, inScope, instanceKey, machineOf, minimalMachine, onPluginDeactivate, plugins, recordOf, scopeSessions, sessionFor, type PluginRecord } from './plugin';
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
 import { wakePlugins } from './pluginBus';
@@ -84,6 +84,25 @@ function findServiceCard(tmux: string, at: SessionCtx): TabLoc | null {
       const c = t.kind === 'deck' ? t.cards.tabs.find(own) : undefined;
       if (c && t.kind === 'deck') return { groupId: g.id, holder: t.cards, hostTabId: t.id, tab: c };
     }
+  }
+  return null;
+}
+
+/** 떠 있는 창의 대상 card (ticket plugin-card-hover-popup) — 이 창의 세션에 열린 터미널·플러그인 탭·카드 가운데 ref 가 tmux id(터미널,
+ *  또는 그 tmux 의 서비스를 연 플러그인 card)·card id(보관소 id)·탭 id 인 것. 터미널 card 의 card id 는 tmux id 다 */
+export function locateCard(ref: string): { at: SessionCtx; card: Card } | null {
+  for (const at of allSessionCtxs()) {
+    const tmuxOf = (term: number): string | undefined => at.terminals.terminals.list.find((t) => t.id === term)?.tmux?.id;
+    const hit = (c: Card): boolean => (c.kind === 'terminal' || c.kind === 'plugin')
+      && (c.id === ref || at.decks.sidOf(c) === ref || (c.kind === 'terminal' && tmuxOf(c.term) === ref));
+    for (const g of at.editors.editors.groups) {
+      for (const t of g.tabs) {
+        const c = t.kind === 'deck' ? t.cards.tabs.find(hit) : hit(t as Card) ? (t as Card) : undefined;
+        if (c) return { at, card: c };
+      }
+    }
+    const svc = findServiceCard(ref, at);
+    if (svc) return { at, card: svc.tab as Card };
   }
   return null;
 }
@@ -659,7 +678,7 @@ export function createCommandsApi(rec: PluginRecord): PluginCommands {
 /** 이 PC 에만 설치되어 그 원격 머신의 세션에서 꺼진 workspace 플러그인 — 뷰 슬롯이 Install on <원격> 을 띄운다. 켜져 있는 것만
  *  (꺼짐은 id 단위라 복사해도 꺼져 있다 — 알림·Plugins 뷰와 같은 규칙), 로드 중이면 그 원격의 설치본을 아직 모르므로 없음 */
 export function missingOnRemote(pluginId: string, machine: string): PluginRecord | null {
-  if (machine === '' || plugins.loading || instanceKey(pluginId, machine) !== null) return null;
+  if (machine === '' || plugins.loading || minimalMachine(machine) || instanceKey(pluginId, machine) !== null) return null;
   return plugins.list.find((p) => p.id === pluginId && p.machine === '' && p.type === 'workspace' && p.status !== 'disabled' && p.status !== 'error') ?? null;
 }
 
@@ -669,6 +688,8 @@ export function missingViewNote(pluginId: string, viewId: string, machine: strin
   const rec = key === null ? undefined : (plugins.list.find((p) => p.key === key) ?? recordOf(key));
   if (plugins.loading) return 'Loading plugins…';
   if (missingOnRemote(pluginId, machine) !== null) return `Plugin "${pluginId}" is not installed on ${machine}.`;
+  // Minimal 세션(와이어 v54)은 원격에 아무것도 올리지 않아 그 머신의 workspace 플러그인이 없다
+  if (key === null && minimalMachine(machine)) return `Plugin "${pluginId}" does not run in Minimal sessions.`;
   // 어느 머신에도 없으면 유형을 몰라 설치할 머신을 적지 않는다
   if (rec === undefined) return `Plugin "${pluginId}" is not installed.`;
   if (rec.status === 'disabled') return `Plugin "${pluginId}" is disabled. Enable it in the Plugins view.`;

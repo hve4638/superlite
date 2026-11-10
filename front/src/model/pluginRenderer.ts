@@ -110,6 +110,7 @@ function rendererCalls(rec: PluginRecord, inst: Instance): Map<string, Fn> {
   put(m, 'fs', api.fs, ['read', 'write', 'stat', 'readDir', 'search']);
   put(m, 'editor', api.editor, ['open', 'active', 'text']);
   put(m, 'views', api.views, ['openFor', 'active']);
+  put(m, 'floats', api.floats, ['open', 'close']);
   m.set('views.post', (message, tabId) => {
     // 내려가는 중인 화면에 보낸 것은 거부된다 — 버린다
     for (const v of inst.views) if (tabId === undefined || tabId === null || v.tabId === tabId) for (const h of v.hears) void Promise.resolve(h(message)).catch(() => {});
@@ -257,9 +258,10 @@ async function sync(): Promise<void> {
   }
 }
 
-/** 화면 하나를 iframe 으로 — PluginView 가 부른다 (def 는 frameEntry 가 있는 매니페스트 뷰). ctx 는 PluginView 가 만든 그 자리의 것,
- *  state 는 그 탭의 지금 state (화면이 다시 로드되면 그때의 값으로 mount) */
-export async function openFrameView(host: HTMLElement, def: PluginViewDef, pluginId: string, viewId: string, machine: string, ctx: PluginViewCtx, state: () => unknown, onFocus: () => void, onDown: () => void): Promise<PluginFrame> {
+/** 화면 하나를 iframe 으로 — PluginView·FloatView 가 부른다 (def 는 frameEntry 가 있는 매니페스트 뷰). ctx 는 그 자리의 것,
+ *  state 는 그 탭의 지금 state (화면이 다시 로드되면 그때의 값으로 mount). float 를 주면 떠 있는 창 (루트 너비 상한 max, 크기는 onSize,
+ *  사용자의 끌기는 onDrag·onDrop, 커서 들고 남은 onHover) */
+export async function openFrameView(host: HTMLElement, def: PluginViewDef, pluginId: string, viewId: string, machine: string, ctx: PluginViewCtx, state: () => unknown, onFocus: () => void, onDown: () => void, float?: { max: number; onSize(w: number, h: number): void; onDrag(x: number, y: number, from?: { x: number; y: number }): void; onDrop(): void; onHover(on: boolean): void }): Promise<PluginFrame> {
   const key = instanceKey(pluginId, machine);
   const inst = key === null ? undefined : instances.get(key);
   const rec = key === null ? undefined : recordOf(key);
@@ -274,13 +276,13 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
   put(m, 'services', ctx.services, ['start', 'stop', 'list', 'send', 'connect', 'open', 'onMessage']);
   putFolder(m, ctx.folder);
   m.set('platform', loose(ctx.platform));
-  for (const n of ['setState', 'setTitle', 'setIcon', 'setBadge', 'commitReplace', 'cancelReplace', 'cancelStaged'] as const) m.set(n, loose(ctx[n], ctx));
+  for (const n of ['setState', 'setTitle', 'setIcon', 'setBadge', 'setTopInset', 'commitReplace', 'cancelReplace', 'cancelStaged', 'close', 'onOutside'] as const) m.set(n, loose(ctx[n], ctx));
   if (ctx.shared !== null) put(m, 'shared', ctx.shared, ['get', 'all', 'set', 'on']);
   m.set('notify', (severity, message, action, opts) => notifyFromPlugin(rec.id, severity as never, String(message), action as never, opts as never));
   m.set('main.call', (iface, method, ...args) => mainCall(rec, iface, method, args));
   m.set('llm.experiment.chat', (input, opts) => chat(input as string, opts as LlmChatOptions | undefined));
   m.set('post', (message) => {
-    for (const h of inst.hears) void Promise.resolve(h(message, { tabId: ctx.tabId, viewId, slot: ctx.slot })).catch(() => {});
+    for (const h of inst.hears) void Promise.resolve(h(message, { tabId: ctx.tabId, viewId, slot: ctx.slot, card: ctx.card })).catch(() => {});
   });
   m.set('onMessage', (cb) => {
     slot.hears.add(cb as Hear);
@@ -294,7 +296,8 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
     onKey: (k) => runKeybinding(k),
     onFocus,
     onDown,
-  }, host);
+    ...(float ? { onSize: float.onSize, onDrag: float.onDrag, onDrop: float.onDrop, onHover: float.onHover } : {}),
+  }, host, float?.max);
   inst.views.add(slot);
   void frame.gone.then(() => inst.views.delete(slot));
   return frame;

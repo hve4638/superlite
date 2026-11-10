@@ -321,199 +321,24 @@ pub fn list_plugins(dev_dirs: &[String]) -> Vec<PluginEntry> {
     out
 }
 
-// ---- 내장 플러그인 (ticket orchestration-plugin) — 앱 옆 `plugins/<폴더>/` (build.sh 가 repo plugins/ 를 번들 리소스로 둔다,
-// 개발은 SUPERLITE_PLUGINS_DIR 우회). 로더는 이 폴더를 직접 읽지 않는다 — 사용자가 Plugins 뷰에서 설치하면 그 폴더를
-// `config_dir()/plugins/<같은 이름>/` 으로 복사하고, 그 뒤로는 사용자 플러그인과 구분 없이 로드·켜고 끄기 (사용자 결정
-// 2026-09-25: 설치본을 직접 고쳐 쓸 수 있고 로더가 한 곳만 본다). 제거는 그 복사본 삭제
+// ---- 설치본 제거
 
-fn bundled_plugins_dir() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("SUPERLITE_PLUGINS_DIR") {
-        return Some(PathBuf::from(p));
-    }
-    std::env::current_exe().ok().map(|e| e.with_file_name("plugins"))
-}
+/// 예전 판이 앱에 동봉해 Plugins 뷰 Built-in 절로 설치하던 플러그인의 폴더 이름 (ticket bundled-plugins-remove — 동봉은 빠지고 설치는
+/// 마켓플레이스 목록으로만 한다). 그 설치본은 출처 기록이 없어도 지울 수 있다 — 지우고 목록에서 다시 설치하는 것이 전환 길이다 (사용자 결정: 수동)
+const FORMER_BUNDLED: &[&str] = &["orchestration", "slcode-plugin", "superlite-for-agents"];
 
-/// GET /plugins/bundled 항목 — name 은 폴더 이름(설치·제거의 키이자 설치본 폴더 이름), installed 는 설치 폴더에 같은 이름이
-/// 있는지, modified 는 그 설치본이 고친 설치본인지 (bundled_modified, ticket bundled-plugin-update — 설치되지 않았으면 false)
-#[derive(Serialize)]
-pub struct BundledEntry {
-    pub name: String,
-    pub dir: String,
-    pub manifest: String,
-    pub installed: bool,
-    pub modified: bool,
-}
-
-pub fn list_bundled() -> Vec<BundledEntry> {
-    let mut out = Vec::new();
-    let (Some(root), Some(inst)) = (bundled_plugins_dir(), plugins_dir()) else { return out };
-    let Ok(rd) = std::fs::read_dir(&root) else { return out };
-    let mut dirs: Vec<PathBuf> = rd.flatten().map(|e| e.path()).filter(|p| p.is_dir()).collect();
-    dirs.sort();
-    for d in dirs {
-        let Ok(manifest) = std::fs::read_to_string(d.join("plugin.json")) else { continue };
-        let name = d.file_name().unwrap().to_string_lossy().into_owned();
-        let installed = inst.join(&name).is_dir();
-        let modified = installed && bundled_modified(&inst.join(&name));
-        out.push(BundledEntry { name, dir: d.to_string_lossy().into_owned(), manifest, installed, modified });
-    }
-    out
-}
-
-/// 설치·제거 대상 두 경로 (동봉 원본, 설치본). name 은 폴더 이름 하나 — 구분자·`..` 거부
-fn bundled_paths(name: &str) -> Result<(PathBuf, PathBuf), String> {
+/// POST /plugins/uninstall — 설치본 폴더 삭제. 외부 출처 설치본(SOURCE_RECORD 가 있는 폴더, ticket plugin-github-install)이거나 예전 동봉
+/// 설치본(FORMER_BUNDLED)일 때만 — 사용자가 직접 둔 플러그인은 이 끝점으로 못 지운다. 이름은 영숫자·-·_·. 만(구분자·선행 . 거부). 받기·업데이트 중인 폴더는 거부
+pub fn uninstall_plugin(name: &str) -> Result<(), String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) || name.starts_with('.') {
         return Err(format!("잘못된 플러그인 폴더 이름: {name}"));
     }
-    let src = bundled_plugins_dir().ok_or("내장 플러그인 폴더 없음")?.join(name);
     let dst = plugins_dir().ok_or("설정 폴더 없음")?.join(name);
-    Ok((src, dst))
-}
-
-fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
-    std::fs::create_dir_all(dst)?;
-    for e in std::fs::read_dir(src)? {
-        let e = e?;
-        let to = dst.join(e.file_name());
-        if e.file_type()?.is_dir() {
-            copy_dir(&e.path(), &to)?;
-        } else {
-            std::fs::copy(e.path(), &to)?;
-        }
-    }
-    Ok(())
-}
-
-/// 동봉 설치본 안의 고침 판정 기록 (ticket bundled-plugin-update) — 설치·갱신 때 복사한 파일마다 `<sha256>  <상대 경로>` 한 줄. sha256sum
-/// 꼴이라 원격 설치본은 원격에서 `sha256sum -c` 로 잰다 (rplugins::bundled_modified). Install on <원격> 은 설치본을 통째로 보내므로 기록도 간다
-pub const BUNDLED_RECORD: &str = ".superlite-bundled.sha256";
-
-/// 받는 동안의 임시 자리 (plugins/ 아래 — 놓기가 같은 파일 시스템 안의 rename 이 되게. 그 아래 <이름>/ 이라 로더 목록에 안 든다)
-const BUNDLED_STAGE: &str = ".bundled-install";
-
-/// root 아래 파일 전부의 상대 경로(`/` 구분). 최상위 기록 파일은 뺀다
-fn tree_files(root: &std::path::Path, rel: &str, out: &mut Vec<String>) -> std::io::Result<()> {
-    for e in std::fs::read_dir(root.join(rel))? {
-        let e = e?;
-        let n = e.file_name().to_string_lossy().into_owned();
-        let r = if rel.is_empty() { n } else { format!("{rel}/{n}") };
-        if r == BUNDLED_RECORD || r == SOURCE_RECORD {
-            continue;
-        }
-        if e.file_type()?.is_dir() {
-            tree_files(root, &r, out)?;
-        } else {
-            out.push(r);
-        }
-    }
-    Ok(())
-}
-
-fn sha256_file(p: &std::path::Path) -> std::io::Result<String> {
-    use sha2::Digest;
-    Ok(format!("{:x}", sha2::Sha256::digest(std::fs::read(p)?)))
-}
-
-/// 설치본에 적을 기록 — dir(동봉 원본을 복사한 폴더)의 파일마다 한 줄
-fn bundled_record(dir: &std::path::Path) -> std::io::Result<String> {
-    let mut files = Vec::new();
-    tree_files(dir, "", &mut files)?;
-    files.sort();
-    let mut out = String::new();
-    for f in files {
-        out.push_str(&format!("{}  {f}\n", sha256_file(&dir.join(&f))?));
-    }
-    Ok(out)
-}
-
-/// 고친 설치본인가 — 기록된 파일 중 하나라도 내용이 다르거나 없으면 고친 것. 기록이 없으면(이 판정 전에 설치한 설치본) 고친 것으로 본다
-/// (사용자 결정 2026-10-25 — 첫 갱신은 사용자가 Update 를 누른다). 기록에 없는 새 파일(플러그인이 만든 bin/ 등)은 보지 않는다
-pub fn bundled_modified(dst: &std::path::Path) -> bool {
-    let Ok(rec) = std::fs::read_to_string(dst.join(BUNDLED_RECORD)) else { return true };
-    !rec.lines().filter(|l| !l.is_empty()).all(|l| l.split_once("  ").is_some_and(|(h, f)| sha256_file(&dst.join(f)).is_ok_and(|x| x == h)))
-}
-
-/// 동봉 원본을 stage 에 복사하고 기록을 적는다 (stage 에 있던 것은 지운다). 원격 갱신도 이것을 보낸다
-pub fn stage_bundled(src: &std::path::Path, stage: &std::path::Path) -> Result<(), String> {
-    let _ = std::fs::remove_dir_all(stage);
-    copy_dir(src, stage)
-        .and_then(|_| bundled_record(stage))
-        .and_then(|rec| std::fs::write(stage.join(BUNDLED_RECORD), rec))
-        .map_err(|e| {
-            let _ = std::fs::remove_dir_all(stage);
-            format!("{}: {e}", stage.display())
-        })
-}
-
-/// stage 를 지우고, 비었으면 그 위의 임시 자리 폴더(<tag>/ 와 BUNDLED_STAGE)도 지운다
-pub fn drop_stage(stage: &std::path::Path) {
-    let _ = std::fs::remove_dir_all(stage);
-    for d in stage.ancestors().skip(1).take(2) {
-        let _ = std::fs::remove_dir(d);
-    }
-}
-
-/// 동봉 원본 폴더와 받을 임시 자리 — 원격 갱신(lib.rs)용. 자리는 받는 쪽마다 다르게 tag 로 가른다
-pub fn bundled_stage(name: &str, tag: &str) -> Result<(PathBuf, PathBuf), String> {
-    let (src, dst) = bundled_paths(name)?;
-    if !src.join("plugin.json").is_file() {
-        return Err(format!("내장 플러그인 없음: {name}"));
-    }
-    Ok((src, dst.with_file_name(BUNDLED_STAGE).join(tag).join(name)))
-}
-
-/// POST /plugins/install — 동봉 폴더를 설치 폴더로 복사하고 기록(BUNDLED_RECORD)을 적는다. update 가 아니면 이미 있을 때 거부한다.
-/// update 면 기존 설치본을 동봉판으로 갈아 끼운다 (ticket bundled-plugin-update) — 지난 기록에 있던 최상위 항목만 바꾸고 그 밖(플러그인이
-/// 만든 bin/ 등)은 source::place 처럼 새 설치본으로 옮겨 남긴다. 출처 기록이 있는 설치본(GitHub 등에서 받은 같은 이름)은 거부한다.
-/// 고쳤는지·판이 새것인지는 호출측(프론트)이 본다
-pub fn install_bundled(name: &str, update: bool) -> Result<(), String> {
-    let (src, stage) = bundled_stage(name, "here")?;
-    let dst = bundled_paths(name)?.1;
-    if !update {
-        if dst.exists() {
-            return Err(format!("이미 설치됨: {}", dst.display()));
-        }
-        stage_bundled(&src, &stage)?;
-        let r = std::fs::rename(&stage, &dst).map_err(|e| format!("{}: {e}", dst.display()));
-        drop_stage(&stage);
-        return r;
-    }
-    replace_bundled(&src, &stage, &dst)
-}
-
-/// install_bundled 의 update — 경로를 받는 본체 (테스트가 부른다)
-fn replace_bundled(src: &std::path::Path, stage: &std::path::Path, dst: &std::path::Path) -> Result<(), String> {
-    let name = dst.file_name().unwrap_or_default().to_string_lossy();
     if !dst.is_dir() {
         return Err(format!("설치되지 않음: {name}"));
     }
-    if dst.join(SOURCE_RECORD).is_file() {
-        return Err(format!("{name} 은 외부 출처 설치본이라 동봉판으로 갈아 끼우지 않는다"));
-    }
-    let _claim = crate::fetch::claim(dst).ok_or_else(|| format!("{name} 폴더를 다른 작업(받기·업데이트)이 쓰는 중입니다. 끝난 뒤 다시 시도하세요"))?;
-    let prev: Vec<String> = std::fs::read_to_string(dst.join(BUNDLED_RECORD))
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|l| l.split_once("  ").map(|(_, f)| f.split('/').next().unwrap_or(f).to_string()))
-        .chain(std::iter::once(BUNDLED_RECORD.to_string()))
-        .collect();
-    stage_bundled(src, stage)?;
-    let old = stage.with_extension("old");
-    let _ = std::fs::remove_dir_all(&old);
-    let r = crate::source::place(stage, dst, &prev, &old);
-    drop_stage(stage);
-    r
-}
-
-/// POST /plugins/uninstall — 설치본 폴더 삭제. 동봉 원본에 같은 이름이 있거나 외부 출처 설치본(SOURCE_RECORD 가 있는 폴더, ticket
-/// plugin-github-install)일 때만 — 사용자가 직접 둔 플러그인은 이 끝점으로 못 지운다. 받기·업데이트 중인 폴더는 거부
-pub fn uninstall_plugin(name: &str) -> Result<(), String> {
-    let (src, dst) = bundled_paths(name)?;
-    if !dst.is_dir() {
-        return Err(format!("설치되지 않음: {name}"));
-    }
-    if !src.is_dir() && !dst.join(SOURCE_RECORD).is_file() {
-        return Err(format!("내장·외부 출처 설치본이 아니라 지우지 않는다: {name}"));
+    if !FORMER_BUNDLED.contains(&name) && !dst.join(SOURCE_RECORD).is_file() {
+        return Err(format!("외부 출처 설치본이 아니라 지우지 않는다: {name}"));
     }
     let _claim = crate::fetch::claim(&dst).ok_or_else(|| format!("{name} 폴더를 다른 작업(받기·업데이트)이 쓰는 중입니다. 끝난 뒤 다시 시도하세요"))?;
     std::fs::remove_dir_all(&dst).map_err(|e| format!("{}: {e}", dst.display()))
@@ -554,75 +379,4 @@ pub fn write_plugin_storage(id: &str, content: &str) -> Result<(), String> {
     let dir = p.parent().unwrap();
     std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     std::fs::write(&p, content).map_err(|e| format!("{}: {e}", p.display()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn put(p: &std::path::Path, s: &str) {
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, s).unwrap();
-    }
-
-    fn tmp(tag: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("superlite-bundled-{}-{tag}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&d);
-        d
-    }
-
-    /// 동봉판 → 설치(기록) → 고침 판정 → 갱신. 갱신은 플러그인이 만든 항목을 남기고 지난 판의 파일을 바꾼다
-    #[test]
-    fn bundled_record_modified_replace() {
-        let t = tmp("cycle");
-        let (src, stage, dst) = (t.join("src/p"), t.join("plugins/.bundled-install/here/p"), t.join("plugins/p"));
-        put(&src.join("plugin.json"), r#"{"id":"p","version":"0.1.0"}"#);
-        put(&src.join("main.js"), "v1");
-        put(&src.join("lib/a.js"), "a1");
-        stage_bundled(&src, &stage).unwrap();
-        std::fs::rename(&stage, &dst).unwrap();
-        let rec = std::fs::read_to_string(dst.join(BUNDLED_RECORD)).unwrap();
-        assert_eq!(rec.lines().count(), 3, "파일마다 한 줄: {rec}");
-        assert!(rec.contains("  lib/a.js\n"), "하위 폴더는 / 경로");
-        assert!(!bundled_modified(&dst), "갓 설치한 설치본은 고치지 않은 것");
-        put(&dst.join("bin/tool"), "made by plugin");
-        assert!(!bundled_modified(&dst), "새로 생긴 파일은 고침이 아니다");
-        put(&dst.join("lib/a.js"), "edited");
-        assert!(bundled_modified(&dst), "기록된 파일 내용이 다르면 고친 것");
-        put(&dst.join("lib/a.js"), "a1");
-        std::fs::remove_file(dst.join("main.js")).unwrap();
-        assert!(bundled_modified(&dst), "기록된 파일이 없으면 고친 것");
-
-        put(&src.join("plugin.json"), r#"{"id":"p","version":"0.2.0"}"#);
-        put(&src.join("main.js"), "v2");
-        std::fs::remove_dir_all(src.join("lib")).unwrap();
-        replace_bundled(&src, &stage, &dst).unwrap();
-        assert_eq!(std::fs::read_to_string(dst.join("main.js")).unwrap(), "v2");
-        assert!(!dst.join("lib").exists(), "지난 기록에 있던 항목은 새 판에 없으면 사라진다");
-        assert_eq!(std::fs::read_to_string(dst.join("bin/tool")).unwrap(), "made by plugin", "플러그인이 만든 항목은 남는다");
-        assert!(!bundled_modified(&dst), "갱신 뒤 기록은 새 판의 것");
-        assert!(!stage.exists() && !stage.with_extension("old").exists(), "임시 자리는 치운다");
-        assert!(!t.join("plugins/.bundled-install").exists(), "빈 임시 자리 폴더도 치운다");
-        let _ = std::fs::remove_dir_all(&t);
-    }
-
-    /// 기록 없는 옛 설치본은 고친 것으로 보고(사용자 결정 2026-10-25), 갱신하면 기록이 생긴다. 외부 출처 설치본은 거부
-    #[test]
-    fn bundled_legacy_and_source_installs() {
-        let t = tmp("legacy");
-        let (src, stage, dst) = (t.join("src/p"), t.join("plugins/.bundled-install/here/p"), t.join("plugins/p"));
-        put(&src.join("plugin.json"), r#"{"id":"p","version":"0.2.0"}"#);
-        put(&src.join("main.js"), "v2");
-        put(&dst.join("plugin.json"), r#"{"id":"p","version":"0.1.0"}"#);
-        put(&dst.join("main.js"), "v1");
-        assert!(bundled_modified(&dst), "기록이 없으면 고친 것");
-        replace_bundled(&src, &stage, &dst).unwrap();
-        assert_eq!(std::fs::read_to_string(dst.join("main.js")).unwrap(), "v2");
-        assert!(!bundled_modified(&dst));
-
-        put(&dst.join(SOURCE_RECORD), "{}");
-        assert!(replace_bundled(&src, &stage, &dst).unwrap_err().contains("외부 출처"));
-        assert!(replace_bundled(&src, &stage, &t.join("plugins/none")).unwrap_err().contains("설치되지 않음"));
-        let _ = std::fs::remove_dir_all(&t);
-    }
 }

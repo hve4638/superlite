@@ -573,7 +573,30 @@ fn spawn_term(
     let pty = native_pty_system()
         .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(err)?;
-    let Program { cmd, tmux, fallback } = program(root, session, attach, cwd, deck, plain);
+    let prog = program(root, session, attach, cwd, deck, plain);
+    spawn_pty(id, pty, prog, Some((root, attach)), false, terms, sink)
+}
+
+/// Minimal 데몬 (와이어 v54, ticket remote-mode-shell) — 호출자가 만든 명령(이 PC 의 ssh)을 PTY 에서 그대로 띄운다. tmux·상태
+/// 보관소와 엮지 않는다. ssh 가 255(접속 실패·끊김)나 시그널로 끝나면 사유 한 줄을 화면에 내고 code 없는 termExit 로 탭을 남긴다
+pub(crate) fn spawn_cmd(id: u64, cols: u16, rows: u16, cmd: CommandBuilder, terms: Terms, sink: Sink) -> Result<(), String> {
+    let pty = native_pty_system()
+        .openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
+        .map_err(err)?;
+    spawn_pty(id, pty, Program { cmd, tmux: None, fallback: None }, None, true, terms, sink)
+}
+
+/// PTY 위에 프로그램을 띄우고 입출력 스레드를 붙인다. at 은 데몬 본체의 (root, attach) — 로그와 보관소 맞추기에 쓴다 (Minimal 은 None)
+fn spawn_pty(
+    id: u64,
+    pty: portable_pty::PtyPair,
+    prog: Program,
+    at: Option<(&Path, Option<&str>)>,
+    ssh: bool,
+    terms: Terms,
+    sink: Sink,
+) -> Result<(), String> {
+    let Program { cmd, tmux, fallback } = prog;
     // tmux 클라이언트는 정리 시 detach-client -t <이 pty tty> 로 clean detach 한다 (kill_term).
     // tty 를 못 구하면 detach 없음 → SIGHUP 폴백 (그 경우 pane 이 죽지만 tty 부재는 드물다)
     #[cfg(unix)]
@@ -590,7 +613,9 @@ fn spawn_term(
     } else if let Some(e) = fallback {
         // daemon.log 에도 — 프론트 토스트 한 번뿐이면 재실행 뒤 "왜 plain 이었나" 를 되짚을 수 없다
         // (plain 터미널은 workspaceState 저장에 실리지 않아 재실행 때 자리만 남는다, ticket term-restore-observe)
-        crate::log_line(&format!("superlite-daemon: 터미널 {id} tmux 대체(plain) — {e} (root={}, attach={attach:?})", root.display()));
+        if let Some((root, attach)) = at {
+            crate::log_line(&format!("superlite-daemon: 터미널 {id} tmux 대체(plain) — {e} (root={}, attach={attach:?})", root.display()));
+        }
         sink_send(&sink, json!({"event": "termTmux", "term": id, "error": e}).to_string(), false);
     }
     let mut writer = pty.master.take_writer().map_err(err)?;
@@ -634,7 +659,7 @@ fn spawn_term(
         .unwrap()
         .insert(id, Term { input, master: pty.master, child, flow: flow.clone(), budget, route: route.clone(), detach, tty, tmux_id, attached_at: std::time::Instant::now() });
     crate::mainwin::poke();
-    let root_owned = root.to_path_buf();
+    let root_owned = at.map(|(r, _)| r.to_path_buf());
     // WHY: portable-pty 의 reader 는 블로킹 — 전용 스레드에서 읽어 writer 채널로 넘긴다
     std::thread::spawn(move || {
         let mut buf = [0u8; 8192];
@@ -672,8 +697,14 @@ fn spawn_term(
             t.child.wait().ok().map(|s| s.exit_code())
         });
         let mut msg = json!({"event": "termExit", "term": id});
-        if let Some(c) = code {
-            msg["code"] = json!(c);
+        match code {
+            // ssh 자체의 실패(접속 실패·망 끊김)는 셸의 끝이 아니다 — 사유를 남기고 탭을 둔다. 255 는 ssh 의 오류 코드다
+            Some(c) if ssh && c == 255 => {
+                let data = "\r\n[superlite: 원격 머신과의 ssh 연결이 끊겼다 — 이 터미널은 끝났다]\r\n";
+                sink_send(&sink, json!({"event": "termData", "term": id, "data": data}).to_string(), false);
+            }
+            Some(c) => msg["code"] = json!(c),
+            None => {}
         }
         // termExit 를 받은 프런트가 바로 목록을 다시 읽으므로 그 앞에
         if let crate::tmux::Mode::Tmux { bin } = crate::tmux::mode() {
@@ -681,7 +712,9 @@ fn spawn_term(
         }
         sink_send(&sink, msg.to_string(), false);
         // 셸이 스스로 끝나 tmux 세션이 사라졌으면 상태 보관소의 card 도 지운다 (와이어 v34 — 'exited')
-        crate::store::term_ended(&root_owned);
+        if let Some(root) = &root_owned {
+            crate::store::term_ended(root);
+        }
     });
     Ok(())
 }

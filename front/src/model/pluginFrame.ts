@@ -24,6 +24,11 @@
  * srcdoc iframe 에 전달 스크립트를 넣는다 (frameKeys.ts, ticket plugin-srcdoc-frame-keys). 포커스: iframe 창이 focus 를 얻으면 focus.
  * 누름: 부트가 window capture 단계에서 pointerdown 을 받으면 down — 출처 없는 iframe 안의 누름은 창에 mousedown 이 오지 않는다.
  * 포커스와 달리 사람의 누름에서만 생겨 플로팅 사이드바를 접는 데 쓴다 (ticket floating-sidebar-plugin-click-dismiss).
+ * 떠 있는 창(init 의 float — ticket plugin-card-hover-popup): 부트가 mousedown 의 기본 동작을 capture 단계에서 막아 누름이 키보드 포커스를
+ * 옮기지 않는다 (click 은 그대로 — Chromium 실측 2026-11-09, 터미널에 계속 입력된다). 루트는 내용 크기(max-content, 너비 상한은 창이 준
+ * max)이고 그 크기가 바뀔 때마다 size{w, h} 를 보낸다 — 창이 iframe 을 그 크기에 맞추고, 잘리면 문서가 스크롤한다. 눌러 4px 넘게 끌면
+ * 그때 drag{x, y, sx, sy}(문서 기준 좌표) 한 번, 놓으면 drop 을 보내고(그 사이의 움직임은 창이 깐 막이 받는다), 끈 누름의 click 은
+ * 플러그인에 가지 않게 막는다. 커서가 문서에 들어오고 나가면 hover{on} (창은 출처 없는 iframe 위의 커서를 :hover 로 알 수 없다 — ticket card-corner-placement).
  * 테마: 만들 때 창의 CSS 사용자 변수(--vscode-* 등)를 :root 로, 본문 글꼴을 body 로 넘긴다 — 앱에 실행 중 테마 바꾸기가 없어 다시
  * 넘기지 않는다.
  */
@@ -59,6 +64,14 @@ export interface FrameSpec {
   onFocus?(): void;
   /** 화면 안을 눌렀다 */
   onDown?(): void;
+  /** 떠 있는 창 — 내용 크기가 바뀌었다 (루트의 너비·높이, px) */
+  onSize?(w: number, h: number): void;
+  /** 떠 있는 창 — 사용자가 끌고 있다. x·y 는 창(window) 좌표, from 은 끌기의 첫 알림에만 오는 누른 자리 */
+  onDrag?(x: number, y: number, from?: { x: number; y: number }): void;
+  /** 떠 있는 창 — 끌기를 놓았다 */
+  onDrop?(): void;
+  /** 떠 있는 창 — 커서가 문서에 들어왔다(true)·나갔다(false) */
+  onHover?(on: boolean): void;
 }
 
 // 부트 — iframe 안에서 돈다. 번들러가 손대지 않게 문자열로 둔다 (함수의 toString 은 개발 서버의 import 변환이 섞일 수 있다)
@@ -80,7 +93,7 @@ ${FRAME_KEYS_BOOT}
   };
   const send = (m) => new Promise((ok, no) => { const id = ++seq; waits.set(id, { ok, no }); port.postMessage(Object.assign({}, m, { t: 'call', id })); });
   // 해제 함수를 돌려주는 등록은 바로 함수를 준다 — 창의 답(해제 handle)을 기다렸다가 부른다
-  const SUBS = new Set(['on', 'onMessage', 'onData', 'onClose', 'onChange', 'expose']);
+  const SUBS = new Set(['on', 'onMessage', 'onData', 'onClose', 'onChange', 'onOutside', 'expose']);
   const ret = (name, p) => {
     if (!SUBS.has(name)) return p;
     p.catch((e) => console.error(name + ': ' + errText(e)));
@@ -146,6 +159,48 @@ ${FRAME_KEYS_BOOT}
   });
   addEventListener('focus', () => { if (port !== null) port.postMessage({ t: 'focus' }); });
   addEventListener('pointerdown', () => { if (port !== null) port.postMessage({ t: 'down' }); }, true);
+  // 떠 있는 창: 누름이 포커스를 옮기지 않게 (init 전에도 — 첫 누름이 늦은 init 보다 앞설 수 있다), 내용 크기를 알린다
+  let float = false;
+  addEventListener('mousedown', (e) => { if (float) e.preventDefault(); }, true);
+  // 떠 있는 창: 눌러 4px 넘게 끌면 drag{x, y, sx, sy}(이 문서 기준 좌표 — 창이 iframe 자리를 더한다) 한 번, 놓으면 drop. 끈 누름의
+  // click 은 플러그인에 보내지 않는다 (ticket card-corner-placement). 그 뒤의 움직임·놓기는 창이 깐 막이 창 좌표로 받는다 — 포인터를
+  // 잡지 않고 끄는 중의 움직임도 보내지 않는다. 잡으면 실제 마우스의 움직임이 막 대신 여기로 와서, 옮겨 가는 iframe 기준 좌표가 창이 받는
+  // 때의 iframe 자리와 어긋나고 그 어긋남이 다음 자리에 되먹임되어 창이 떨리다 튄다 (ticket floats-drag-jitter, X 입력 실측 2026-11-11)
+  let press = null, eat = false;
+  addEventListener('pointerdown', (e) => {
+    eat = false;
+    press = float && port !== null && e.button === 0 && e.isPrimary ? { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false } : null;
+  }, true);
+  addEventListener('pointermove', (e) => {
+    if (press === null || e.pointerId !== press.id) return;
+    // 놓기가 창의 막에서 일어나 여기 pointerup 이 오지 않았다 — 끝난 것으로
+    if (e.buttons === 0) { if (press.moved) port.postMessage({ t: 'drop' }); press = null; return; }
+    if (press.moved) return;
+    if (Math.hypot(e.clientX - press.x, e.clientY - press.y) < 4) return;
+    press.moved = true;
+    port.postMessage({ t: 'drag', x: e.clientX, y: e.clientY, sx: press.x, sy: press.y });
+  }, true);
+  const endPress = (e) => {
+    if (press === null || e.pointerId !== press.id) return;
+    if (press.moved) { eat = e.type === 'pointerup'; port.postMessage({ t: 'drop' }); }
+    press = null;
+  };
+  addEventListener('pointerup', endPress, true);
+  addEventListener('pointercancel', endPress, true);
+  addEventListener('click', (e) => { if (!eat) return; eat = false; e.preventDefault(); e.stopImmediatePropagation(); }, true);
+  // 커서가 이 문서에 들어오고 나감 — 창은 출처 없는 iframe 위의 커서를 :hover 로 알 수 없다 (줄이기 단추)
+  document.documentElement.addEventListener('pointerenter', () => { if (float) port.postMessage({ t: 'hover', on: true }); });
+  document.documentElement.addEventListener('pointerleave', () => { if (float) port.postMessage({ t: 'hover', on: false }); });
+  const floatMax = (w) => { root.style.maxWidth = w + 'px'; };
+  const startFloat = (max) => {
+    float = true;
+    document.documentElement.classList.add('float');
+    floatMax(max);
+    new ResizeObserver(() => {
+      const r = root.getBoundingClientRect();
+      port.postMessage({ t: 'size', w: Math.ceil(r.width), h: Math.ceil(r.height) });
+    }).observe(root);
+  };
   const onMsg = async (m) => {
     if (m.t === 'ret') {
       const w = waits.get(m.id);
@@ -161,6 +216,8 @@ ${FRAME_KEYS_BOOT}
       } catch (e) {
         port.postMessage({ t: 'fnret', id: m.id, e: errText(e) });
       }
+    } else if (m.t === 'max') {
+      floatMax(m.w);
     } else if (m.t === 'stop') {
       try {
         if (kind === 'renderer') await (mod && mod.deactivate && mod.deactivate());
@@ -181,6 +238,7 @@ ${FRAME_KEYS_BOOT}
     chords = new Set(d.chords);
     priority = new Set(Array.isArray(d.priority) ? d.priority : []);
     codeKeys = d.codeKeys;
+    if (typeof d.float === 'number') startFloat(d.float);
     // 플러그인이 만드는 srcdoc iframe 에 우선 키 전달 스크립트를 넣는다 — mount 전에 지켜보기 시작한다
     if (Array.isArray(d.priority)) { const fk = { chords: d.priority, codeKeys: d.codeKeys }; hookFrameKeys(() => fk); }
     document.getElementById('theme').textContent = d.css;
@@ -202,6 +260,8 @@ const SRCDOC = `<!doctype html><html><head><meta charset="utf-8"><style>
 html,body{margin:0;height:100%;overflow:hidden}
 body{color:var(--vscode-editor-foreground);background:transparent}
 #root{height:100%;overflow:auto;box-sizing:border-box}
+html.float,html.float body{height:auto;overflow-x:hidden;overflow-y:auto}
+html.float #root{display:inline-block;vertical-align:top;height:auto;width:max-content;overflow:visible}
 </style><style id="theme"></style></head><body><div id="root"></div><script>${BOOT}</script></body></html>`;
 
 let themeCache: string | null = null;
@@ -246,7 +306,7 @@ interface Handle {
 }
 
 /** 해제 함수를 돌려주는 등록 (부트의 SUBS 와 같다) */
-const OFFS = new Set(['on', 'onMessage', 'onData', 'onClose', 'onChange', 'expose']);
+const OFFS = new Set(['on', 'onMessage', 'onData', 'onClose', 'onChange', 'onOutside', 'expose']);
 /** 연결(close 로 닫는다)을 돌려주는 것 */
 const CONNS = new Set(['connect', 'open']);
 
@@ -266,8 +326,12 @@ export class PluginFrame {
   private waits = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
   private seq = 0;
   private settle: { ok: () => void; no: (e: Error) => void } | null = null;
+  /** 떠 있는 창의 너비 상한 — 다시 로드된 문서의 init 에도 */
+  private floatMax: number | undefined;
 
-  constructor(private spec: FrameSpec, parent: HTMLElement) {
+  /** floatMax 를 주면 떠 있는 창 (부트가 포커스 옮김을 막고 크기를 onSize 로 알린다) */
+  constructor(private spec: FrameSpec, parent: HTMLElement, floatMax?: number) {
+    this.floatMax = floatMax;
     const f = document.createElement('iframe');
     f.setAttribute('sandbox', 'allow-scripts');
     f.srcdoc = SRCDOC;
@@ -302,7 +366,15 @@ export class PluginFrame {
     // iframe 요소의 color-scheme 도 넘긴 값으로 고정한다 — 창의 값이 나중에 바뀌면(늦게 들어온 CSS 의 :root color-scheme 등) 요소는 그것을
     // 물려받아 문서와 어긋나고, Chrome 이 그 iframe 을 불투명 배경으로 칠한다 (다크 모드에서 흰 화면)
     this.el.style.colorScheme = themeScheme;
-    this.el.contentWindow?.postMessage({ t: 'init', kind, entry, code, paths: [...calls.keys()], values: values(), css, chords, priority, codeKeys }, '*', [ch.port2]);
+    const float = this.floatMax;
+    this.el.contentWindow?.postMessage({ t: 'init', kind, entry, code, paths: [...calls.keys()], values: values(), css, chords, priority, codeKeys, ...(float !== undefined ? { float } : {}) }, '*', [ch.port2]);
+  }
+
+  /** 떠 있는 창의 루트 너비 상한 (px) — card 너비가 바뀔 때 */
+  setFloatMax(w: number): void {
+    if (this.floatMax === undefined || this.floatMax === w) return;
+    this.floatMax = w;
+    this.post({ t: 'max', w });
   }
 
   private post(m: Record<string, unknown>, port: MessagePort | null = this.port): void {
@@ -442,6 +514,23 @@ export class PluginFrame {
         return;
       case 'down':
         this.spec.onDown?.();
+        return;
+      case 'size':
+        if (typeof m.w === 'number' && typeof m.h === 'number') this.spec.onSize?.(m.w, m.h);
+        return;
+      case 'drag': {
+        if (typeof m.x !== 'number' || typeof m.y !== 'number') return;
+        // 부트의 좌표는 그 문서 기준 — iframe 자리를 더한다 (끌기 시작에만 오므로 iframe 은 아직 제자리다)
+        const r = this.el.getBoundingClientRect();
+        const from = typeof m.sx === 'number' && typeof m.sy === 'number' ? { x: r.left + m.sx, y: r.top + m.sy } : undefined;
+        this.spec.onDrag?.(r.left + m.x, r.top + m.y, from);
+        return;
+      }
+      case 'drop':
+        this.spec.onDrop?.();
+        return;
+      case 'hover':
+        this.spec.onHover?.(m.on === true);
         return;
     }
   }

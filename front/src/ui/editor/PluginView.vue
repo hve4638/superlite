@@ -10,14 +10,14 @@ import { hideFloatingSideBar } from '../../model/workbench';
 import { errText, notify } from '../../model/notifications';
 import { CODE_KEYS, priorityChords, runKeybinding } from '../../model/commands';
 import { guardFrameKeys } from '../../model/frameKeys';
-import CardNotices from './CardNotices.vue';
+import { setTopInset as setCardTopInset, withoutFloats } from '../../model/pluginFloats';
 import { maybeSessionScope } from './sessionScope';
 
 // 플러그인 뷰 슬롯 (ticket plugin-views, 결정 C) — 탭·카드·사이드바 뷰릿이 같은 컴포넌트를 쓴다. 코어가 Shadow DOM 루트 안에 빈
 // 요소를 만들어 뷰 정의의 mount(el, ctx) 에 준다: 플러그인 CSS 가 앱 스타일과 갈리고(CSS 변수 --vscode-* 는 상속), 앱 CSS 도
 // 플러그인 DOM 에 닿지 않는다. 정의가 아직 없으면(플러그인 로드 전·꺼짐·오류) 안내만 그리고 정의가 오면(반응형 레지스트리)
 // mount 한다. 언마운트·정의 교체(재로드)면 unmount. tab 이 있으면(탭·카드) ctx.setState/setTitle/setIcon/setBadge 가 그 탭을
-// 고치고 알림 센터(CardNotices, card 키)를 우측 상단에 얹는다 — 사이드바는 tab 없음(tabId null, set* 무동작).
+// 고친다 (알림 센터·떠 있는 창은 TabBody 의 CardCorner 가 얹는다 — setTopInset 이 그 칸의 위쪽 기준선) — 사이드바는 tab 없음(tabId null, set* 무동작).
 // ctx 의 fs·proc·services·folder·platform 은 이 자리의 세션에 묶는다 — 탭·카드는 자기 세션(배경이어도), 사이드바는 활성 세션
 // (ticket plugin-api-card-session). 그리는 플러그인도 그 세션의 머신에서 켜지는 인스턴스다 (ticket plugin-placement-local-remote) —
 // 이 PC 에만 있는 workspace 플러그인의 탭·카드가 원격 세션에 있으면 안내와 Install on <원격> 버튼을 그린다.
@@ -62,7 +62,8 @@ function ctxFor(): PluginViewCtx {
     slot: props.where,
     tabId: tab?.id ?? null,
     card: tab ? (decks?.sidOf(tab) ?? tab.id) : null,
-    shared: tab && decks ? decks.sharedFor(tab) : null,
+    // 떠 있는 창의 기록(pluginFloats)이 같은 표에 있다 — 플러그인에는 보이지 않게
+    shared: tab && decks ? withoutFloats(decks.sharedFor(tab)) : null,
     ...replaceCtx(tab),
     state: tab?.state,
     setState(state) {
@@ -86,6 +87,13 @@ function ctxFor(): PluginViewCtx {
       if (badge === null || badge === '') delete tab.badge;
       else tab.badge = String(badge);
     },
+    // 카드 알림·떠 있는 창을 이 선 아래로 (CardCorner, ticket card-corner-placement) — 화면이 사라지면 지운다 (unmountView)
+    setTopInset(px) {
+      if (tab) setCardTopInset(tab.id, px);
+    },
+    // 떠 있는 창 자리(FloatView)만의 것
+    close() {},
+    onOutside: () => () => {},
   };
 }
 
@@ -137,6 +145,7 @@ function unmountView(): void {
   if (!mounted) return;
   const { def: d, el, frame } = mounted;
   mounted = null;
+  if (props.tab) setCardTopInset(props.tab.id, 0);
   if (frameEntry(d) !== undefined) {
     void frame?.stop();
     return;
@@ -189,7 +198,6 @@ onBeforeUnmount(() => {
     </div>
     <div v-show="def && !framed" ref="host" class="plugin-host" />
     <div v-show="framed" ref="frameHost" class="plugin-host" />
-    <CardNotices v-if="tab" :card="tab.id" />
   </div>
 </template>
 

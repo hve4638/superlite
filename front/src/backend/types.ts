@@ -164,6 +164,11 @@ export interface TerminalSession {
  *  plain: unix 인데 tmux 를 못 써 PTY 직접(경고 배지), unsupported: Windows (아이콘 자체가 없다) */
 export type TerminalMode = 'tmux' | 'plain' | 'unsupported';
 
+/** 원격 접속 모드 (attach 응답 mode·relay HostEntry.mode, 와이어 v54, ticket remote-mode-shell) — full: 원격 데몬·tmux 를 올린다,
+ *  lite: 데몬 실행 파일 하나만(후속 ticket), minimal: 원격에 아무것도 올리지 않고 이 PC 의 데몬이 ssh 위 bash 로 처리한다
+ *  (파일 감시·tmux·서비스·메모·이미지 붙여넣기·에이전트 훅·시스템 자원·workspace 플러그인 없음). 필드가 없는 옛 데몬은 full */
+export type RemoteMode = 'full' | 'lite' | 'minimal';
+
 /** 살아 있는 tmux 세션 하나 (listTerminals 항목) — id 는 tmux session id(`$3`, 이름을 바꿔도 불변),
  *  root 는 세션 환경변수 SUPERLITE_TMUX_WORKSPACE_PATH, attached 는 붙은 클라이언트 수, activity·
  *  created 는 unix ms, command 는 활성 패널의 현재 명령 */
@@ -655,6 +660,8 @@ export interface ThinBackend {
   onStoreEvent?(cb: (ev: StoreEvent) => void): void;
   /** 데몬의 터미널 방식 구독 — attach 응답마다 (재접속 포함). error 는 plain 의 사유 */
   onTerminalMode?(cb: (mode: TerminalMode, error: string | null) => void): void;
+  /** 접속 모드 구독 (와이어 v54, 옵셔널 — WsBackend 만) — attach 응답마다 (재접속 포함). 옛 데몬은 필드가 없어 full */
+  onRemoteMode?(cb: (mode: RemoteMode) => void): void;
   /** 에이전트 상태 변경 구독 (와이어 v24 termAgent, 옵셔널 — WsBackend 만). 데몬이 attach 된 모든 세션에 방송하므로
    *  이 세션이 열지 않은 tmux 세션의 것도 온다 — 구독자가 tmux 세션 id 로 탭·카드·사이드바 행에 사영한다 */
   onTermAgent?(cb: (tmuxId: string, status: AgentStatus) => void): void;
@@ -720,9 +727,11 @@ export interface ThinBackend {
   /**
    * 연결 상태 변화 구독 (mock 은 끊길 일이 없어 미구현). 재연결 시 true — 끊김 중 놓친
    * 변경은 복구할 수 없으므로 구독자가 전체 리프레시로 재동기화해야 한다.
-   * error: 재시도 무의미한 영구 실패의 사유 (원격 ssh 접속 실패 등) — 이때 connected=false 고정
+   * error: 재시도 무의미한 영구 실패의 사유 (원격 ssh 접속 실패 등) — 이때 connected=false 고정.
+   * placeFailed: 헬퍼를 원격에 둘 수 없어 실패했다 (relay close 4504, 와이어 v54 — OS·arch 바이너리 없음·업로드 실패·noexec).
+   * 자동 재시도하지 않는다 — 구독자가 Minimal 로 다시 열기를 권한다
    */
-  onConnection?(cb: (connected: boolean, error?: string) => void): void;
+  onConnection?(cb: (connected: boolean, error?: string, placeFailed?: boolean) => void): void;
   /** 원격 접속 단계 구독 (옵셔널 — WsBackend 만, 로컬 세션은 발화하지 않는다). null = 접속 완료
    *  (attach 응답 도달). 실패(onConnection 의 error)는 마지막으로 받은 단계에서 난 것이다 —
    *  구독자가 실패 단계를 기록한다 */

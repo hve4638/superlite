@@ -389,7 +389,7 @@ function onForeignDrop(e: DragEvent) {
         <span v-else-if="iconTab(tab).kind === 'url'" class="codicon codicon-globe tab-icon" :class="{ 'fwd-external': forwardMarked(iconTab(tab).id) }" />
         <span v-else-if="iconTab(tab).kind === 'settings' || isConfigPath(iconTab(tab).path)" class="codicon codicon-settings-gear tab-icon" />
         <span v-else-if="iconTab(tab).kind === 'downloads'" class="codicon codicon-cloud-download tab-icon" />
-        <span v-else-if="iconTab(tab).kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).icon ?? 'extensions'}`" />
+        <span v-else-if="iconTab(tab).kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).icon ?? 'package'}`" />
         <FileIcon v-else :name="iconName(iconTab(tab))" />
         <InlineNameInput
           v-if="renaming === tab.id"

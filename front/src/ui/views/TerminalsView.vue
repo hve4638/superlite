@@ -173,7 +173,7 @@ function isDeck(r: DeckRow): boolean {
   return r.multi;
 }
 function cardIcon(kind: string): string {
-  return kind === 'terminal' ? 'codicon-terminal' : 'codicon-extensions';
+  return kind === 'terminal' ? 'codicon-terminal' : 'codicon-package';
 }
 
 /** deck 열기 — 보관소가 있으면 그 deck 의 자리(없으면 새 자리), 없으면 종전 attach. focus 는 보일 card */

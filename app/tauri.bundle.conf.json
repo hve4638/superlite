@@ -13,8 +13,7 @@
       "../target/cli/cli-linux-aarch64": "daemon/cli-linux-aarch64",
       "../target/cli/superlite.exe": "daemon/cli/superlite.exe",
       "../target/cli/sl.exe": "daemon/cli/sl.exe",
-      "../target/cli/cli-linux-x86_64": "daemon/cli-linux-x86_64",
-      "../plugins": "plugins"
+      "../target/cli/cli-linux-x86_64": "daemon/cli-linux-x86_64"
     },
     "windows": {
       "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },

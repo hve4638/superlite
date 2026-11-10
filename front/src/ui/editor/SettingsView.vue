@@ -7,6 +7,7 @@ import { saveSettings, settings, settingsEnabled, type HtmlOpen, type RestoreWin
 import { openSettingsJson } from '../../model/configfiles';
 import { inApp } from '../../model/window';
 import { loadPlugins, pluginsEnabled } from '../../model/plugin';
+import { loadMarket } from '../../model/pluginSources';
 import { pluginSettingValue, setEntrySetting, visibleSettingsSections, type PluginSettingsEntry } from '../../model/pluginViews';
 import type { SettingItem } from '../../../../plugin-api';
 import { llmKey, refreshLlmKey, setLlmKey } from '../../model/llm';
@@ -57,6 +58,12 @@ const devFoldersText = computed(() => settings.plugins.devFolders.join('\n'));
 function setDevFolders(e: Event): void {
   settings.plugins.devFolders = (e.target as HTMLTextAreaElement).value.split('\n').map((l) => l.trim()).filter((l) => l !== '');
   void saveSettings().then(loadPlugins);
+}
+
+// 마켓플레이스 (ticket plugin-marketplace-source) — 빈 값이면 내장 공식 저장소. 저장 뒤 바로 다시 읽어 Plugins 뷰 목록이 따라온다
+function setMarketplace(e: Event): void {
+  settings.plugins.marketplace = (e.target as HTMLInputElement).value.trim();
+  void saveSettings().then(() => loadMarket());
 }
 
 // LLM 모델 (ticket llm-model-config) — 주소·모델은 settings.json, 키는 relay 의 OS 자격 증명 저장소(없으면 relay 메모리). 키 칸은
@@ -207,6 +214,17 @@ function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): 
       <p v-if="!pluginsOn" class="warn">Plugins are not available in this window (no backend).</p>
       <label v-else class="dev">
         <textarea :value="devFoldersText" spellcheck="false" rows="3" placeholder="/home/me/my-plugin" @change="setDevFolders($event)" />
+      </label>
+    </section>
+
+    <section v-if="pluginsOn">
+      <h2>Plugins: Marketplace</h2>
+      <p class="desc">
+        The repository the Plugins view lists plugins from. It needs a <code>marketplace.json</code> at its top level.
+        Leave this empty for the official marketplace.
+      </p>
+      <label class="dev">
+        <input class="text" type="text" :value="settings.plugins.marketplace" spellcheck="false" placeholder="github:owner/repo[@ref] or local:/absolute/path[@ref]" @change="setMarketplace($event)">
       </label>
     </section>
 

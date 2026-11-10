@@ -143,7 +143,7 @@ export async function clearWebviewCache(): Promise<void> {
  *  앱에서는 데몬 위치 접속 토글을 켠 채 연다 (ticket remote-port-forward — 원격 터미널의 localhost·내부망 링크는 사용자
  *  PC 에서 안 닿는다). 외부는 설정대로 원래 주소 그대로 — 탭이 없으면 포워드 수명을 묶을 곳이 없다 (사용자 결정 2026-09-24) */
 export function openUrl(url: string): void {
-  if (urlTargetOf(url) === 'internal') ctx().editors.openUrl(url, { proxy: forwardSupported(ctx().root) });
+  if (urlTargetOf(url) === 'internal') ctx().editors.openUrl(url, { proxy: forwardSupported(ctx().root, ctx().watch.connection.mode) });
   else openExternal(url);
 }
 

@@ -27,6 +27,9 @@ export fn resolve(c, repo, ref) -> resolved_and_commit? {
 export fn archive_url(repo, commit) -> url {
   role: 그 커밋의 소스 zip — `github.com/<repo>/archive/<커밋>.zip` (codeload 로 302, 최상위 폴더 `<repo>-<커밋>/` 하나)
 }
+export fn raw(c, repo, commit, file) -> text? {
+  role: 그 커밋의 파일 하나 (raw.githubusercontent.com, API 한도 밖). 없으면 None — 마켓플레이스 목록·plugin.json (market.rs)
+}
 export fn lookup(q) -> Found? {
   role: Plugins 뷰 검색의 GitHub 결과. parse_src 가 못 읽거나 resolve 가 None 이거나 raw.githubusercontent.com/<repo>/<커밋>/(path/)plugin.json 이 없거나 id 가 manifest_id 규칙에 안 맞으면 None — "플러그인이 아니면 안 뜬다" (사용자 결정 2026-10-06). 접속 실패는 Err. 확인에 API 를 쓰지 않는다. repo 설명·정식 이름만 repo_info 로
 }

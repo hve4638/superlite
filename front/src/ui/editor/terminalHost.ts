@@ -131,6 +131,8 @@ watch(
 async function pasteImages(inst: TerminalInstance, e: ClipboardEvent): Promise<void> {
   const data = e.clipboardData;
   if (!data || data.types.includes('text/plain')) return;
+  // Minimal 세션(와이어 v54)은 원격에 파일을 만들지 않는다 — 이미지를 가로채지 않는다 (xterm 기본 붙여넣기는 이미지만이면 아무것도 넣지 않는다)
+  if (allSessionCtxs().find((c) => c.terminals.terminals.list.some((t) => t.id === inst.id))?.watch.connection.mode === 'minimal') return;
   // getAsFile 은 동기 — await 전에 걷어야 items 가 유효하다
   const blobs = [...data.items]
     .filter((i) => i.kind === 'file' && i.type.startsWith('image/'))

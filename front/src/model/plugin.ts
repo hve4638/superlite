@@ -18,11 +18,11 @@ import { reactive, watch } from '@vue/reactivity';
 import type { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule, PluginViewCtx } from '../../../plugin-api';
 import { createVerbsApi } from './verbs';
 import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson } from './pluginApps';
-import { checkSourceUpdates, type SourceRecord } from './pluginSources';
-import { versionStep } from './pluginVersion';
-import { mainsReloadNeeded } from './pluginMainSig';
+import { checkSourceUpdates, installMarketDepends, loadMarket, marketList, updateMarketDepends, type SourceRecord } from './pluginSources';
+import { parseDep, satisfies } from './pluginVersion';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
 import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
+import { createFloatsApi } from './pluginFloats';
 import { createExpose, mainChanged, uninstallMain } from './pluginMain';
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
@@ -71,26 +71,8 @@ export interface PluginRecord {
 }
 
 /** 설정 탭이 그리는 목록 — 로드 순서(위상 순)대로 */
-/** 동봉(내장) 플러그인 한 줄 — Plugins 뷰 Built-in 절. name 은 앱 옆 plugins/ 의 폴더 이름(설치·제거 키), 설치되면 같은
- * 이름으로 설치 폴더에 복사되어 list 에 보통 플러그인으로 나타난다 (ticket orchestration-plugin) */
-export interface BundledRecord {
-  name: string;
-  id: string;
-  version: string;
-  dir: string;
-  installed: boolean;
-  /** 이 PC 설치본이 설치 뒤 고쳐졌다 (기록이 없는 옛 설치본 포함, relay conf::bundled_modified) */
-  modified: boolean;
-  /** plugin.json 파싱 실패 사유 */
-  error?: string;
-}
-
 export const plugins = reactive({
   list: [] as PluginRecord[],
-  bundled: [] as BundledRecord[],
-  /** 머신('' = 이 PC) → 폴더 이름 → 동봉판 버전 — 동봉판이 더 새것인데 고친 설치본이라 자동으로 덮지 않은 것. Plugins 뷰가 Update 를
-   *  띄운다 (ticket bundled-plugin-update, refreshBundled) */
-  bundledUpdates: {} as Record<string, Record<string, string>>,
   loading: false,
 });
 
@@ -121,154 +103,68 @@ async function fetchIndex(host = ''): Promise<IndexEntry[]> {
   return (await res.json()) as IndexEntry[];
 }
 
-interface BundledEntry {
-  name: string;
-  dir: string;
-  manifest: string;
-  installed: boolean;
-  modified: boolean;
-}
-
-/** 목록의 depends 중 없는 id 를 동봉 목록에서 찾아 설치 (ticket superlite-agent-skills — orchestration 을 설치하면 superlite-for-agents 도).
- *  동봉에 없는 의존은 그대로 둔다 (orderByDepends 가 error 로). 무언가 설치했으면 true */
+/** 목록의 depends 중 없는 id 를 마켓플레이스 목록에서 찾아 설치 (ticket superlite-agent-skills·plugin-marketplace-source —
+ *  orchestration 을 설치하면 superlite-for-agents 도). depends 의 버전 범위(id^1.2.0 등, pluginVersion)에 맞지 않는 목록 설치본은 목록의 판이 맞으면 그 판으로 올린다 (사용자 결정 2026-11-08). 어디에도
+ *  없거나 올리지 못한 의존은 그대로 둔다 (orderByDepends 가 error 로). 무언가 설치했으면 true */
 async function installMissingDepends(index: IndexEntry[], host = ''): Promise<boolean> {
   const have = new Set<string>();
   const want = new Set<string>();
+  const ver = new Map<string, { version: string; name: string; market: boolean }>();
+  const ranges = new Map<string, string[]>();
   for (const e of index) {
     try {
       const m = parseManifest(e.manifest);
       have.add(m.id);
-      for (const d of m.depends ?? []) want.add(d);
+      ver.set(m.id, { version: m.version, name: e.dir.split(/[\\/]/).pop() ?? '', market: e.source?.source === 'market' });
+      for (const raw of m.depends ?? []) {
+        const { id, range } = parseDep(raw) ?? { id: raw, range: '' };
+        want.add(id);
+        if (range !== '') ranges.set(id, [...(ranges.get(id) ?? []), range]);
+      }
     } catch {
-      // 매니페스트 오류는 본 로드가 error 항목으로 남긴다
+      // 매니페스트 오류는 본 로드가 error 항목으로 남긴다. 폴더 이름(= id)은 있는 것으로 친다 — 깨진 설치본을 다시 설치하며 돌지 않게
+      have.add(e.dir.split(/[\\/]/).pop() ?? '');
     }
   }
   const missing = [...want].filter((d) => !have.has(d));
-  if (missing.length === 0) return false;
-  const bundled = (await fetchBundled(host)).filter((b) => !b.installed && !b.error && missing.includes(b.id));
-  for (const b of bundled) {
-    // 원격 끝점은 update=1 만 받는다 — 없는 설치본도 그 길로 놓인다
-    const url = backendApiUrl('/plugins/install', host === '' ? { name: b.name } : { name: b.name, update: '1', host });
-    if (url === null) return false;
-    const res = await fetch(url, { method: 'POST' });
-    if (!res.ok) {
-      notify('warning', `Failed to install plugin dependency "${b.id}"${host !== '' ? ` on ${host}` : ''}: ${(await res.text()) || `HTTP ${res.status}`}`);
-      return false;
-    }
-  }
-  return bundled.length > 0;
-}
-
-/** GET /plugins/bundled — 실패는 조용히 빈 목록 (동봉 폴더가 없는 개발 실행이 보통). host 가 있으면 installed·modified 는 그 원격의
- *  설치본 것이고, 원격 실패는 throw */
-async function fetchBundled(host = ''): Promise<BundledRecord[]> {
-  const url = backendApiUrl('/plugins/bundled', host === '' ? {} : { host });
-  if (url === null) return [];
-  const res = await fetch(url);
-  if (!res.ok) {
-    if (host === '') return [];
-    throw new Error((await res.text()) || `HTTP ${res.status}`);
-  }
-  return ((await res.json()) as BundledEntry[]).map((e) => {
-    try {
-      const m = parseManifest(e.manifest);
-      return { name: e.name, id: m.id, version: m.version, dir: e.dir, installed: e.installed, modified: e.modified };
-    } catch (err) {
-      return { name: e.name, id: e.name, version: '', dir: e.dir, installed: e.installed, modified: e.modified, error: errText(err) };
-    }
+  // 목록에서 설치한 의존만 올린다 — 다른 출처·개발 폴더는 사용자가 고른 것이라 덮지 않는다
+  const outdated = [...ranges].flatMap(([id, rs]) => {
+    const v = ver.get(id);
+    return v?.market && rs.some((r) => !satisfies(v.version, r)) ? [{ id, name: v.name, version: v.version, ranges: rs }] : [];
   });
+  if (outdated.length > 0 && (await updateMarketDepends(outdated, host))) return true;
+  if (missing.length === 0) return false;
+  // 원격의 의존은 이 PC 의 ui 플러그인으로도 채워진다 (loadMachine 의 given)
+  const rest = missing.filter((d) => !(host !== '' && plugins.list.some((r) => r.machine === '' && r.type === 'ui' && r.id === d)));
+  return installMarketDepends(rest, host);
 }
 
-/** POST /plugins/install?name=&update=1 — 그 머신의 설치본을 동봉판으로 갈아 끼운다 (ticket bundled-plugin-update). 실패는 throw */
-export async function replaceWithBundled(name: string, host: string): Promise<void> {
-  const url = backendApiUrl('/plugins/install', { name, update: '1', ...(host === '' ? {} : { host }) });
-  if (url === null) return;
-  const res = await fetch(url, { method: 'POST' });
-  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
-}
-
-/** 동봉판이 설치본보다 새것인 그 머신의 동봉 설치본을 맞춘다 (ticket bundled-plugin-update, 사용자 결정 2026-10-25) — 고치지 않은 것은
- *  바로 덮고 한 건으로 알리고, 고친 것(기록 없는 옛 설치본 포함)은 plugins.bundledUpdates 에 올려 Plugins 뷰가 Update 를 띄운다(처음 찾을
- *  때만 알린다). 동봉판이 옛것이거나 같으면 그대로, 출처 기록이 있는 설치본·개발 폴더는 보지 않는다. 로드 전에 부른다 — 무언가 덮었으면
- *  true (호출측이 목록을 다시 읽는다). 원격은 대상이 있을 때만 그 원격에 고쳤는지를 묻는다 */
-async function refreshBundled(index: IndexEntry[], host: string): Promise<boolean> {
-  const stale: { name: string; id: string; from: string; to: string }[] = [];
-  for (const e of index) {
-    if (e.dev || e.source) continue;
-    const name = e.dir.split(/[\\/]/).pop() ?? '';
-    const b = plugins.bundled.find((x) => x.name === name && x.error === undefined);
-    if (b === undefined) continue;
-    try {
-      const m = parseManifest(e.manifest);
-      if (m.id === b.id && versionStep(m.version, b.version) === 'upgrade') stale.push({ name, id: b.id, from: m.version, to: b.version });
-    } catch {
-      // 매니페스트 오류는 본 로드가 error 항목으로 남긴다
+/** 그 판으로 바꾸면 범위가 깨지는 그 머신의 다른 플러그인 — Plugins 뷰가 Update 를 막고 사유를 보인다 (사용자 결정 2026-11-08). 빈 값이면 바꿔도 된다 */
+export function rangeBreaks(rec: PluginRecord, version: string): string {
+  const out: string[] = [];
+  for (const r of plugins.list) {
+    if (r.machine !== rec.machine || r.id === rec.id) continue;
+    for (const raw of r.manifest.depends ?? []) {
+      const d = parseDep(raw);
+      if (d?.id === rec.id && d.range !== '' && !satisfies(version, d.range)) out.push(`${r.id} (${rec.id} ${d.range})`);
     }
   }
-  const pending: Record<string, string> = {};
-  const done: string[] = [];
-  if (stale.length > 0) {
-    let state: BundledRecord[];
-    try {
-      state = host === '' ? plugins.bundled : await fetchBundled(host);
-    } catch (e) {
-      notify('warning', `Failed to check built-in plugins on ${host}: ${errText(e)}`);
-      state = [];
-    }
-    for (const s of stale) {
-      const b = state.find((x) => x.name === s.name);
-      if (b === undefined) continue;
-      if (b.modified) {
-        pending[s.name] = s.to;
-        continue;
-      }
-      try {
-        await replaceWithBundled(s.name, host);
-        done.push(`${s.id} ${s.from} → ${s.to}`);
-      } catch (e) {
-        notify('warning', `Failed to update built-in plugin ${s.id}${host !== '' ? ` on ${host}` : ''}: ${errText(e)}`);
-      }
-    }
-  }
-  const fresh = Object.keys(pending).filter((n) => !bundledNoticed.has(`${keyOf(n, host)} ${pending[n]}`));
-  for (const n of fresh) bundledNoticed.add(`${keyOf(n, host)} ${pending[n]}`);
-  plugins.bundledUpdates = { ...plugins.bundledUpdates, [host]: pending };
-  const on = host !== '' ? ` on ${host}` : '';
-  if (done.length > 0) notify('info', `Updated built-in plugin${done.length > 1 ? 's' : ''}${on}: ${done.join(', ')}.`);
-  if (fresh.length > 0) {
-    const ids = fresh.map((n) => stale.find((s) => s.name === n)!.id).join(', ');
-    notify('info', `New built-in version available for ${ids}${on}. It was changed after it was installed, so update it from Plugins.`, subWindow ? undefined : {
-      label: 'Show Plugins',
-      run: () => showViewlet('plugins'),
-    });
-  }
-  return done.length > 0;
+  return out.length > 0 ? `${version} breaks ${out.join(', ')}` : '';
 }
 
-/** 이 창에서 이미 알린 고친 동봉 설치본 — `<키> <동봉판 버전>` */
-const bundledNoticed = new Set<string>();
-
-/** 고친 동봉 설치본의 Update 대상 버전 (refreshBundled) — 없으면 null */
-export function bundledUpdateOf(rec: PluginRecord): string | null {
-  if (rec.dev || rec.source !== undefined) return null;
-  return plugins.bundledUpdates[rec.machine]?.[folderName(rec)] ?? null;
-}
-
-/** POST /plugins/install|uninstall?name= 뒤 전체 재로드 — 설치본이 보통 플러그인으로 list 에 들어오거나 빠진다 */
-export async function setBundledInstalled(name: string, on: boolean): Promise<void> {
-  const url = backendApiUrl(on ? '/plugins/install' : '/plugins/uninstall', { name });
-  if (url === null) return;
-  const rec = on ? undefined : plugins.list.find((r) => r.machine === '' && folderName(r) === name);
-  if (rec !== undefined) await uninstallMain(rec);
-  const res = await fetch(url, { method: 'POST' });
-  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`); // 본문이 사유 문장 — 상태 코드는 붙이지 않는다 (출처 Update 실패와 같게)
-  await loadPlugins();
-}
-
-/** 그 머신에 설치된 다른 플러그인 중 id 에 의존하는 것 — Plugins 뷰가 끄기·제거를 막는다 (사용자 결정 2026-10-17: 빠진 의존이
- *  동봉이면 installMissingDepends 가 곧바로 다시 설치해, 지워도 아무 일이 없는 것처럼 보인다) */
+/** 그 머신에 설치된 다른 플러그인 중 id 에 의존하는 것 — Plugins 뷰가 끄기·제거를 막는다 (사용자 결정 2026-10-17: 빠진 의존은
+ *  installMissingDepends 가 목록에서 곧바로 다시 설치해, 지워도 아무 일이 없는 것처럼 보인다) */
 export function dependentsOf(id: string, machine: string): string[] {
-  return plugins.list.filter((r) => r.machine === machine && r.id !== id && (r.manifest.depends ?? []).includes(id)).map((r) => r.id);
+  return plugins.list.filter((r) => r.machine === machine && r.id !== id && (r.manifest.depends ?? []).some((d) => parseDep(d)?.id === id)).map((r) => r.id);
+}
+
+/** 예전 판이 앱에 동봉해 Built-in 절로 설치하던 플러그인의 폴더 이름 (relay conf FORMER_BUNDLED 와 같은 목록, ticket bundled-plugins-remove) —
+ *  출처 기록이 없어도 Plugins 뷰가 Uninstall 을 띄운다. 지우고 목록에서 다시 설치하는 것이 전환 길이다 (사용자 결정: 수동) */
+const FORMER_BUNDLED = ['orchestration', 'slcode-plugin', 'superlite-for-agents'];
+
+/** 이 PC 의 예전 동봉 설치본인가 — 출처 기록·개발 폴더가 아닌 그 이름의 설치본 */
+export function formerBundled(rec: PluginRecord): boolean {
+  return rec.machine === '' && !rec.dev && rec.source === undefined && FORMER_BUNDLED.includes(folderName(rec));
 }
 
 /** 설치본 폴더 이름 — 설치·제거·업데이트의 키 (설치 폴더에서는 plugin.json id 와 같다) */
@@ -276,16 +172,16 @@ export function folderName(rec: PluginRecord): string {
   return rec.dir.split(/[\\/]/).pop() ?? rec.dir;
 }
 
-/** POST /plugins/uninstall?name= 뒤 재로드 — relay 는 동봉·외부 출처 설치본만 지운다 (ticket plugin-github-install). 원격 설치본(rec.machine)은
- *  그 원격의 설치 폴더에서 지우고 그 머신만 다시 로드한다 (ticket plugin-placement-local-remote). 실패는 throw */
+/** POST /plugins/uninstall?name= 뒤 재로드 — relay 는 외부 출처 설치본과 예전 동봉 설치본만 지운다 (ticket plugin-github-install·
+ *  bundled-plugins-remove). 그 main 의 uninstall 을 먼저 부른다 (와이어 v47). 이 PC 설치본은 전체를, 원격 설치본(rec.machine)은 그 원격의
+ *  설치 폴더에서 지우고 그 머신만 다시 로드한다 (ticket plugin-placement-local-remote). 실패는 throw */
 export async function uninstallPlugin(rec: PluginRecord): Promise<void> {
-  if (rec.machine === '') return setBundledInstalled(folderName(rec), false);
-  const url = backendApiUrl('/plugins/uninstall', { name: folderName(rec), host: rec.machine });
+  const url = backendApiUrl('/plugins/uninstall', rec.machine === '' ? { name: folderName(rec) } : { name: folderName(rec), host: rec.machine });
   if (url === null) return;
   await uninstallMain(rec);
   const res = await fetch(url, { method: 'POST' });
-  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`);
-  await reloadMachine(rec.machine);
+  if (!res.ok) throw new Error((await res.text()) || `HTTP ${res.status}`); // 본문이 사유 문장 — 상태 코드는 붙이지 않는다 (출처 Update 실패와 같게)
+  await (rec.machine === '' ? loadPlugins() : reloadMachine(rec.machine));
 }
 
 function strList(v: unknown): string[] | null {
@@ -311,6 +207,8 @@ function parseManifest(text: string): PluginManifest {
   if (r.depends !== undefined) {
     const d = strList(r.depends);
     if (d === null) throw new Error('plugin.json: "depends" must be a string array');
+    const bad = d.find((x) => parseDep(x) === null);
+    if (bad !== undefined) throw new Error(`plugin.json: invalid depends entry "${bad}" (id or id>=1.2.3)`);
     m.depends = d;
   }
   if (r.apps !== undefined) {
@@ -410,11 +308,17 @@ function orderByDepends(recs: PluginRecord[], given: PluginRecord[] = []): Plugi
       return false;
     }
     state.set(r.id, 'visiting');
-    for (const dep of r.manifest.depends ?? []) {
+    for (const raw of r.manifest.depends ?? []) {
+      const { id: dep, range } = parseDep(raw) ?? { id: raw, range: '' };
       const d = byId.get(dep);
       if (d === undefined) {
         r.status = 'error';
         r.error = `depends on "${dep}" which is not installed`;
+        break;
+      }
+      if (range !== '' && !satisfies(d.version, range)) {
+        r.status = 'error';
+        r.error = `depends on "${dep}" ${range} (installed ${d.version})`;
         break;
       }
       if (!visit(d, [...chain, r.id])) {
@@ -581,14 +485,13 @@ function recordsOf(index: IndexEntry[], machine: string): PluginRecord[] {
 }
 
 /** 머신 → 그 머신 main 레코드의 서명 (id·폴더·mtime). 다시 로드했을 때 바뀌었으면 그 머신의 데몬도 다시 훑게 한다 (pluginMain.mainChanged —
- *  첫 로드는 데몬이 기동 때 스스로 훑으므로 부르지 않는다. 창을 열 때마다 main 을 다시 띄우면 다른 PC 의 main 도 끊긴다). 첫 로드라도
- *  replaced(그 로드가 동봉판으로 덮었다)면 다시 띄운다 — 데몬이 기동 때 띄운 것은 옛 판이다 (pluginMainSig.mainsReloadNeeded) */
+ *  첫 로드는 데몬이 기동 때 스스로 훑으므로 부르지 않는다. 창을 열 때마다 main 을 다시 띄우면 다른 PC 의 main 도 끊긴다) */
 const mainSig = new Map<string, string>();
-function noteMains(machine: string, replaced: boolean): void {
+function noteMains(machine: string): void {
   const sig = plugins.list.filter((r) => r.main && r.machine === machine).map((r) => `${r.id}|${r.dir}|${r.mtime}`).sort().join('\n');
   const prev = mainSig.get(machine);
   mainSig.set(machine, sig);
-  if (mainsReloadNeeded(prev, sig, replaced)) mainChanged(machine);
+  if (prev !== undefined && prev !== sig) mainChanged(machine);
 }
 
 /** 오류를 한 건으로 묶어 알린다 — 플러그인마다 토스트를 내면 상한 3 에 밀려 무엇을 봐야 할지 모른다 (사용자 지적 2026-09-23).
@@ -614,13 +517,9 @@ export async function loadPlugins(): Promise<void> {
     instances.clear();
     machines.clear();
     let index: IndexEntry[];
-    let replaced: boolean;
     try {
       index = await fetchIndex();
-      plugins.bundled = await fetchBundled();
-      replaced = await refreshBundled(index, '');
-      if (replaced) index = await fetchIndex();
-      // 의존 자동 설치 — 동봉판 갱신 뒤에 (새 판이 의존을 더했을 수 있다). 설치마다 목록이 하나씩 늘어 끝난다 (실패는 false)
+      // 의존 자동 설치 — 설치마다 목록이 하나씩 늘어 끝난다 (실패는 false)
       while (await installMissingDepends(index)) index = await fetchIndex();
     } catch (e) {
       notify('warning', `Failed to list plugins: ${errText(e)}`);
@@ -632,11 +531,11 @@ export async function loadPlugins(): Promise<void> {
     const ordered = orderByDepends(recs.filter((r) => r.status === 'active'));
     for (const r of ordered) if (r.status === 'active') await activateOne(r);
     plugins.list = [...ordered, ...rest];
-    plugins.bundled = await fetchBundled();
-    noteMains('', replaced);
+    noteMains('');
     notifyFailed(plugins.list, '');
     for (const host of sessionMachines()) await loadMachine(host, true);
     void checkSourceUpdates();
+    if (marketList.loaded) void loadMarket();
   } finally {
     plugins.loading = false;
   }
@@ -651,10 +550,22 @@ export async function loadPlugins(): Promise<void> {
 const machines = new Set<string>();
 
 /** 창의 세션들이 붙은 원격 머신 — 그 세션이 한 번이라도 attach 된 머신만. 목록 조회는 relay 가 따로 띄우는 ssh 라, 접속 전에는
- *  비밀번호를 묻는 서버에서 실패한다 — 접속 때 받은 비밀번호를 relay 가 기억해 그 뒤 조회에 쓴다 (ticket ssh-password-prompt) */
+ *  비밀번호를 묻는 서버에서 실패한다 — 접속 때 받은 비밀번호를 relay 가 기억해 그 뒤 조회에 쓴다 (ticket ssh-password-prompt).
+ *  Minimal 세션(와이어 v54)은 세지 않는다 — 원격에 아무것도 올리지 않는 모드라 그 머신의 플러그인 폴더를 읽지 않는다 */
 function sessionMachines(): string[] {
-  const hosts = sessions.list.filter((t) => sessionCtxOf(t.id)?.watch.connection.attached).map((t) => remoteHost(t.root ?? ''));
+  const hosts = sessions.list
+    .filter((t) => {
+      const c = sessionCtxOf(t.id)?.watch.connection;
+      return c?.attached && c.mode !== 'minimal';
+    })
+    .map((t) => remoteHost(t.root ?? ''));
   return [...new Set(hosts.filter((h): h is string => h !== null))];
+}
+
+/** 그 원격 머신에 붙은 세션이 Minimal 뿐인가 (와이어 v54) — workspace 플러그인을 읽지도 설치하지도 않으므로 Install on <원격> 을 띄우지 않는다 */
+export function minimalMachine(host: string): boolean {
+  if (host === '' || sessionMachines().includes(host)) return false;
+  return sessions.list.some((t) => remoteHost(t.root ?? '') === host && sessionCtxOf(t.id)?.watch.connection.mode === 'minimal');
 }
 
 /** 원격 머신 하나 — 목록 실패는 경고 한 건 (원격이 닿지 않으면 그 머신의 플러그인은 없다). announce 면 그 원격에 없는 이 PC 의
@@ -662,11 +573,8 @@ function sessionMachines(): string[] {
 async function loadMachine(host: string, announce: boolean): Promise<void> {
   machines.add(host);
   let index: IndexEntry[];
-  let replaced: boolean;
   try {
     index = await fetchIndex(host);
-    replaced = await refreshBundled(index, host);
-    if (replaced) index = await fetchIndex(host);
     while (await installMissingDepends(index, host)) index = await fetchIndex(host);
   } catch (e) {
     notify('warning', `Failed to list plugins on ${host}: ${errText(e)}`);
@@ -679,7 +587,7 @@ async function loadMachine(host: string, announce: boolean): Promise<void> {
   const ordered = orderByDepends(recs.filter((r) => r.status === 'active'), given);
   for (const r of ordered) if (r.status === 'active') await activateOne(r);
   plugins.list = [...plugins.list.filter((r) => r.machine !== host), ...ordered, ...rest];
-  noteMains(host, replaced);
+  noteMains(host);
   notifyFailed(recs, host);
   notifyMissing(host, announce);
 }
@@ -924,6 +832,7 @@ export function createApi(rec: PluginRecord): PluginApi {
     editor,
     events: createEvents(rec.key),
     views: createViewsApi(rec),
+    floats: createFloatsApi(rec),
     sidebar: createSidebarApi(rec),
     settings: createSettingsApi(rec),
     verbs: createVerbsApi(rec),

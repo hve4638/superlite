@@ -247,7 +247,7 @@ export interface PluginTab extends TabMeta {
   preserve?: boolean;
   /** 보관소가 발급한 card id (보존 card) — 창과 무관한 id 라 서비스 owner·ctx.card 가 된다. 등록 전이면 없다 */
   card?: string;
-  /** codicon 이름 (extensions 기본) */
+  /** codicon 이름 (package 기본) */
   icon?: string;
   /** 라벨 옆 상태 배지 */
   badge?: string;

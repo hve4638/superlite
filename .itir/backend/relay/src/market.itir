@@ -1,0 +1,84 @@
+import { client, download } from './fetch'
+import { raw, parse_src, resolve, archive_url } from './github'
+import { parse, resolve, archive, show } from './local'
+import { manifest_id, Src } from './source'
+
+role: 마켓플레이스 출처 (source::Kind::Market, ticket plugin-marketplace-source) — git 저장소 최상위의 목록 파일 marketplace.json 이 플러그인마다 id·version·path·depends·description·minSuperlite 를 적는다. 저장소는 `github:owner/repo[@ref]`·`local:/절대경로[@ref]` 꼴이고 ref 규칙·받기는 그 출처와 같다. 설치 인자는 `<마켓플레이스>#<id>`, Src 의 repo 는 `github:…`·`local:…`, path 는 플러그인 id — 폴더는 받을 때 그 커밋의 목록에서 찾는다. 업데이트 판정은 커밋이 아니라 목록의 version (한 플러그인만 올려도 같은 저장소의 다른 플러그인에 Update 가 뜨지 않게). 줄은 path 대신 source(다른 저장소, `github:owner/repo[/폴더]@ref`·`local:/절대경로@ref`, ref 필수)를 적을 수 있다 — 목록의 version 과 받는 내용을 한 커밋에 묶으려고. 줄의 previous 는 이전 판들(version·ref·minSuperlite·depends?)이고, 최신 줄이 이 superlite 에 맞지 않으면 맞는 가장 높은 이전 판을 쓴다 (pick, 사용자 결정 2026-11-08)
+
+val LIST_FILE
+export class Entry {
+  role: 목록의 플러그인 한 줄 (camelCase JSON) — id·version 필수, path·source 중 하나 필수, depends·description·minSuperlite·previous 선택. at 은 pick 이 고른 이전 판의 ref (JSON 에 없다)
+}
+export class Previous {
+  role: 목록 줄의 이전 판 하나 — version·ref(그 줄이 가리키는 저장소의 태그나 커밋, github 은 40자 커밋) 필수, minSuperlite·depends(빼면 최신 줄의 것) 선택
+}
+class List {
+  role: 목록 파일 내용 — name·plugins
+}
+export class Listed {
+  role: 목록 한 줄의 응답 — Entry + url(source 가 github 일 때 그 저장소 페이지)·manifest(plugin.json 원문)·error(설치할 수 없는 사유, 빈 값 = 설치할 수 있다)·newer(이전 판을 골랐을 때 최신 판을 못 쓰는 사유)
+}
+export class Market {
+  role: GET /plugins/market/list 응답 — name·repo·resolved·commit·url(페이지, 없으면 빈 값)·plugins·checkedAt(저장소에서 읽은 시각)·stale(캐시에서 준 목록이 다시 읽을 때가 지났는지)
+}
+val CACHE_FILE
+class Cached {
+  role: 목록 캐시 파일(config_dir()/plugin-list-cache.json) 내용 — 마지막에 읽은 목록 하나와 그 주소·superlite 판 (판이 바뀌면 minSuperlite 판정이 달라지므로 버린다)
+}
+fn parse_spec(spec) -> Src {
+  role: 마켓플레이스 표기 → Src (path 빈 값). github·local 출처의 parse 를 그대로 쓰고 저장소 하위 폴더는 거부
+}
+export fn parse(q) -> Src {
+  role: 설치 인자 `<마켓플레이스>#<id>` → Src
+}
+fn id_ok(id) -> bool
+fn inner(repo) -> github_and_name
+export fn is_github(repo) -> bool {
+  role: 자동 확인에 github 의 간격을 둘지 (source::Kind::check_every_ms)
+}
+fn repo_commit(src) -> resolved_and_commit?
+fn read_file(src, commit, file) -> text?
+fn path_ok(p) -> bool {
+  role: 저장소 안 폴더 — 빈 조각·`.`·`..`·역슬래시·절대 경로 거부 (설치가 이 경로로 내려간다)
+}
+fn parse_list(text) -> List {
+  role: 목록 원문 → 줄들. 칸이 빠졌거나 id·path 를 쓸 수 없거나 path·source 가 함께 있거나 previous 에 version·ref 가 빈 판이 있으면 목록 전체를 거부
+}
+fn read_list(src, commit) -> List
+fn parse_source(e) -> Src {
+  role: 줄의 source → Src (repo 는 `github:…`·`local:…`, path 는 그 안의 폴더). ref 가 없으면 거부
+}
+fn origin(market, commit, e) -> src_and_commit {
+  role: 줄의 플러그인이 사는 곳과 그 커밋 — path 줄은 목록 저장소의 그 커밋, source 줄은 그 저장소의 ref 를 푼 커밋. 이전 판을 골랐으면 같은 저장소의 그 판 ref 를 푼 커밋
+}
+export fn folder(src, commit) -> entry_and_path {
+  role: 그 커밋의 목록에서 id 의 줄과, 받은 archive 안에서 내려갈 폴더 (source::work)
+}
+fn page(repo) -> url
+fn numbers(v) -> nums?
+fn too_old(min_superlite, superlite) -> why? {
+  role: superlite 판이 minSuperlite 보다 낮을 때의 사유 (`Requires superlite …`). 판을 읽지 못하면 막지 않는다
+}
+fn pick(e, superlite) -> Entry {
+  role: 이 superlite 에 맞는 판 — 최신 줄이 맞으면 그대로, 아니면 previous 중 맞는 가장 높은 판으로 바꾼 줄, 맞는 판이 없으면 최신 줄의 사유
+}
+export fn mismatch(e, manifest) -> why? {
+  role: 목록 줄과 plugin.json 이 어긋난 사유 — id·version·depends(순서·공백 무시, "id^1.2.0" 같은 semver 범위까지 같아야 한다). 어긋난 채 설치하면 Update 가 사라지지 않거나 다른 플러그인이 놓인다
+}
+fn entry(src, commit) -> Entry {
+  role: 그 커밋의 목록에서 id 의 줄(pick 이 고른 판), 없거나 맞는 판이 없으면 사유
+}
+export fn resolve(src) -> resolved_and_commit? {
+  role: id → (목록의 version, 커밋). 저장소·ref 가 없으면 None, 목록에 없거나 맞는 판이 없으면 사유 — 확인은 이 사유를 checkError 로 남겨 Update 를 띄우지 않는다
+}
+export fn archive(src, commit, zip, tx) {
+  role: 그 줄의 플러그인이 사는 저장소 전체를 zip 으로 (commit 은 목록 저장소의 커밋, source 줄이면 그 목록이 적은 ref) — source::work 가 folder 로 내려간다
+}
+fn list(spec) -> Market {
+  role: 마켓플레이스의 플러그인 목록 — 줄마다 그 플러그인이 사는 곳의 plugin.json 을 읽어 함께 준다. 어긋남·맞는 판 없음·source 저장소를 못 찾음은 그 줄의 error, 이전 판을 골랐으면 newer
+}
+fn now_ms() -> ms
+fn cache_path() -> path?
+export fn list_cached(spec, cached) -> Market {
+  role: 목록 — cached 면 캐시에 같은 주소·같은 superlite 판의 목록이 있을 때 그것을 바로 주고 stale 에 다시 읽을 때인지를 적는다(간격은 source::Kind::check_every_ms — github 6시간, local 매번). 캐시가 없거나 cached 가 아니면 저장소에서 읽고 캐시를 갈아 끼운다 (사용자 지시 2026-11-07 — 한 번 받아 두고 주기적으로 갱신, 받는 동안에도 지난 목록을 보인다)
+}

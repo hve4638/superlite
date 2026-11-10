@@ -3,12 +3,13 @@ import { claim, client, download, extract, send, Claim } from './fetch'
 import { archive_url, parse_src, resolve, lookup } from './github'
 import { parse, resolve, archive, lookup } from './local'
 import { parse, resolve, archive, lookup } from './remote'
+import { parse, resolve, archive, folder, is_github, mismatch } from './market'
 
 role: 외부 출처 플러그인 설치 공통 (ticket plugin-github-install, plugin-local-source-install, plugin-remote-source-install) — 출처의 소스 폴더를 zip 으로 받아 `config_dir()/plugins/<plugin.json id>/` 에 둔다. 빌드·의존성 설치 없음 — node_modules 없이 도는 플러그인만 대상. 출처는 Kind 하나씩: github(github.rs — HTTP 만, git 을 실행하지 않는다)·local(local.rs — 호스트 git 저장소의 커밋, relay 가 git 을 실행한다)·remote(remote.rs — ssh 원격 git 저장소의 커밋, 원격에서 git 을 실행한다). 다른 출처(자체 마켓 등)는 Kind 와 모듈 하나를 더한다 (프론트 model/pluginSources 와 짝, relay 경로 `/plugins/<출처>/lookup·install·update·check` — lib.rs). 받은 출처는 설치본 안 출처 기록(conf::SOURCE_RECORD)에 적는다 — 이 파일이 외부 출처 설치본의 표식(제거·업데이트 허용 근거)이고 GET /plugins 항목의 source 로 프론트에 간다. 업데이트는 같은 ref 를 다시 해석해 커밋이 바뀌었을 때만 받고, 지난 설치가 놓지 않은 최상위 항목(플러그인이 만든 bin/·.fetch/ 등)은 새 설치본으로 옮겨 남긴다(하위 폴더 안에서 만든 것은 남지 않는다). 새 버전 확인은 출처마다의 간격 안이면 기록 그대로 — 사용자가 요청한 확인(force)만 예외 (사용자 결정 2026-10-05). 받기·풀기는 fetch.rs 의 download·extract 를 그대로 쓰고(경로 가둠·심링크 거부·실행 비트), 같은 플러그인 폴더를 받기(fetch)와 동시에 건드리지 않게 fetch::claim 으로 자리를 잡는다
 
 val TMP
 export class Kind {
-  role: 출처 종류 (rust enum Github | Local | Remote) — name(기록의 source 값이자 relay 경로 이름)·from_name·check_every_ms(github 6시간 — 과도한 확인을 막는다, local 0 — 호스트 git 한 번이라 매번, remote 0 — ssh 왕복이지만 원격 체크아웃의 커밋을 바로 보려고, 사용자 결정 2026-10-09)·parse(설치 인자 → Src)·resolve(ref → (받을 ref 이름, 커밋), 없으면 None)·archive(그 커밋의 소스를 zip 으로 — github 는 archive_url 을 fetch::download, local 은 git archive, remote 는 원격 git archive 의 stdout)·lookup(검색 결과) 를 출처 모듈로 나눠 보낸다
+  role: 출처 종류 (rust enum Github | Local | Remote | Market — market 은 저장소의 목록 파일, 받은 이름이 목록의 version 이고 work 의 "바뀌지 않음" 판정도 커밋이 아니라 이 version 이다. 자동 확인 간격은 그 저장소의 출처를 따른다, ticket plugin-marketplace-source) — name(기록의 source 값이자 relay 경로 이름)·from_name·check_every_ms(github 6시간 — 과도한 확인을 막는다, local 0 — 호스트 git 한 번이라 매번, remote 0 — ssh 왕복이지만 원격 체크아웃의 커밋을 바로 보려고, 사용자 결정 2026-10-09)·parse(설치 인자 → Src)·resolve(ref → (받을 ref 이름, 커밋), 없으면 None)·archive(그 커밋의 소스를 zip 으로 — github 는 archive_url 을 fetch::download, local 은 git archive, remote 는 원격 git archive 의 stdout)·lookup(검색 결과) 를 출처 모듈로 나눠 보낸다
 }
 export class Src {
   role: 출처 — repo(출처 안 저장소: github 는 owner/name, local 은 git 저장소 최상위 절대 경로, remote 는 `ssh://<host>/<저장소 최상위>` — 기록이 호스트를 담아 Update·확인이 설치한 호스트로 간다)·ref(빈 값 = 출처의 기본 규칙 — github 최신 release, local·remote HEAD)·path(저장소 안 플러그인 폴더, 빈 값 = 최상위)

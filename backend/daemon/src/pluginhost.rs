@@ -31,7 +31,8 @@ use crate::{front, mainwin, Session, Sessions};
 const HOST_JS: &str = include_str!("pluginhost.mjs");
 /// 설치하는 node 판 — 호스트 코드가 기대는 최소 판은 NODE_MIN
 pub(crate) const NODE_VERSION: &str = "22.22.0";
-const NODE_MIN: u64 = 20;
+/// 로그인 셸의 node 를 쓸 수 있는 최소 판 (주·부·수) — orchestration 의 node:sqlite(22.5+) 때문에 22.22.0 (ticket plugin-node-min-22)
+const NODE_MIN: [u64; 3] = [22, 22, 0];
 /// 1분 안에 이만큼 죽으면 다시 띄우지 않는다
 const CRASH_MAX: usize = 5;
 /// 내릴 때 deactivate 를 기다리는 시간 — 넘기면 프로세스 그룹째 죽인다
@@ -390,7 +391,9 @@ fn sync_bin(dir: &Path, plugs: &[Plug]) {
 /// depends 의 고리(자기 자신 포함)를 bad 로 — 호스트는 고리를 풀 수 없다 (서로를 기다린다)
 fn mark_cycles(plugs: &mut [Plug]) {
     let deps = |p: &Plug| -> Vec<String> {
-        p.manifest["depends"].as_array().map(|a| a.iter().filter_map(|d| d.as_str().map(str::to_string)).collect()).unwrap_or_default()
+        // 항목은 "id" 또는 "id<semver 범위>" — 고리는 앞의 id 글자만 본다 (범위는 main 호스트가 본다)
+        let id = |s: &str| s.trim_start().chars().take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')).collect::<String>();
+        p.manifest["depends"].as_array().map(|a| a.iter().filter_map(|d| d.as_str().map(id)).collect()).unwrap_or_default()
     };
     let graph: HashMap<String, Vec<String>> = plugs.iter().filter(|p| !p.bad).map(|p| (p.id.clone(), deps(p))).collect();
     let mut bad: HashMap<String, String> = HashMap::new();
@@ -608,9 +611,16 @@ struct NoNode {
     broken: bool,
 }
 
+/// `process.version` (`v22.21.0`, `v24.0.0-nightly…`) 의 주·부·수 판 — 셋이 다 없으면 None
+fn node_semver(v: &str) -> Option<[u64; 3]> {
+    let mut it = v.trim().trim_start_matches('v').split(['-', '+']).next()?.split('.').map(|n| n.parse().ok());
+    let out = [it.next()??, it.next()??, it.next()??];
+    it.next().is_none().then_some(out)
+}
+
 /// node 하나 — 로그인 셸의 node 가 NODE_MIN 이상이면 그것, 아니면 캐시 설치본. 없으면 사유
 async fn find_node() -> Result<(PathBuf, String), NoNode> {
-    // (경로, 판, 주 판) 또는 stderr 마지막 줄
+    // (경로, 판, 주·부·수 판) 또는 stderr 마지막 줄
     let probe = |mut c: tokio::process::Command| async move {
         c.stdin(std::process::Stdio::null()).kill_on_drop(true);
         let out = match tokio::time::timeout(Duration::from_secs(15), c.output()).await {
@@ -623,8 +633,8 @@ async fn find_node() -> Result<(PathBuf, String), NoNode> {
         let parsed = (|| {
             let path = lines.next()?.trim().to_string();
             let version = lines.next()?.trim().to_string();
-            let major: u64 = version.trim_start_matches('v').split('.').next()?.parse().ok()?;
-            Some((PathBuf::from(path), version, major))
+            let semver = node_semver(&version)?;
+            Some((PathBuf::from(path), version, semver))
         })();
         parsed.ok_or_else(|| {
             let e = String::from_utf8_lossy(&out.stderr);
@@ -633,11 +643,12 @@ async fn find_node() -> Result<(PathBuf, String), NoNode> {
     };
     const PRINT: &str = "process.stdout.write(process.version+'\\n'+process.execPath+'\\n')";
     let mut why = "Node.js was not found".to_string();
-    if let Ok((path, v, major)) = probe(crate::service::shell(&format!("node -e \"{PRINT}\""))).await {
-        if major >= NODE_MIN {
+    if let Ok((path, v, semver)) = probe(crate::service::shell(&format!("node -e \"{PRINT}\""))).await {
+        if semver >= NODE_MIN {
             return Ok((path, v));
         }
-        why = format!("Node.js {v} is older than {NODE_MIN}");
+        let [a, b, c] = NODE_MIN;
+        why = format!("Node.js {v} is older than {a}.{b}.{c}");
     }
     if let Some(bin) = cached_node().filter(|p| p.is_file()) {
         let mut c = tokio::process::Command::new(&bin);
@@ -1279,6 +1290,24 @@ pub(crate) async fn request(method: &str, p: &Value) -> Result<Value, String> {
 mod tests {
     use super::*;
 
+    /// 판은 주·부·수 모두 비교한다 — 22.21 은 모자라고 22.22.0 이상은 된다. 설치판은 최소 판을 넘는다
+    #[test]
+    fn node_version_compare() {
+        assert_eq!(node_semver("v22.21.0"), Some([22, 21, 0]));
+        assert_eq!(node_semver("v24.0.0-nightly20250101abc\n"), Some([24, 0, 0]));
+        for bad in ["", "v22", "v22.22", "v22.x.0", "v22.22.0.1", "node"] {
+            assert_eq!(node_semver(bad), None, "{bad}");
+        }
+        let ok = |v: &str| node_semver(v).is_some_and(|s| s >= NODE_MIN);
+        for v in ["v22.22.0", "v22.22.1", "v22.23.0", "v23.0.0", "v100.0.0"] {
+            assert!(ok(v), "{v}");
+        }
+        for v in ["v20.19.0", "v22.21.9", "v22.5.0", "v21.99.99", "v18.20.4"] {
+            assert!(!ok(v), "{v}");
+        }
+        assert!(ok(&format!("v{NODE_VERSION}")));
+    }
+
     /// 같은 key 의 받기는 한 번만 돌고 결과를 나눈다. 주인이 끝나지 않고 사라지면(취소) 기다리던 쪽은 오류를 받고 자리는 비워진다
     #[tokio::test]
     async fn fetch_once_merges_and_releases() {
@@ -1327,7 +1356,7 @@ mod tests {
 
     #[test]
     fn cycles_are_bad() {
-        let mut ps = vec![plug("a", &["b"]), plug("b", &["a"]), plug("c", &["a"]), plug("d", &["d"]), plug("e", &[])];
+        let mut ps = vec![plug("a", &["b^1.0.0 <1.5.0"]), plug("b", &["a"]), plug("c", &["a"]), plug("d", &["d"]), plug("e", &[])];
         mark_cycles(&mut ps);
         let bad: Vec<&str> = ps.iter().filter(|p| p.bad).map(|p| p.id.as_str()).collect();
         assert_eq!(bad, ["a", "b", "d"], "고리 위의 것과 자기 의존만 — 고리에 기대는 c 는 호스트가 depends 실패로 알린다");

@@ -49,10 +49,11 @@ const loaded = ref(false);
 let loadedEl: HTMLIFrameElement | null = null;
 
 // ---- 데몬 위치 접속 (포트 포워드)
-const supported = forwardSupported(session.root);
+// 접속 모드는 attach 뒤에 온다 (Minimal 은 포워드 없음, 와이어 v54) — 복원된 탭이 attach 전에 뜰 수 있어 따라간다
+const supported = computed(() => forwardSupported(session.root, session.watch.connection.mode));
 const sshHost = /^ssh:\/\/([^/]+)/.exec(session.root ?? '')?.[1] ?? '';
 /** 토글이 실제로 작동하는가 — 켜져 있고, 지원 세션이고, 현재 주소가 http 대상 */
-const proxyOn = computed(() => props.proxy === true && supported && forwardTarget(src.value) !== null);
+const proxyOn = computed(() => props.proxy === true && supported.value && forwardTarget(src.value) !== null);
 /** 열린 포워드의 로컬 포트 (없으면 null — 여는 중이거나 실패·꺼짐) */
 const fwdPort = ref<number | null>(null);
 const fwdBusy = ref(false);

@@ -10,13 +10,14 @@
  * pluginBus 에도 넘겨 플러그인이 받는다 (전체 리프레시는 overflow=true 배치).
  */
 import { reactive } from '@vue/reactivity';
-import type { ConnectStage, FsChange, ThinBackend } from '../backend/types';
+import type { ConnectStage, FsChange, RemoteMode, ThinBackend } from '../backend/types';
 import { ctx, viewOf } from './ctx';
 import { promptDaemonClean } from './daemon';
 import { dropSshAsks, pushSshAsk } from './sshAsk';
 import { type createEditors, readsBase64 } from './editors';
 import { type createFiles, parentOf } from './files';
 import { notify } from './notifications';
+import { reopenInMinimal } from './remote';
 import { createBus } from './eventBus';
 import { emitEvent } from './pluginBus';
 import type { createScm } from './scm';
@@ -169,6 +170,8 @@ export function createWatch(
     attached: false,
     /** 원격 통로가 몇 초째 답이 없다 — 끊겼다고 판정하기 전의 상태. 연결이 닫히면 내린다 */
     unstable: false,
+    /** 접속 모드 (attach 응답, 와이어 v54) — minimal 이면 원격에 상주 프로세스·파일이 없어 그 기능의 진입점을 숨긴다. attach 전·옛 데몬은 full */
+    mode: 'full' as RemoteMode,
   });
 
   /** 연결 상태 구독 — 초기 로드보다 먼저 (원격 ssh 실패는 첫 readDir 응답 자리에 오므로,
@@ -196,7 +199,8 @@ export function createWatch(
     // ssh 질문(비밀번호·호스트 키·2FA)은 이 세션의 연결이 낸 것 — 연결이 닫히면(null) 남은 것을 거둔다 (ticket ssh-password-prompt)
     backend.onSshAsk?.((ask) => (ask ? pushSshAsk(backend, ask) : dropSshAsks(backend)));
     backend.onLinkState?.((unstable) => (connection.unstable = unstable));
-    backend.onConnection?.((ok, error) => {
+    backend.onRemoteMode?.((mode) => (connection.mode = mode));
+    backend.onConnection?.((ok, error, placeFailed) => {
       connection.ok = ok;
       connection.unstable = false;
       connection.error = error ?? null;
@@ -207,7 +211,9 @@ export function createWatch(
       if (error !== undefined) notified = error;
       // 영구 실패는 알림으로도 — 원격 빈 세션(시작 페이지)은 탐색기 오류 줄이 없어 상태바
       // 툴팁 말고는 사유를 볼 곳이 없었다. 단계별로 구분해 연결 자체 실패와 그 뒤 실패가 갈린다
-      if (fresh) notify('error', `${failureLabel(connection.failedStage)}: ${error}`);
+      // 헬퍼를 둘 수 없는 원격(close 4504)은 아무것도 올리지 않는 Minimal 로 다시 열 수 있다 — 누르면 그 원격의 모드를 바꾸고 다시 연다
+      const action = placeFailed ? { label: 'Open in Minimal', run: () => void reopenInMinimal(backend) } : undefined;
+      if (fresh) notify('error', `${failureLabel(connection.failedStage)}: ${error}`, action);
       // 데몬 기동 단계 실패 = 원격 데몬이 응답하지 않는다 (락만 쥔 좀비가 전형) — 강제 정리를
       // 묻는다. 자동으로 정리하지 않는다
       if (fresh && connection.failedStage === 'daemon') promptDaemonClean(backend);
@@ -229,7 +235,7 @@ export function createWatch(
     // 파일 목록·git 은 폴링하지 않는다 — 이벤트 + 포커스 안전망이 전부다
   }
 
-  return { connection, initConnection, initWatch, onFileChanged, changed };
+  return { connection, initConnection, initWatch, onFileChanged, changed, fullRefresh };
 }
 
 /** 접속 단계 → 진행 표시 라벨 (상태바·시작 페이지) */
@@ -264,3 +270,11 @@ export function failureLabel(stage: ConnectStage | null): string {
 // ---- 활성 세션 전달 shim
 
 export const connection = viewOf(() => ctx().watch.connection);
+
+/** 탐색기 Refresh — Minimal 세션(와이어 v54)은 파일 감시가 없어 창 포커스와 같은 전체 리프레시(열린 문서·git·검색까지), 그 외는 트리 재나열만 */
+export function refreshExplorer(): Promise<void> {
+  const c = ctx();
+  if (c.watch.connection.mode !== 'minimal') return c.files.refreshTree();
+  c.watch.fullRefresh();
+  return Promise.resolve();
+}

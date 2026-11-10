@@ -24,7 +24,7 @@ export fn sendService(ref, message, s?) {
 }
 export val servicesState
 export fn refreshServices() {
-  role: servicesState.list ← 활성 세션 backend.serviceList() (미지원·실패면 빈 목록). 갱신 시점: 뷰 열림·뷰가 열려 있는 동안 3초 폴링·serviceState 이벤트·활성 세션 전환
+  role: servicesState.list ← 활성 세션 backend.serviceList() (미지원·실패·Minimal 세션(와이어 v54 — 서비스 없음, 묻지 않는다)이면 빈 목록). 갱신 시점: 뷰 열림·뷰가 열려 있는 동안 3초 폴링·serviceState 이벤트·활성 세션 전환
 }
 export fn serviceAsTerminal(info) -> TerminalInfo {
   role: 서비스 세션을 TerminalInfo 모양으로 — attachTerminal 이 보는 id·name·deck(혼자인 덱)만 채운다

@@ -22,8 +22,9 @@ export interface Settings {
   htmlOpen: HtmlOpen;
   /** 플러그인 (ticket plugin-core) — disabled 는 다음 로드부터 제외할 플러그인 id, devFolders 는 relay 머신의 절대 경로
    *  (플러그인 폴더 자체 또는 그 부모 — 파일이 바뀌면 재로드). 로더는 model/plugin. viaThisPc 는 원격 설치본의 받기를 늘 이 PC 가
-   *  받아 넘길 원격 ssh host (ticket plugin-placement-local-remote — 인터넷에 닿지 않는 원격, Plugins 뷰가 토글한다) */
-  plugins: { disabled: string[]; devFolders: string[]; viaThisPc: string[] };
+   *  받아 넘길 원격 ssh host (ticket plugin-placement-local-remote — 인터넷에 닿지 않는 원격, Plugins 뷰가 토글한다). marketplace 는 공식
+   *  마켓플레이스 대신 읽을 저장소 (github:owner/repo[@ref]·local:/절대경로[@ref], 빈 값 = 공식, ticket plugin-marketplace-source) */
+  plugins: { disabled: string[]; devFolders: string[]; viaThisPc: string[]; marketplace: string };
   /** 터미널 git 의 superlite 자격 증명 연결 (ticket git-auth-link-toggle) — terminal 이 false 면 카드 모드와 무관하게 어느
    *  터미널의 git 도 저장 자격을 받지 못한다 (전역 우선, SCM 뷰 자체의 fetch·push 는 무관). SCM 뷰 헤더가 토글한다 */
   gitAuth: { terminal: boolean };
@@ -44,7 +45,7 @@ export const DEFAULTS: Settings = {
   wordWrap: { markdown: true },
   restoreWindows: 'one',
   htmlOpen: 'preview',
-  plugins: { disabled: [], devFolders: [], viaThisPc: [] },
+  plugins: { disabled: [], devFolders: [], viaThisPc: [], marketplace: '' },
   gitAuth: { terminal: true },
   mainWindow: { afkMinutes: 30 },
   llm: { url: '', model: '' },
@@ -84,11 +85,12 @@ export function applySettingsText(text: string): void {
   settings.restoreWindows = r === 'none' || r === 'one' || r === 'all' ? r : d.restoreWindows;
   const h = raw.htmlOpen;
   settings.htmlOpen = h === 'preview' || h === 'source' ? h : d.htmlOpen;
-  const pl = raw.plugins as { disabled?: unknown; devFolders?: unknown; viaThisPc?: unknown } | undefined;
+  const pl = raw.plugins as { disabled?: unknown; devFolders?: unknown; viaThisPc?: unknown; marketplace?: unknown } | undefined;
   settings.plugins = {
     disabled: strList(pl?.disabled) ?? d.plugins.disabled,
     devFolders: strList(pl?.devFolders) ?? d.plugins.devFolders,
     viaThisPc: strList(pl?.viaThisPc) ?? d.plugins.viaThisPc,
+    marketplace: typeof pl?.marketplace === 'string' ? pl.marketplace : d.plugins.marketplace,
   };
   const ga = (raw as { gitAuth?: { terminal?: unknown } }).gitAuth;
   settings.gitAuth = { terminal: typeof ga?.terminal === 'boolean' ? ga.terminal : d.gitAuth.terminal };

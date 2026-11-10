@@ -8,6 +8,7 @@
  * 재접속 뒤에는 다시 open 한다 (포트가 매번 달라도 무방 — 주소칸은 원래 URL 을 유지). 같은 (세션, host, port) 는 relay 가
  * 참조 수로 공유한다. plugin-url-app 등 프로그램 진입로는 editors.openUrl(url, { proxy: true }) — 이 모듈을 직접 부르지 않는다.
  */
+import type { RemoteMode } from '../backend/types';
 import { backendApiUrl } from './host';
 import { tauri } from './tauri';
 
@@ -17,9 +18,10 @@ function sshHostOf(root: string | null): string | null {
   return m ? m[1] : null;
 }
 
-/** 이 세션에서 토글이 의미 있는가 — 앱(tauri) + 원격 root. 토글 버튼 표시·기본값(켬)·프로그램 열기의 proxy 기본값이 같은 판정 */
-export function forwardSupported(root: string | null): boolean {
-  return tauri !== undefined && sshHostOf(root) !== null;
+/** 이 세션에서 토글이 의미 있는가 — 앱(tauri) + 원격 root. 토글 버튼 표시·기본값(켬)·프로그램 열기의 proxy 기본값이 같은 판정.
+ *  Minimal 세션(와이어 v54)은 relay 가 /forward 를 거절한다 — 원격 프로세스 없는 포워드는 후속 ticket */
+export function forwardSupported(root: string | null, mode: RemoteMode = 'full'): boolean {
+  return tauri !== undefined && sshHostOf(root) !== null && mode !== 'minimal';
 }
 
 /** URL 의 포워드 대상 (host, port) — http 만 (https 는 인증서 이름 불일치, 후속 ticket). 기본 포트는 80 */

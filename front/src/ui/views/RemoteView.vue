@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue';
+import type { RemoteMode } from '../../backend/types';
 import {
   remote, refreshHosts, connectHost, openRecent, recentOf, togglePin, forgetItem, setHostState, setHostExpanded, setPaneOpen,
   type RemoteHost,
@@ -67,6 +68,14 @@ function menuFor(pane: Pane, h: RemoteHost): ContextMenuItem[] {
       );
     }
   }
+  // 접속 모드 (와이어 v54, ticket remote-mode-shell) — 새로 여는 세션부터. Lite 는 remote-mode-lite 가 합류할 때까지 비활성
+  const modeItem = (mode: RemoteMode, label: string, enabled = true): ContextMenuItem => ({
+    label,
+    enabled,
+    checked: h.mode === mode,
+    run: () => void setHostState('mode', h.name, { mode }),
+  });
+  items.push({ separator: true }, { label: 'Connection Mode', submenu: [modeItem('full', 'Full'), modeItem('lite', 'Lite', false), modeItem('minimal', 'Minimal')] });
   return items;
 }
 
@@ -94,6 +103,14 @@ function iconOf(pane: Pane, h: RemoteHost): string {
   if (h.pinned) return 'codicon-pinned';
   if (pane === 'all' && h.favorite) return 'codicon-star-full';
   return 'codicon-vm';
+}
+
+/** Full 이 아닌 행의 모드 표식 — 모드 이름을 작은 칸에 쓴다 (아이콘 후보 일곱 중 사용자 결정 2026-11-10).
+ *  Lite 는 실행 파일 하나만 올리고, Minimal 은 아무것도 올리지 않는다 (ssh 위 bash 로만) */
+function modeBadge(h: RemoteHost): { label: string; title: string } | null {
+  if (h.mode === 'lite') return { label: 'Lite', title: 'Connection Mode: Lite — only one executable is placed on the remote machine' };
+  if (h.mode === 'minimal') return { label: 'Minimal', title: 'Connection Mode: Minimal — nothing is placed on the remote machine' };
+  return null;
 }
 
 function basename(path: string): string {
@@ -148,6 +165,7 @@ function basename(path: string): string {
             />
             <span class="codicon type-icon" :class="iconOf(pane, h)" />
             <span class="row-name">{{ h.name }}</span>
+            <span v-if="modeBadge(h)" class="mode-badge" :title="modeBadge(h)!.title">{{ modeBadge(h)!.label }}</span>
             <!-- VS Code Remote-SSH 관례: arrow-right = 현재 창(탭)에 연결, empty-window = 새 창(탭) -->
             <div v-if="!h.missing" class="row-actions">
               <span
@@ -251,6 +269,16 @@ function basename(path: string): string {
   flex: none;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+.mode-badge {
+  flex: none;
+  margin-left: 6px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 14px;
+  border: 1px solid var(--vscode-input-border, var(--vscode-editorWidget-border));
+  border-radius: 3px;
+  color: var(--vscode-descriptionForeground);
 }
 .row-desc {
   min-width: 0;

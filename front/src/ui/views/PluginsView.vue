@@ -1,10 +1,10 @@
 <script setup lang="ts">
 // 플러그인 뷰 (ticket plugin-core) — VS Code Extensions 뷰 자리. model/plugin.plugins 목록을 행으로: 이름·버전·dev 표식·
 // 상태, hover 액션으로 켜고 끄기(다음 로드부터). 우클릭 메뉴는 Enable/Disable·Reload Plugins. 개발 폴더 목록은 설정 탭
-// (사용자 결정 2026-09-23 — 설정 탭 절 대신 액티비티바 항목). 맨 아래 Built-in 절은 앱에 동봉된 플러그인(plugins.bundled)
-// 으로 Install/Uninstall — 설치는 설치 폴더로 복사라 위 절에 보통 플러그인으로 나타난다 (ticket orchestration-plugin).
+// (사용자 결정 2026-09-23 — 설정 탭 절 대신 액티비티바 항목). 동봉 플러그인의 Built-in 절은 없다 (ticket bundled-plugins-remove — 설치는
+// Available 절로만). 예전 동봉 설치본은 출처 기록이 없어도 우클릭 Uninstall 이 있다 (model/plugin formerBundled).
 // 맨 위는 검색창이다 (ticket plugin-github-install, 사용자 결정 2026-10-06): 비어 있으면 위 절들을, 입력하면 Results 한 절에 설치본·
-// 설치하지 않은 동봉·출처 조회 결과(github:owner/repo 또는 github.com URL — model/pluginSources)를 관련도 순으로 띄우고, 검색어와 정확히
+// Available 줄·출처 조회 결과(github:owner/repo 또는 github.com URL — model/pluginSources)를 관련도 순으로 띄우고, 검색어와 정확히
 // 맞는 행은 테두리를 두른다. 페이지가 있는 외부 출처(GitHub)의 행에는 출처 아이콘 버튼(외부 브라우저로 페이지 열기)이 있고, 출처 설치본은 업데이트 배지·
 // Update 버튼과 우클릭 Update·Check for Updates·Uninstall 을 갖는다. 행 모양은 절과 결과가 같은 Row 하나로 그린다.
 // 검색 결과가 설치본과 같은 자리의 다른 버전이면 (사용자 결정 2026-10-06, model/pluginVersion) 높으면 Upgrade 버튼, 낮으면 누를 수 없는
@@ -14,19 +14,20 @@
 // 원격이면 맨 위에 그 원격의 설치본 절(SSH: <host>)이 오고, 이 PC 의 workspace 플러그인은 "이 세션에서 꺼짐" 절로 옮겨 Install on <host>
 // 를 갖는다. 검색 결과의 Install 은 workspace 면 그 원격에 설치한다. 원격 절 머리글 우클릭에 그 원격의 "이 PC 를 거쳐 받기" 토글
 // (원격 단위 설정이라 플러그인 행 메뉴에 두지 않는다, 사용자 결정 2026-10-15)
-import { computed, ref, watch } from 'vue';
+// Available 절 (ticket plugin-marketplace-source): 마켓플레이스 목록의 아직 설치하지 않은 플러그인. 화면에는 마켓플레이스라는 말을 내지 않는다 (사용자 지시 2026-11-07). 뷰를 열 때 목록을 읽고, 검색에도 나온다
+import { computed, onMounted, ref, watch } from 'vue';
 import {
   activeMachine,
-  bundledUpdateOf,
   dependentsOf,
+  minimalMachine,
   folderName,
+  formerBundled,
+  rangeBreaks,
   loadPlugins,
   plugins,
   pluginsEnabled,
-  setBundledInstalled,
   setPluginEnabled,
   uninstallPlugin,
-  type BundledRecord,
   type PluginRecord,
   type PluginType,
 } from '../../model/plugin';
@@ -35,15 +36,17 @@ import {
   installHostOf,
   installItem,
   installOnRemote,
+  loadMarket,
   lookupSources,
   lookupState,
+  marketItems,
+  marketList,
   opKey,
   searchHits,
   sourceById,
   sourceOf,
   sourceOp,
   switchVersion,
-  updateBundled,
   updatePlugin,
   type SearchHit,
   type SourceItem,
@@ -88,6 +91,9 @@ interface Row {
 
 const query = ref('');
 watch(query, (q) => lookupSources(q));
+onMounted(() => {
+  if (pluginsEnabled()) void loadMarket();
+});
 const searching = computed(() => query.value.trim() !== '');
 /** 활성 세션의 머신 — '' 는 이 PC */
 const machine = computed(() => activeMachine());
@@ -104,10 +110,10 @@ function offHere(p: PluginRecord): boolean {
 }
 
 /** 활성 세션의 원격에 이 PC 설치본을 복사할 수 있는지 — 켜져 있고(꺼짐은 id 단위라 복사해도 꺼져 있다) 그 원격에 같은 id 가 없을 때.
- *  로드 중이면 그 원격의 설치본을 아직 모른다 (덮어쓰기를 막는다) */
+ *  로드 중이면 그 원격의 설치본을 아직 모른다 (덮어쓰기를 막는다). Minimal 세션만 붙은 원격(와이어 v54)에는 올리지 않는다 */
 function installableHere(p: PluginRecord): boolean {
   const m = machine.value;
-  return offHere(p) && p.status !== 'disabled' && p.status !== 'error' && !plugins.loading && !plugins.list.some((r) => r.machine === m && r.id === p.id);
+  return offHere(p) && p.status !== 'disabled' && p.status !== 'error' && !plugins.loading && !minimalMachine(m) && !plugins.list.some((r) => r.machine === m && r.id === p.id);
 }
 
 function installRemote(p: PluginRecord, host: string): void {
@@ -130,20 +136,13 @@ function toggle(p: PluginRecord): void {
   void saveSettings().then(loadPlugins);
 }
 
-/** Built-in 절에서 설치·제거가 도는 동봉 플러그인 (폴더 이름) — 끝날 때까지 그 절의 버튼을 막는다. 제거는 main 의 uninstall(sfa 는 claude·codex
- *  CLI 를 부른다)을 기다려 몇 초 걸리는데, 그사이 버튼이 그대로라 두 번 누르면 두 번째가 실패를 알렸다 (사용자 지적 2026-11-01) */
-const bundledOp = ref<string | null>(null);
-
-function toggleBundled(b: BundledRecord): void {
-  if (bundledOp.value !== null) return;
-  bundledOp.value = b.name;
-  setBundledInstalled(b.name, !b.installed)
-    .catch((e) => notify('error', `${b.installed ? 'Uninstall' : 'Install'} failed: ${errText(e)}`))
-    .finally(() => (bundledOp.value = null));
-}
-
 function update(p: PluginRecord): void {
-  (sourceOf(p) ? updatePlugin(p) : updateBundled(p)).catch((e) => notify('error', `Update failed: ${errText(e)}`));
+  // ⚙ 메뉴의 Update 도 같은 검사 — 알려진 새 판이 다른 플러그인의 범위를 깨면 받지 않는다
+  const src = sourceOf(p);
+  const up = src && p.source ? src.updateOf(p.source) : null;
+  const breaks = up ? rangeBreaks(p, up) : '';
+  if (breaks !== '') return void notify('warning', `Update ${p.id}: ${breaks}.`);
+  updatePlugin(p).catch((e) => notify('error', `Update failed: ${errText(e)}`));
 }
 
 function install(item: SourceItem): void {
@@ -165,14 +164,15 @@ function recRow(p: PluginRecord, exact = false, found?: SearchHit['found']): Row
   const off = offHere(p) && p.status !== 'disabled' && p.status !== 'error';
   const host = machine.value;
   const busy = sourceOp.key === opKey(name, off ? host : p.machine);
-  // 출처 업데이트, 아니면 고친 동봉 설치본의 동봉판 (ticket bundled-plugin-update — 같은 배지·Update 버튼 자리)
-  const up = src && p.source ? src.updateOf(p.source) : bundledUpdateOf(p);
+  const up = src && p.source ? src.updateOf(p.source) : null;
   const described = src && p.source ? `${src.label} ${src.describe(p.source)}` : '';
   const pageUrl = src && p.source ? src.pageUrl(p.source) : '';
   const head = p.id === p.dir ? p.dir : `${p.id} ${p.version}`;
   const actions: Action[] = [];
   // 검색한 버전으로 올리는 버튼이 있으면 Update 는 우클릭에만 (버튼 둘이 나란히 오르지 않게). 이 세션에서 꺼진 행은 Install on 버튼만 (사용자 결정 2026-10-15)
-  if (up && found?.step !== 'upgrade' && !off) actions.push({ label: 'Update', primary: true, disabled: sourceOp.key !== null, run: () => update(p) });
+  // 새 판이 다른 플러그인의 depends 범위를 깨면 Update 를 막고 사유를 줄에 (사용자 결정 2026-11-08)
+  const breaks = up ? rangeBreaks(p, up) : '';
+  if (up && found?.step !== 'upgrade' && !off) actions.push({ label: 'Update', primary: true, disabled: sourceOp.key !== null || breaks !== '', run: () => update(p) });
   if (found?.step === 'upgrade') {
     const item = found.item;
     actions.push({ label: `Upgrade to ${item.version}`, primary: true, disabled: sourceOp.key !== null, run: () => switchTo(p, item, 'Upgrade') });
@@ -189,49 +189,26 @@ function recRow(p: PluginRecord, exact = false, found?: SearchHit['found']): Row
   const blocked = found && found.step === null ? `Uninstall first to install from ${other}. Installed from ${described || p.dir}.` : '';
   // 꺼진 것은 절 이름·배지가 말한다. 줄은 그 원격에 없을 때만 (있으면 그 원격의 행이 위 절에 있다)
   const offLine = missing ? `Not installed on ${host}` : '';
+  // 마켓플레이스의 새 판이 더 높은 superlite 를 요구해 Update 를 띄우지 않을 때의 사유 (relay market.rs too_old). 접속 실패 같은 확인 오류는 행에 남기지 않는다
+  const tooOld = src?.id === 'market' && p.source?.checkError?.startsWith('Requires superlite') ? p.source.checkError : '';
   return {
     key: `rec:${p.machine}:${p.dir}`,
     name: p.id === p.dir ? name : p.id,
     version: p.version,
-    tags: [...(p.main ? ['main'] : []), ...(p.dev ? ['dev'] : []), ...(src ? [src.id] : []), ...(p.machine !== '' && searching.value ? [`@${p.machine}`] : [])],
+    tags: [...(p.main ? ['main'] : []), ...(p.dev ? ['dev'] : []), ...(src && src.id !== 'market' ? [src.id] : []), ...(p.machine !== '' && searching.value ? [`@${p.machine}`] : [])],
     kind: p.status === 'error' && p.manifest.id === '' ? null : kindOf(p.type),
     status: off ? 'off' : p.status,
     pill: off ? { text: 'off here', cls: 'disabled' } : { text: p.status === 'waiting' ? 'waiting (lazy)' : p.status, cls: p.status },
     badge: up && !busy ? `update → ${up}` : '',
     // 새 방식의 renderer 오류는 main 상태와 따로 (ticket plugin-main-renderer 3단계)
-    line: busy ? sourceOp.text : p.error ?? (p.rendererError !== undefined ? `Renderer: ${p.rendererError}` : undefined) ?? (blocked || offLine || p.note || (src && p.source ? src.describe(p.source) : p.dir)),
+    line: busy ? sourceOp.text : p.error ?? (p.rendererError !== undefined ? `Renderer: ${p.rendererError}` : undefined) ?? (blocked || offLine || breaks || tooOld || p.note || (src && p.source ? src.describe(p.source) : p.dir)),
     lineErr: !busy && (p.error !== undefined || p.rendererError !== undefined),
     title: `${head} — ${off ? 'off here' : p.status}${p.error ? `: ${p.error}` : ''}\n${p.machine !== '' ? `${p.machine}:` : ''}${p.dir}${described ? `\n${described}` : ''}${found ? `\n${other} ${found.item.title}: ${foundText(found.item)}` : ''}`,
     exact,
     found,
-    page: src && pageUrl ? { icon: src.icon, label: `Open on ${src.label}`, url: pageUrl } : null,
+    page: src && pageUrl ? { icon: src.icon, label: `Open on ${src.id === 'market' ? 'GitHub' : src.label}`, url: pageUrl } : null,
     actions,
     rec: p,
-  };
-}
-
-function bundledRow(b: BundledRecord, exact = false, tagged = false): Row {
-  const needed = b.installed ? dependentsOf(b.id, '') : [];
-  const label = bundledOp.value === b.name
-    ? (b.installed ? 'Uninstalling…' : 'Installing…')
-    : b.installed ? 'Uninstall' : machine.value !== '' ? 'Install on this PC' : 'Install';
-  return {
-    key: `bundled:${b.name}`,
-    name: b.id,
-    version: b.version,
-    tags: tagged ? ['built-in'] : [],
-    kind: null,
-    status: '',
-    pill: { text: b.installed ? 'installed' : 'not installed', cls: b.installed ? 'active' : 'disabled' },
-    badge: '',
-    line: b.error ?? (needed.length > 0 ? `Required by ${needed.join(', ')}` : ''),
-    lineErr: b.error !== undefined,
-    title: `${b.dir}\n${b.error ?? ''}`,
-    exact,
-    found: undefined,
-    page: null,
-    actions: [{ label, primary: !b.installed, disabled: b.error !== undefined || needed.length > 0 || bundledOp.value !== null, run: () => toggleBundled(b) }],
-    rec: null,
   };
 }
 
@@ -243,29 +220,29 @@ function itemRow(item: SourceItem, exact: boolean): Row {
     key: `${item.source}:${item.title}`,
     name: item.id,
     version: item.version,
-    tags: [item.source],
+    tags: item.source === 'market' ? [] : [item.source],
     kind: kindOf(item.type),
     status: '',
     pill: { text: 'not installed', cls: 'disabled' },
     badge: '',
-    line: busy ? sourceOp.text : item.detail,
-    lineErr: false,
-    title: `${item.title}\n${item.detail}`,
+    line: busy ? sourceOp.text : item.error ?? item.detail,
+    lineErr: !busy && item.error !== undefined,
+    title: `${item.title}\n${item.error ?? item.detail}`,
     exact,
     found: undefined,
-    page: item.url ? { icon: src?.icon ?? 'link-external', label: `Open on ${src?.label ?? item.source}`, url: item.url } : null,
-    actions: [{ label: host !== '' ? `Install on ${host}` : machine.value !== '' ? 'Install on this PC' : 'Install', primary: true, disabled: sourceOp.key !== null, run: () => install(item) }],
+    page: item.url ? { icon: src?.icon ?? 'link-external', label: `Open on ${item.source === 'market' ? 'GitHub' : src?.label ?? item.source}`, url: item.url } : null,
+    // Minimal 세션만 붙은 원격(와이어 v54)에는 workspace 플러그인을 설치하지 않는다 — 버튼 없음
+    actions: minimalMachine(host) ? [] : [{ label: host !== '' ? `Install on ${host}` : machine.value !== '' ? 'Install on this PC' : 'Install', primary: true, disabled: sourceOp.key !== null || item.error !== undefined, run: () => install(item) }],
     rec: null,
   };
 }
 
 function hitRow(h: SearchHit): Row {
   if (h.rec) return recRow(h.rec, h.exact, h.found);
-  if (h.bundled) return bundledRow(h.bundled, h.exact, true);
   return itemRow(h.item!, h.exact);
 }
 
-// VS Code Extensions 뷰처럼 절로 나눈다 — 켜짐(active·waiting) / 꺼짐 / 오류 / Built-in. 상태는 색 배지, 꺼진 행은 흐리게
+// VS Code Extensions 뷰처럼 절로 나눈다 — 켜짐(active·waiting) / 꺼짐 / 오류 / Available. 상태는 색 배지, 꺼진 행은 흐리게
 // (사용자 지적 2026-09-23: 작은 글자 변화만으로는 상태가 안 보인다). 행은 VS Code 확장 목록처럼 세 줄 — 이름·버전(오른쪽에 업데이트
 // 배지·출처 페이지) / 출처·경로·사유 / 상태·유형·태그(오른쪽에 주 동작 버튼과 ⚙ = 우클릭 메뉴). 켜기·끄기는 ⚙ 메뉴, 꺼진 행만
 // Enable 버튼 (사용자 결정 2026-10-15). 검색 중이면 Results 한 절
@@ -288,7 +265,7 @@ const groups = computed((): Group[] => {
     { key: 'off', label: 'This PC · off in this session', rows: here.filter(off).map((p) => recRow(p)) },
     { key: 'disabled', label: 'Disabled', rows: here.filter((p) => p.status === 'disabled').map((p) => recRow(p)) },
     { key: 'error', label: 'Errors', rows: here.filter((p) => p.status === 'error').map((p) => recRow(p)) },
-    { key: 'builtin', label: 'Built-in', rows: plugins.bundled.map((b) => bundledRow(b)) },
+    { key: 'market', label: 'Available', rows: marketItems().map((i) => itemRow(i, false)), empty: marketList.error !== '' ? `Could not read the plugin list: ${marketList.error}` : '' },
   ].filter((g) => g.rows.length > 0 || g.empty);
 });
 
@@ -328,9 +305,7 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
           { separator: true },
         ]
       : [
-          ...(bundledUpdateOf(p) !== null ? [{ label: 'Update', run: () => update(p) }] : []),
-          ...(p.machine !== '' ? [{ label: uninstallLabel, enabled: why === '', run: remove }] : []),
-          ...(bundledUpdateOf(p) !== null || p.machine !== '' ? [{ separator: true }] : []),
+          ...(p.machine !== '' || formerBundled(p) ? [{ label: uninstallLabel, enabled: why === '', run: remove }, { separator: true }] : []),
         ]),
     ...(installableHere(p) ? [{ label: `Install on ${m}`, run: () => installRemote(p, m) }, { separator: true }] : []),
     // 새 방식 — main 은 그 세션 머신의 node 하나에서 돈다 (ticket plugin-main-renderer 2단계). 다시 띄우면 그 머신의 main 전부가 다시 켜진다
@@ -341,7 +316,7 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
           { separator: true },
         ]
       : []),
-    { label: 'Reload Plugins', run: () => void loadPlugins() },
+    { label: 'Reload Plugins', run: () => { void loadMarket(true); void loadPlugins(); } },
     { label: 'Plugin Settings (Dev Folders)', run: openSettings },
   ]);
 }
@@ -357,7 +332,7 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
           class="search-input"
           placeholder="Search plugins (github:owner/repo)"
           spellcheck="false"
-          title="Filters installed and built-in plugins. github:owner/repo[/folder][@ref] or a github.com URL also looks the repo up on GitHub (without @ref: the latest release, else the default branch). local:/absolute/path[@ref] looks up a git repository on this machine (its committed files; without @ref: HEAD)."
+          title="Filters installed and available plugins. github:owner/repo[/folder][@ref] or a github.com URL also looks the repo up on GitHub (without @ref: the latest release, else the default branch). local:/absolute/path[@ref] looks up a git repository on this machine (its committed files; without @ref: HEAD)."
           @keydown.esc="query = ''"
         />
       </div>
@@ -370,7 +345,7 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
           </div>
         </template>
         <div v-else-if="plugins.list.length === 0 && !plugins.loading" class="empty-note">
-          No plugins installed. Search github:owner/repo above, put a folder with plugin.json + main.js under the config folder's plugins/, or add a dev folder in Settings.
+          No plugins installed. Install one from Available below, search github:owner/repo above, put a folder with plugin.json + main.js under the config folder's plugins/, or add a dev folder in Settings.
         </div>
         <template v-for="g in groups" :key="g.key">
           <div v-if="g.rows.length > 0 || g.empty" class="section" :class="g.key" @contextmenu="g.key === 'remote' && onRemoteMenu($event)">
@@ -386,7 +361,7 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
             :title="r.title"
             @contextmenu="r.rec && onContextMenu($event, r.rec, r.found)"
           >
-            <span class="codicon codicon-extensions type-icon" />
+            <span class="codicon codicon-package type-icon" />
             <div class="main">
               <div class="line1">
                 <div class="title">

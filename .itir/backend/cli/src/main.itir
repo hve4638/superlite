@@ -7,7 +7,7 @@ fn agent_event(rest) {
   role: 예외 동사 `agent-event --agent <이름>` (ticket agent-hooks-status) — 에이전트 훅이 부른다. frontRequest 가 아니라 데몬 직접 요청 agentEvent{session, tty, agent, event(stdin JSON 그대로)} (사용자 결정 2026-09-13: 상태는 응답이 필요 없고 세션을 보는 모든 프론트에 방송돼야 하며 프론트가 없어도 데몬이 캐시해야 한다). 0.5초 타임아웃(roundtrip_timeout), 어떤 실패도 조용히 exit 0 — 훅 실패가 에이전트 화면에 오류로 뜨지 않게
 }
 fn agents_md(rest) {
-  role: 예외 동사 `agents.md [--brief]` (ticket superlite-agent-skills, 사용자 결정 2026-10-16) — 에이전트용 글을 심이 조합해 stdout 으로. --brief 는 에이전트 SessionStart 훅(동봉 플러그인 superlite-for-agents 가 Claude·Codex 에 설치)이 부르는 두 줄 초기 안내로 심 혼자 낸다(데몬에 묻지 않는다). 인자 없으면 가이드(include_str!) 뒤에 verbs_section — 목록은 데몬 직접 요청 verbList(와이어 v46, 3초 상한). SUPERLITE_SOCK 없음·접속·해석 실패면 가이드와 사유 한 줄 뒤 exit 3. 그 밖의 인자는 사용법 exit 2
+  role: 예외 동사 `agents.md [--brief]` (ticket superlite-agent-skills, 사용자 결정 2026-10-16) — 에이전트용 글을 심이 조합해 stdout 으로. --brief 는 에이전트 SessionStart 훅(플러그인 superlite-for-agents 가 Claude·Codex 에 설치)이 부르는 두 줄 초기 안내로 심 혼자 낸다(데몬에 묻지 않는다). 인자 없으면 가이드(include_str!) 뒤에 verbs_section — 목록은 데몬 직접 요청 verbList(와이어 v46, 3초 상한). SUPERLITE_SOCK 없음·접속·해석 실패면 가이드와 사유 한 줄 뒤 exit 3. 그 밖의 인자는 사용법 exit 2
 }
 fn verbs_section(verbs) -> text {
   role: verbList 항목 가운데 visibility advertise 만 — 동사마다 `### \`superlite <이름 공백 구분> <arg_syntax…>\`` 제목(플러그인 동사는 ` (plugin: <id>)`)과 description(없으면 help)

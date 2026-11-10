@@ -5,7 +5,6 @@
 //!   SUPERLITE_HTTP=127.0.0.1:8795  SUPERLITE_DIST=front/dist   (포트 0 이면 OS 가 고르고 기동 줄이 실제 주소를 알린다)
 //!   SUPERLITE_PASSWORD=<비밀번호>  — 설정 시 접속마다 비밀번호 입력(쿠키) 또는 Authorization: Bearer 필수.
 //!   loopback 밖 노출은 비밀번호 설정이 운영 규약이다 — 코드는 빈 값만 거부하고 미설정(무인증)은 막지 않는다
-//!   SUPERLITE_PLUGINS_DIR=plugins  — 동봉 플러그인 폴더 우회 (기본은 실행 파일 옆 plugins/, Plugins 뷰 Built-in 절)
 //!   SUPERLITE_SESSION_GRACE_SECS=43200  — 끊긴 세션의 터미널 유지 시간 (폰 화면 잠금 대비, 데몬 기본 300 과 별개)
 //!
 //! 데모: superlite-backend --demo [워크스페이스루트]   superlite-backend --demo-stop <데모 이름>
@@ -81,7 +80,6 @@ const USAGE: &str = "\
   SUPERLITE_HTTP=127.0.0.1:8795       바인딩 주소 (포트 0 이면 OS 가 고르고 기동 줄이 알린다)
   SUPERLITE_DIST=front/dist           서빙할 프론트 빌드 폴더
   SUPERLITE_PASSWORD=<비밀번호>       접속마다 비밀번호를 요구한다
-  SUPERLITE_PLUGINS_DIR=plugins       동봉 플러그인 폴더 (기본은 실행 파일 옆 plugins/)
   SUPERLITE_SESSION_GRACE_SECS=43200  끊긴 세션의 터미널 유지 시간";
 
 enum Cli<'a> {

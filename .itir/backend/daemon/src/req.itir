@@ -83,3 +83,28 @@ fn run() {
 fn run_cmd(cmd) {
   role: 준비된 Command 실행 — run 과 git_sync 가 공유하는 결과 해석 (실패 시 stderr, 비면 stdout 을 에러로)
 }
+// Minimal 데몬(minimal 모듈, 와이어 v54)과 함께 쓰는 결과 해석·응답 꼴 — 요청 처리 자체는 공유하지 않는다
+export val READ_MAX_BYTES
+export val FILES_EXCLUDED
+export val WALK_MAX
+export val STATUS_ARGS
+export fn etag_of(mtime_ms, size) -> etag {
+  role: etag 문자열 꼴 "<mtime ms>-<size>"
+}
+export fn base64_out_etag(bytes, etag) -> ReadOut {
+  role: base64 요청분 응답 — 대형은 raw payload, 소형은 base64 JSON
+}
+export fn text_out(bytes, etag) -> ReadOut {
+  role: 텍스트 읽기 응답 — UTF-8 이면 내용(대형은 deflate-raw payload), 아니면 unopenable binary
+}
+export fn rg_exclude_args() -> args
+export fn search_args(query, case_sensitive) -> args
+export fn parse_rg(out) -> Value
+export fn commit_files_args(hash) -> args
+export fn parse_commit_files(out) -> Value
+export fn log_args(n) -> args
+export fn parse_git_log(out) -> Value
+export fn parse_git_status(out) -> Value
+export fn quick_filter(files, pattern) -> Value {
+  role: 빠른 열기 거르기 — 파일명 subsequence 매치가 앞(하이라이트), 전체 경로 매치가 뒤, QUICK_MAX 에서 자르고 limitHit
+}

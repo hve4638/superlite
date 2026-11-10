@@ -66,9 +66,15 @@ pub(crate) enum Mode {
     Unsupported,
 }
 
+static MODE: OnceLock<Mode> = OnceLock::new();
+
 pub(crate) fn mode() -> &'static Mode {
-    static MODE: OnceLock<Mode> = OnceLock::new();
     MODE.get_or_init(probe)
+}
+
+/// Minimal 데몬 (와이어 v54) — 이 PC 의 tmux 를 보지 않는다. 터미널은 원격 셸에 붙은 ssh 라 보존할 것이 없다. mode() 보다 먼저 부른다
+pub(crate) fn force_plain() {
+    let _ = MODE.set(Mode::Plain { error: None });
 }
 
 /// attach 응답의 terminal 필드 — 프론트가 사이드바 아이콘·경고 배지를 정한다

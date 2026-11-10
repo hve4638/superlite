@@ -1,0 +1,52 @@
+import { PluginFloats, SharedState } from '../../../plugin-api'
+import { machineOf, PluginRecord } from './plugin'
+import { locateCard, viewDef } from './pluginViews'
+
+role: 카드에 붙는 떠 있는 창 (ticket plugin-card-hover-popup, 사용자 확정 2026-11-09) — api.floats 와 그 기록. 열린 창은 그 card 의 상태 보관소(card state — 보존 card 는 statestore 와이어 v34, 비보존은 세션 메모리, decks.sharedFor)에 `$float/<pluginId>/<viewId>[:<key>]` 키로 {pluginId, viewId, key?, state, at} 를 적는다 (와이어 무변경). 그리는 것은 ui/editor/CardCorner 가 card 가 그려지는 자리마다 이 키들을 읽어서 한다 — 플러그인에 다시 열라는 알림이 없다 (재실행·다른 창도 표만 보고 다시 붙고, card 가 제거되면 보관소가 표를 지운다). 칸의 자리와 줄인 창은 같은 보관소의 `$corner` 키에 {corner(tr·tl·br·bl), dx, dy, min(줄인 창의 보관소 키)} 로 둔다 (ticket card-corner-placement, 사용자 확정 2026-11-10, 와이어 무변경). 플러그인 화면이 알린 위쪽 높이(PluginViewCtx.setTopInset)는 탭 id 별 반응형 표로 이 창 메모리에만 둔다. 플러그인 화면의 ctx.shared 에는 두 키가 보이지 않는다 (withoutFloats). 바깥 누름(ctx.onOutside)은 창 전체에서 window 리스너 하나(pointerdown capture·blur)와 떠 있는 창 안의 누름(floatPressed)으로 가른다. 모듈 최상위 부작용 없음 — 리스너는 첫 watchOutside 때
+
+export type FloatEntry
+export fn isFloatKey(key) -> Bool {
+  role: 떠 있는 창의 보관소 키인가
+}
+fn floatKey(pluginId, viewId, key?) -> Text {
+  role: 보관소 키 규칙
+}
+export fn floatEntry(value) -> FloatEntry? {
+  role: 보관소 값 → 기록 (모양이 다르면 null)
+}
+export val CORNER_KEY
+export type CornerPlace
+export val DEFAULT_PLACE
+export fn cornerPlace(value) -> CornerPlace? {
+  role: 보관소 값 → 칸 자리 (모양이 다르면 null, min 의 문자열 아닌 항목은 버린다)
+}
+fn reserved(key) -> Bool {
+  role: superlite 가 쓰는 키인가 — 떠 있는 창 키와 CORNER_KEY
+}
+export fn withoutFloats(shared) -> SharedState {
+  role: 플러그인 화면의 ctx.shared 감싸기 — superlite 키(reserved)를 읽기·알림에서 빼고 쓰기는 거부
+}
+fn removeFloat(shared, key) {
+  role: 창 기록 하나를 지우고, 줄여 둔 창이었으면 $corner 의 min 에서도 뺀다 (다시 열면 펼친 채로)
+}
+export fn closeFloat(shared, entry) {
+  role: 창 하나 닫기 — 화면의 ctx.close (FloatView)
+}
+export fn setTopInset(tabId, px) {
+  role: 플러그인 화면이 알린 위쪽 높이 (PluginView 의 ctx.setTopInset — 화면이 사라지면 0 으로 지운다). 0·잘못된 값은 지움
+}
+export fn topInset(tabId) -> Num {
+  role: 그 탭의 위쪽 높이 (없으면 0) — CardCorner 의 위쪽 기준선
+}
+export fn createFloatsApi(rec) -> PluginFloats {
+  role: api.floats — open(locateCard 로 이 창의 세션에서 대상 card, 그 세션 머신 인스턴스에 뷰가 있어야 한다. 같은 키가 있으면 at 을 두고 state 만 — JSON 이 같으면 쓰지 않는다)·close(없으면 무동작, removeFloat)
+}
+export fn watchOutside(el, fire) -> off {
+  role: 떠 있는 창 하나를 바깥 누름 대상에 — 창 문서의 pointerdown(그 창 요소 밖)과 창 blur 에 fire
+}
+fn fireExcept(el) {
+  role: el 을 품지 않은 창마다 fire (null 이면 모두)
+}
+export fn floatPressed(el) {
+  role: 떠 있는 창 안의 누름(부트 down — 출처 없는 iframe 안의 누름은 창에 pointerdown 이 오지 않는다) — 나머지 창에 바깥 누름
+}

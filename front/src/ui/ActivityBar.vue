@@ -25,7 +25,7 @@ const items = computed<{ id: ViewletId; icon: string; label: string }[]>(() => [
     ? [{ id: 'terminals' as ViewletId, icon: 'codicon-terminal', label: 'Sessions' }]
     : []),
   // 플러그인 (ticket plugin-core) — VS Code Extensions 자리. relay 가 닿는 환경만 (mock 은 플러그인 폴더가 없다)
-  ...(pluginsEnabled() ? [{ id: 'plugins' as ViewletId, icon: 'codicon-extensions', label: 'Plugins' }] : []),
+  ...(pluginsEnabled() ? [{ id: 'plugins' as ViewletId, icon: 'codicon-package', label: 'Plugins' }] : []),
 ]);
 
 // 플러그인이 등록한 사이드바 항목 (api.sidebar.register, ticket plugin-views) — 내장 아래 구분선 뒤, 자기 구역(.plugin-items)

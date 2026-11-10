@@ -1,6 +1,8 @@
 import { reactive } from '@vue/reactivity';
+import type { RemoteMode, ThinBackend } from '../backend/types';
 import { backendApiUrl, openFolder } from './host';
-import type { OpenMode } from './sessions';
+import { notify } from './notifications';
+import { reconnectSession, remoteHost, rootOfBackend, type OpenMode } from './sessions';
 
 /**
  * 원격 탐색기 (SSH) 모델 — 백엔드 머신의 ~/.ssh/config 호스트 목록에 superlite 자체
@@ -30,6 +32,8 @@ export interface RemoteHost {
   drift: boolean;
   /** config 에 없고 고정도 안 된 즐겨찾기 — 접속 불가 */
   missing: boolean;
+  /** 접속 모드 (와이어 v54, remote.json modes) — 새로 여는 세션부터 적용된다. 이미 열린 세션은 연 때의 모드 그대로 */
+  mode: RemoteMode;
 }
 
 /** 단일 경로 아이템 (원격 절대 경로) — pinned 면 상단 고정 */
@@ -52,7 +56,7 @@ export interface HostList {
   items: Record<string, RemoteItem[]>;
 }
 
-export type RemoteOp = 'fav' | 'unfav' | 'pin' | 'unpin' | 'ack' | 'refresh' | 'set-items' | 'pane' | 'expand';
+export type RemoteOp = 'fav' | 'unfav' | 'pin' | 'unpin' | 'ack' | 'refresh' | 'set-items' | 'pane' | 'expand' | 'mode';
 
 export const remote = reactive({
   favorites: [] as RemoteHost[],
@@ -124,6 +128,17 @@ export function setPaneOpen(pane: 'favorite' | 'all', open: boolean): void {
 export function setHostExpanded(host: string, open: boolean): void {
   remote.collapsed = open ? remote.collapsed.filter((h) => h !== host) : [...remote.collapsed, host];
   void setHostState('expand', host, { open: open ? '1' : '0' });
+}
+
+/** 헬퍼를 원격에 둘 수 없어 실패한 세션(close 4504)을 Minimal 로 다시 연다 — 그 원격의 모드를 minimal 로 바꾸고 같은 세션을 재접속한다
+ *  (relay 가 다시 열 때 remote.json 의 모드를 읽는다). 모드 변경이 실패하면 사유를 알리고 재접속하지 않는다 */
+export async function reopenInMinimal(backend: ThinBackend): Promise<void> {
+  const root = rootOfBackend(backend);
+  const host = root === null ? null : remoteHost(root);
+  if (host === null) return;
+  await setHostState('mode', host, { mode: 'minimal' });
+  if (remote.error !== null) notify('error', `Could not switch ${host} to Minimal: ${remote.error}`);
+  else reconnectSession(backend);
 }
 
 /** 호스트에 접속 — 경로 없는 `ssh://host` 로 원격 빈 세션(시작 페이지)을 연다. 폴더는 그

@@ -2,7 +2,8 @@
 //! 폴더를 zip 으로 받아 `config_dir()/plugins/<id>/` 에 둔다. id 는 받은 plugin.json 의 id 다. 빌드·의존성 설치는 없다 — node_modules
 //! 없이 도는 플러그인만 대상이다. 출처는 Kind 하나씩이다: github(github.rs — HTTP 만, git 을 실행하지 않는다), local(local.rs — 호스트
 //! git 저장소의 커밋, relay 가 git 을 실행한다), remote(remote.rs — ssh 원격 git 저장소의 커밋, 원격에서 git 을 실행한다). 다른
-//! 출처(자체 마켓 등)는 Kind 와 모듈 하나를 더한다 (프론트 model/pluginSources 와 짝, relay 경로 `/plugins/<출처>/lookup·install·update·check`).
+//! 출처는 Kind 와 모듈 하나를 더한다 (프론트 model/pluginSources 와 짝, relay 경로 `/plugins/<출처>/lookup·install·update·check`). market(market.rs —
+//! 저장소의 목록 파일, ticket plugin-marketplace-source)도 그렇게 더했다.
 //!
 //! 받은 출처(source·repo·ref·path·받은 ref·커밋·설치한 최상위 항목)는 설치본 안 출처 기록(conf::SOURCE_RECORD)에 적는다. 업데이트는
 //! 같은 ref 를 다시 해석해 커밋이 바뀌었을 때만 받고, 지난 설치가 놓지 않은 최상위 항목(플러그인이 만든 bin/·.fetch/ 등)은 새
@@ -28,6 +29,8 @@ pub enum Kind {
     Github,
     Local,
     Remote,
+    /// 저장소의 목록 파일(marketplace.json) — market.rs. 업데이트 판정이 커밋이 아니라 목록의 version 이다 (ticket plugin-marketplace-source)
+    Market,
 }
 
 impl Kind {
@@ -36,6 +39,7 @@ impl Kind {
             "github" => Some(Kind::Github),
             "local" => Some(Kind::Local),
             "remote" => Some(Kind::Remote),
+            "market" => Some(Kind::Market),
             _ => None,
         }
     }
@@ -45,15 +49,18 @@ impl Kind {
             Kind::Github => "github",
             Kind::Local => "local",
             Kind::Remote => "remote",
+            Kind::Market => "market",
         }
     }
 
     /// 자동 확인 간격 — github 는 6시간(과도한 확인을 막는다, 사용자 결정 2026-10-05), local 은 호스트 git 한 번이라 매번, remote 는
-    /// ssh 왕복이지만 원격 체크아웃의 커밋을 바로 보려고 매번 (사용자 결정 2026-10-09)
-    fn check_every_ms(self) -> u64 {
+    /// ssh 왕복이지만 원격 체크아웃의 커밋을 바로 보려고 매번 (사용자 결정 2026-10-09). market 은 그 저장소의 출처를 따른다
+    pub(crate) fn check_every_ms(self, repo: &str) -> u64 {
         match self {
             Kind::Github => 6 * 3600 * 1000,
             Kind::Local | Kind::Remote => 0,
+            Kind::Market if crate::market::is_github(repo) => 6 * 3600 * 1000,
+            Kind::Market => 0,
         }
     }
 
@@ -63,6 +70,7 @@ impl Kind {
             Kind::Github => crate::github::parse_src(q),
             Kind::Local => crate::local::parse(q).await,
             Kind::Remote => crate::remote::parse(q).await,
+            Kind::Market => crate::market::parse(q).await,
         }
     }
 
@@ -72,6 +80,7 @@ impl Kind {
             Kind::Github => crate::github::resolve(&fetch::client()?, &src.repo, &src.r#ref).await,
             Kind::Local => crate::local::resolve(src).await,
             Kind::Remote => crate::remote::resolve(src).await,
+            Kind::Market => crate::market::resolve(src).await,
         }
     }
 
@@ -81,6 +90,7 @@ impl Kind {
             Kind::Github => fetch::download(&fetch::client()?, &crate::github::archive_url(&src.repo, commit), zip, tx).await.map(|_| ()),
             Kind::Local => crate::local::archive(src, commit, zip, tx).await,
             Kind::Remote => crate::remote::archive(src, commit, zip, tx).await,
+            Kind::Market => crate::market::archive(src, commit, zip, tx).await,
         }
     }
 
@@ -89,6 +99,7 @@ impl Kind {
             Kind::Github => crate::github::lookup(q).await,
             Kind::Local => crate::local::lookup(q).await,
             Kind::Remote => crate::remote::lookup(q).await,
+            Kind::Market => Ok(None), // 검색어로 조회하지 않는다 — 프론트가 목록(market::list)을 통째로 받아 거른다
         }
     }
 }
@@ -183,6 +194,7 @@ async fn resolve_or_err(kind: Kind, src: &Src) -> Result<(String, String), Strin
     kind.resolve(src).await?.ok_or_else(|| match kind {
         Kind::Github => format!("{} 를 찾지 못했다 (없거나 비공개 repo, 또는 없는 ref)", show(src)),
         Kind::Local | Kind::Remote => format!("{} 를 찾지 못했다 (없는 ref)", show(src)),
+        Kind::Market => format!("{} 를 찾지 못했다 (없거나 비공개 저장소, 또는 없는 ref)", show(src)),
     })
 }
 
@@ -306,7 +318,8 @@ async fn work(job: Job, tmp: &Path, tx: &Sender<String>) -> Result<Value, String
     fetch::send(tx, json!({ "phase": "resolve", "done": 0, "total": null })).await?;
     let (resolved, commit) = resolve_or_err(kind, &src).await?;
     if let Some((name, rec)) = &prev {
-        if rec.commit == commit {
+        // 마켓플레이스는 목록의 version 으로 판정한다 — 같은 저장소의 다른 플러그인이 커밋을 올려도 받지 않는다
+        if if kind == Kind::Market { rec.resolved == resolved } else { rec.commit == commit } {
             let mut rec = rec.clone();
             rec.resolved = resolved.clone();
             rec.checked_at = now_ms();
@@ -330,8 +343,18 @@ async fn work(job: Job, tmp: &Path, tx: &Sender<String>) -> Result<Value, String
     .map_err(|e| e.to_string())??;
     // archive 의 최상위 폴더 하나를 벗기고 path 로 내려간다
     let top = single_dir(&out)?;
-    let root = if src.path.is_empty() { top } else { top.join(&src.path) };
+    // 마켓플레이스의 path 칸은 id 다 — 폴더는 그 커밋의 목록이 말한다 (다른 저장소를 가리키는 줄이면 그 저장소 안의 폴더)
+    let (listed, sub) = if kind == Kind::Market {
+        let (e, sub) = crate::market::folder(&src, &commit).await?;
+        (Some(e), sub)
+    } else {
+        (None, src.path.clone())
+    };
+    let root = if sub.is_empty() { top } else { top.join(sub) };
     let manifest = std::fs::read_to_string(root.join("plugin.json")).map_err(|_| format!("{} 에 plugin.json 이 없다", show(&src)))?;
+    if let Some(why) = listed.as_ref().and_then(|e| crate::market::mismatch(e, &manifest)) {
+        return Err(why);
+    }
     let id = manifest_id(&manifest)?;
     if let Some((name, _)) = &prev {
         if *name != id {
@@ -481,7 +504,7 @@ pub async fn check(kind: Kind, name: &str, force: bool, at: Target) -> Result<(R
     let _g = CHECKING.lock().await; // 창 여럿이 동시에 켜져도 한 번만 묻는다 — 뒤 호출은 앞 호출이 적은 시각을 본다
     let rec = read().await?;
     let now = now_ms();
-    if (!force && now.saturating_sub(rec.checked_at) < kind.check_every_ms()) || RUNNING.load(Ordering::SeqCst) {
+    if (!force && now.saturating_sub(rec.checked_at) < kind.check_every_ms(&rec.repo)) || RUNNING.load(Ordering::SeqCst) {
         return Ok((rec, false));
     }
     let res = resolve_or_err(kind, &Src { repo: rec.repo.clone(), r#ref: rec.r#ref.clone(), path: rec.path.clone() }).await;
@@ -612,7 +635,7 @@ mod tests {
         assert_eq!(back.r#ref, "main");
         // 다른 출처의 기록은 GitHub 설치본으로 읽지 않는다
         let b = base("record");
-        std::fs::write(b.join(SOURCE_RECORD), s.replace(r#""source":"github""#, r#""source":"market""#)).unwrap();
+        std::fs::write(b.join(SOURCE_RECORD), s.replace(r#""source":"github""#, r#""source":"other""#)).unwrap();
         assert!(read_record(&b).is_none());
         std::fs::write(b.join(SOURCE_RECORD), &s).unwrap();
         assert_eq!(read_record(&b).unwrap().repo, "o/r");
