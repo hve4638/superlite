@@ -885,8 +885,10 @@ fn tar_header(rel: &str, mode: u32, is_dir: bool, size: u64, mtime: u64) -> Resu
     let (prefix, base) = if name.len() <= 100 {
         ("", name.as_str())
     } else {
-        // 마지막 '/' 앞을 prefix 로 — 둘 다 상한 안이어야 한다
-        let cut = name[..name.len().min(156)].rfind('/').ok_or_else(|| format!("tar 이름이 너무 길다: {rel}"))?;
+        // 마지막 '/' 앞을 prefix 로 — 둘 다 상한 안이어야 한다. 폴더 끝의 '/' 는 name 쪽에 남기고 그 앞에서 찾는다.
+        // 바이트로 찾는다 — 156 이 한글 같은 여러 바이트 글자 가운데일 수 있다
+        let body = &name.as_bytes()[..name.len() - is_dir as usize];
+        let cut = body[..body.len().min(156)].iter().rposition(|&c| c == b'/').ok_or_else(|| format!("tar 이름이 너무 길다: {rel}"))?;
         let (p, b) = (&name[..cut], &name[cut + 1..]);
         if p.len() > 155 || b.len() > 100 || b.is_empty() {
             return Err(format!("tar 이름이 너무 길다: {rel}"));
@@ -946,6 +948,15 @@ mod backend_tests {
         std::fs::write(src.join("lib/deep/a.txt"), vec![b'x'; 1000]).unwrap();
         std::fs::create_dir_all(src.join(".git")).unwrap();
         std::fs::write(src.join(".git/HEAD"), "ref").unwrap();
+        // 100자를 넘는 경로 — prefix/name 으로 갈라 싣는다 (ticket relay-tar-long-dirname)
+        let long = src.join("a".repeat(60)).join("b".repeat(59));
+        std::fs::create_dir_all(&long).unwrap();
+        std::fs::write(long.join("c.txt"), "c").unwrap();
+        let empty = src.join("p".repeat(90)).join("p".repeat(59)).join("q".repeat(50)).join("r".repeat(20));
+        std::fs::create_dir_all(&empty).unwrap();
+        let ko = src.join("가".repeat(30)).join("나".repeat(30));
+        std::fs::create_dir_all(&ko).unwrap();
+        std::fs::write(ko.join("x"), "x").unwrap();
         let e = walk_dir(&src).unwrap();
         let mut tar = Vec::new();
         tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(write_tar(&mut tar, &e, "mark")).unwrap();
@@ -963,8 +974,39 @@ mod backend_tests {
         assert_eq!(std::fs::read_to_string(dst.join("server.js")).unwrap(), "console.log(1)\n");
         assert_eq!(std::fs::read(dst.join("lib/deep/a.txt")).unwrap().len(), 1000);
         assert!(!dst.join(".git").exists(), ".git 은 올리지 않는다");
+        let under = |p: &std::path::Path| dst.join(p.strip_prefix(&src).unwrap());
+        assert_eq!(std::fs::read_to_string(under(&long).join("c.txt")).unwrap(), "c");
+        assert!(under(&empty).is_dir(), "빈 폴더도 풀린다");
+        assert_eq!(std::fs::read_to_string(under(&ko).join("x")).unwrap(), "x");
         assert_eq!(std::fs::read_to_string(dst.join(DONE_MARK)).unwrap(), "mark", "마지막 항목은 끝 표식");
         std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 긴 이름은 마지막 '/' 에서 prefix(155)/name(100) 으로 가른다. 폴더 끝의 '/' 는 name 에 남는다 (ticket relay-tar-long-dirname)
+    #[test]
+    fn tar_header_splits_long_names() {
+        let split = |rel: &str, is_dir: bool| {
+            let h = tar_header(rel, 0o755, is_dir, 0, 0).map_err(|e| e.to_string())?;
+            let field = |r: std::ops::Range<usize>| {
+                let f = &h[r];
+                String::from_utf8(f[..f.iter().position(|&c| c == 0).unwrap_or(f.len())].to_vec()).unwrap()
+            };
+            Ok::<_, String>((field(345..500), field(0..100)))
+        };
+        let (a, b) = ("a".repeat(60), "b".repeat(59));
+        assert_eq!(split(&format!("{a}/{b}"), true).unwrap(), (a.clone(), format!("{b}/")), "101~156자 폴더");
+        assert_eq!(split(&format!("{a}/{b}/c.txt"), false).unwrap(), (format!("{a}/{b}"), "c.txt".into()), "그 아래 파일");
+        let (a, b) = ("a".repeat(100), "b".repeat(54));
+        assert_eq!(split(&format!("{a}/{b}"), true).unwrap(), (a, format!("{b}/")), "끝의 '/' 까지 156자");
+        let (p, q) = ("p".repeat(155), "q".repeat(10));
+        assert_eq!(split(&format!("{p}/{q}"), true).unwrap(), (p, format!("{q}/")), "prefix 155자");
+        let (p, q, r) = ("p".repeat(150), "q".repeat(50), "r".repeat(20));
+        assert_eq!(split(&format!("{p}/{q}/{r}"), true).unwrap(), (p, format!("{q}/{r}/")), "156자 넘는 경로");
+        let (k, n) = ("가".repeat(30), "나".repeat(30));
+        assert_eq!(split(&format!("{k}/{n}/x"), false).unwrap(), (k, format!("{n}/x")), "156 바이트가 글자 가운데");
+        assert!(split(&format!("a/{}", "b".repeat(100)), true).is_err(), "name 이 끝의 '/' 까지 101자");
+        assert!(split(&"a".repeat(101), false).is_err(), "가를 '/' 가 없다");
+        assert!(split(&format!("{}/b", "a".repeat(156)), false).is_err(), "prefix 156자");
     }
 
     /// 원격 명령을 sh -c 로 돌린다 — stdin 에 input 을 다 써넣고 닫는다 (업로드가 끊기면 원격은 짧은 stdin 의 EOF 를 본다).

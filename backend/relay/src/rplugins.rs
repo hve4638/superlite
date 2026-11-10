@@ -855,6 +855,21 @@ pub(crate) mod tests {
         std::fs::remove_dir_all(home(host)).ok();
     }
 
+    /// 100자를 넘는 경로의 폴더·파일도 원격 tar x 로 풀려 놓인다 (ticket relay-tar-long-dirname)
+    #[tokio::test]
+    async fn place_long_paths() {
+        let host = "plg";
+        let _ = std::fs::remove_dir_all(home(host));
+        let src = home(host).join("src");
+        let long = format!("{}/{}", "a".repeat(60), "b".repeat(59));
+        put(&src.join("plugin.json"), "v1");
+        put(&src.join(&long).join("c.txt"), "c");
+        let (tx, _rx) = sink();
+        place(host, "p", &src, None, &[], &tx).await.unwrap();
+        assert_eq!(std::fs::read_to_string(plugins(host).join("p").join(&long).join("c.txt")).unwrap(), "c");
+        std::fs::remove_dir_all(home(host)).ok();
+    }
+
     /// 항목 경계에서 끊긴 tar(끝 표식 없음)는 놓지 않고, 기존 설치본은 그대로다
     #[test]
     fn place_rejects_cut_tar() {
