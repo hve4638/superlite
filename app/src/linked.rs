@@ -9,6 +9,9 @@
 //! 연결이 살아 있다 = 이 프로세스에 그 사본의 감시자가 있다. 세션이 닫히면(prune) 감시자만 내리고 기록은 남는다 —
 //! 크래시·앱 종료와 같은 처지가 되어, 다음에 워크스페이스를 열면 front 가 기록을 검사한다 (반영됐으면 정리 대기,
 //! 아니면 끊긴 연결). 정리는 앱 시작 때(cleanup): 정리 대기 7일, 워크스페이스를 30일 안 열면 폴더째.
+//!
+//! 읽기 전용으로 열기(ticket unopenable-actions-buttons)는 연결이 아니다 — `<OS 임시>/superlite-open/<열 때마다 새
+//! 폴더>/<파일 이름>` 에 받아 열기만 하고, 기록·감시 없이 다음 앱 시작의 cleanup 이 폴더째 지운다.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -115,6 +118,11 @@ fn snapshot(path: &Path) -> Option<Snap> {
 
 fn copies_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_data_dir().map_err(|e| e.to_string())?.join("remote-copies"))
+}
+
+/// 읽기 전용 사본 폴더 — 연결 기록 없이 받아 열기만 하는 사본
+fn readonly_root() -> PathBuf {
+    std::env::temp_dir().join("superlite-open")
 }
 
 /// 워크스페이스 폴더 이름 — root 의 ASCII 슬러그(영숫자·'-' 외는 '_', 연속 '_' 는 하나로) + sha256 8자리.
@@ -282,9 +290,10 @@ pub fn prune(roots: &HashSet<String>) {
 
 /// 앱 시작 때 정리 — 살아 있는 연결이 없는 시점이다. 워크스페이스를 30일 안 열었으면 폴더째, 정리 대기는 7일 지난
 /// 것을 지운다. 안전장치: 정리 대기에 든 뒤 사본이 바뀌었으면(외부 앱에서 계속 저장했다) 지우지 않고 기록으로
-/// 되돌린다 — 다음 열기 때 끊긴 연결로 보인다. 옛 `<임시>/superlite-open`(구버전 사본)도 지운다. 실패는 무시
+/// 되돌린다 — 다음 열기 때 끊긴 연결로 보인다. 읽기 전용 사본 폴더(readonly_root)는 통째로 지운다 — 외부 앱이 아직
+/// 쥔 파일은 남고 다음 시작에 다시. 실패는 무시
 pub fn cleanup(app: &tauri::AppHandle) {
-    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("superlite-open"));
+    let _ = std::fs::remove_dir_all(readonly_root());
     if let Ok(root) = copies_root(app) {
         cleanup_dir(&root, now_ms());
     }
@@ -341,14 +350,27 @@ fn retire(ws: &mut Ws, path: &str, hash: Option<String>, since: u64) {
     }
 }
 
-/// 사본 폴더 안의 경로인지 — 임의 로컬 파일을 읽거나 실행하는 통로가 되지 않게 (open_externally·linked_read 공통)
+/// 사본 폴더(연결 사본·읽기 전용 사본) 안의 경로인지 — 임의 로컬 파일을 읽거나 실행하는 통로가 되지 않게
+/// (open_externally·linked_read 공통)
 fn inside(app: &tauri::AppHandle, path: &str) -> Result<PathBuf, String> {
     let p = Path::new(path).canonicalize().map_err(|e| format!("사본이 없다: {e}"))?;
-    let root = copies_root(app)?.canonicalize().map_err(|e| format!("사본 폴더가 없다: {e}"))?;
-    if !p.starts_with(&root) {
+    let roots = [copies_root(app)?, readonly_root()];
+    if !roots.iter().any(|r| r.canonicalize().is_ok_and(|r| p.starts_with(r))) {
         return Err(format!("사본 폴더 밖의 경로다: {path}"));
     }
     Ok(p)
+}
+
+/// 읽기 전용 사본의 자리 — 열 때마다 새 폴더라 같은 이름 두 파일·외부 앱이 쥔 이전 사본과 부딪히지 않는다
+static READONLY_NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// 읽기 전용으로 열 사본 경로 (폴더는 만들어 둔다) — front 가 받아 쓰고 open_externally 로 연다
+#[tauri::command]
+pub fn readonly_file(name: String) -> Result<String, String> {
+    let n = READONLY_NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = readonly_root().join(format!("{}-{}-{n}", now_ms(), std::process::id()));
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    Ok(dir.join(safe_name(&name)).to_string_lossy().into_owned())
 }
 
 /// 워크스페이스의 연결 기록 — front 가 세션을 열 때(메인 창) 묻는다. 마지막으로 연 시각을 갱신하고(30일 규칙),
@@ -561,7 +583,7 @@ pub async fn linked_snapshot(app: tauri::AppHandle, path: String) -> Result<Opti
     tauri::async_runtime::spawn_blocking(move || snapshot(&p)).await.map_err(|e| e.to_string())
 }
 
-/// 사본을 OS 기본 앱으로 연다 (open crate — Windows ShellExecute·macOS open·Linux xdg-open). 사본 폴더 안의
+/// 사본(연결·읽기 전용)을 OS 기본 앱으로 연다 (open crate — Windows ShellExecute·macOS open·Linux xdg-open). 사본 폴더 안의
 /// 경로만 받는다 — 임의 로컬 파일 실행 통로가 되지 않게. 종료는 기다리지 않는다
 #[tauri::command]
 pub fn open_externally(app: tauri::AppHandle, path: String) -> Result<(), String> {

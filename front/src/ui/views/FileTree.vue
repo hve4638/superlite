@@ -191,7 +191,12 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
     // 파일 행 — 이 PC 의 기본 앱으로 열고 저장을 원본에 올린다 (ticket external-shared-link, 앱 전용). 편집기 안내 화면과
     // 달리 확장자를 가리지 않는다 (txt 등, 사용자 요청 2026-10-07)
     ...(node.kind === 'file' && sessionsKind() === 'app'
-      ? [{ label: 'Open Externally', enabled: !multi, run: () => void openExternally(node.path) }, { separator: true }]
+      ? [
+          { label: 'Open Externally', enabled: !multi, run: () => void openExternally(node.path) },
+          // 연결 없이 임시 사본을 열기만 (ticket unopenable-actions-buttons — 하위 메뉴로 묶지 않아 연동 열기는 그대로 한 번에)
+          { label: 'Open Externally (Read-Only)', enabled: !multi, run: () => void openExternally(node.path, true) },
+          { separator: true },
+        ]
       : []),
     // 두 파일 비교 (ticket explorer-compare-selected, VS Code 동일) — 기준은 세션에 하나라 메인 트리·추가 섹션을 오가며 고를 수 있다.
     // 텍스트인지는 열 때 가린다 (사용자 결정 2026-10-17)

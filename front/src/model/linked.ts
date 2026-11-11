@@ -150,8 +150,9 @@ const RUNNABLE_EXTS = new Set([
   'url', 'reg', 'jar', 'pif', 'msc', 'py', 'pyw', 'sh', 'appref-ms', 'application',
 ]);
 
-/** "Open Externally" — 편집기 안내 화면(Office 계열)과 탐색기 파일 메뉴(모든 파일). 활성 세션에서, 실패는 알림 */
-export async function openExternally(path: string): Promise<void> {
+/** "Open Externally" — 편집기 안내 화면(Office 계열)과 탐색기 파일 메뉴(모든 파일). 활성 세션에서, 실패는 알림.
+ *  readOnly 면 연결 없이 임시 사본을 열기만 한다 (ticket unopenable-actions-buttons) */
+export async function openExternally(path: string, readOnly = false): Promise<void> {
   const linked = ctx().linked;
   const name = baseName(path);
   const dot = name.lastIndexOf('.');
@@ -163,7 +164,7 @@ export async function openExternally(path: string): Promise<void> {
     });
     if (c !== 'confirm') return;
   }
-  await linked.open(path);
+  await (readOnly ? linked.openReadOnly(path) : linked.open(path));
 }
 
 /**
@@ -450,16 +451,10 @@ export function createLinked(backend: ThinBackend, root: string | null, watch: R
         if (s === null || s === 'missing') throw new Error('원본을 읽지 못했다');
         r = s;
         t0 = Date.now();
-        if (r.size === 0) await invoke('local_write', { path: file, data: '', append: false });
-        for (let off = 0; off < r.size; ) {
-          const c = await backend.readFile(path, { encoding: 'base64', offset: off, maxBytes: CHUNK });
-          if (c.content === undefined) throw new Error(`cannot read '${path}'`);
-          const n = base64Bytes(c.content);
-          if (n === 0) break; // 읽는 사이 줄었다 — 아래 해시 확인이 다시 받게 한다
-          await invoke('local_write', { path: file, data: c.content, append: off > 0 });
-          off += n;
-          if (it) it.percent = Math.floor((off / r.size) * 100);
-        }
+        // 읽는 사이 줄었으면 fetchTo 가 일찍 멈춘다 — 아래 해시 확인이 다시 받게 한다
+        await fetchTo(path, file, r.size, (p) => {
+          if (it) it.percent = p;
+        });
         const got = (await invoke('linked_snapshot', { path: file })) as Snap | null;
         if (got?.hash === r.hash) break;
         if (attempt >= UPLOAD_TRIES) throw new Error('원본이 계속 바뀌어 받지 못했다');
@@ -482,6 +477,38 @@ export function createLinked(backend: ThinBackend, root: string | null, watch: R
       // 받다 만 사본 자리를 치운다 (기록이 없는 경로의 delete)
       void invoke('linked_remove', { root, path, delete: true }).catch(() => {});
       throw e;
+    }
+  }
+
+  /** 원본을 이 PC 의 file 에 4MB 범위 읽기로 받는다 — 읽는 사이 줄었으면(빈 조각) 거기서 멈춘다 */
+  async function fetchTo(path: string, file: string, size: number, progress?: (percent: number) => void): Promise<void> {
+    if (size === 0) await invoke('local_write', { path: file, data: '', append: false });
+    for (let off = 0; off < size; ) {
+      const c = await backend.readFile(path, { encoding: 'base64', offset: off, maxBytes: CHUNK });
+      if (c.content === undefined) throw new Error(`cannot read '${path}'`);
+      const n = base64Bytes(c.content);
+      if (n === 0) break;
+      await invoke('local_write', { path: file, data: c.content, append: off > 0 });
+      off += n;
+      progress?.(Math.floor((off / size) * 100));
+    }
+  }
+
+  /** 읽기 전용으로 열기 (ticket unopenable-actions-buttons) — native 가 준 임시 자리(열 때마다 새 폴더)에 받아 열기만.
+   *  연결 기록·감시·업로드가 없고, 사본은 다음 앱 시작 때 지워진다 */
+  async function openReadOnly(path: string): Promise<void> {
+    if (!tauri || opening.has(path)) return;
+    const name = baseName(path);
+    opening.add(path);
+    try {
+      const file = (await invoke('readonly_file', { name })) as string;
+      await fetchTo(path, file, (await backend.stat(path)).size);
+      await launch(file);
+      notify('info', `Opened a read-only copy of '${name}' in the external app`);
+    } catch (e) {
+      notify('error', `Opening '${name}' failed: ${errText(e)}`);
+    } finally {
+      opening.delete(path);
     }
   }
 
@@ -652,6 +679,6 @@ export function createLinked(backend: ThinBackend, root: string | null, watch: R
     if (linkDialog.owner === api) closeDialog();
   }
 
-  const api = { state, init, refresh, refreshSoon, open, onLocal, activate, setMode, sync, disconnect, resolveConflict, resolveBroken, closeDialog, revealDir, dispose };
+  const api = { state, init, refresh, refreshSoon, open, openReadOnly, onLocal, activate, setMode, sync, disconnect, resolveConflict, resolveBroken, closeDialog, revealDir, dispose };
   return api;
 }

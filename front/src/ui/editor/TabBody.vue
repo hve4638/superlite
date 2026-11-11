@@ -6,6 +6,7 @@ import { stagedOf } from '../../model/pluginViews';
 import { useSessionScope } from './sessionScope';
 import { canOpenExternally, openExternally } from '../../model/linked';
 import { downloadNow } from '../../model/downloads';
+import { openContextMenu } from '../../model/workbench';
 import MonacoHost from './MonacoHost.vue';
 import UrlView from './UrlView.vue';
 import ImageView from './ImageView.vue';
@@ -111,6 +112,14 @@ const downloadLabel = computed(() => {
   else if (b !== null && t !== null && b.path === t.path) size = b.size;
   return size === null ? 'Download' : `Download (${fmtDownloadSize(size)})`;
 });
+/** Open Externally 옆 v — 연동/읽기 전용 두 갈래 (ticket unopenable-actions-buttons, 사용자 결정 2026-11-11: 본 버튼은 연동) */
+function openExternallyMenu(e: MouseEvent, path: string): void {
+  const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  openContextMenu(r.left, r.bottom + 4, [
+    { label: 'Open Linked', run: () => void openExternally(path) },
+    { label: 'Open Read-Only', run: () => void openExternally(path, true) },
+  ]);
+}
 </script>
 
 <template>
@@ -155,12 +164,19 @@ const downloadLabel = computed(() => {
       The file is not displayed in the text editor because it is either binary or
       uses an unsupported text encoding.
     </p>
-    <!-- hex 뷰어는 청크 읽기라 크기 상한이 없다 — 두 사유 모두 진입점 -->
-    <a class="unopenable-link" @click="activeTab && openHex(activeTab.path)">Open in Hex Editor</a>
-    <!-- 허용 확장자(Office 계열)는 앱에서 임시 사본을 OS 기본 앱으로 (ticket open-externally) — 웹은 브라우저가 외부 앱을 못 연다 -->
-    <a v-if="activeTab && sessionsKind() === 'app' && canOpenExternally(activeTab.path)" class="unopenable-link" @click="openExternally(activeTab.path)">Open Externally</a>
-    <!-- 파일이 이 PC 에 없을 때 — 앱의 원격 세션은 Office 계열이어도 Open Externally 와 함께 (사용자 결정 2026-10-16) -->
-    <a v-if="activeTab && showDownload" class="unopenable-link" @click="downloadNow(activeTab.path, 'file')">{{ downloadLabel }}</a>
+    <!-- 동작은 아이콘 붙은 버튼 한 줄 (ticket unopenable-actions-buttons, 사용자 결정 2026-11-11 — Open Externally 만 주 버튼) -->
+    <div v-if="activeTab" class="unopenable-actions">
+      <!-- hex 뷰어는 청크 읽기라 크기 상한이 없다 — 두 사유 모두 진입점 -->
+      <button class="unopenable-btn" @click="openHex(activeTab.path)"><span class="codicon codicon-file-binary" />Open in Hex Editor</button>
+      <!-- 허용 확장자(Office 계열)는 앱에서 사본을 OS 기본 앱으로 (ticket open-externally) — 웹은 브라우저가 외부 앱을 못 연다.
+           본 버튼은 연동, v 는 연동/읽기 전용 메뉴 -->
+      <span v-if="sessionsKind() === 'app' && canOpenExternally(activeTab.path)" class="unopenable-split">
+        <button class="unopenable-btn primary" @click="openExternally(activeTab.path)"><span class="codicon codicon-link-external" />Open Externally</button>
+        <button class="unopenable-btn primary drop" title="More Open Options" @click="openExternallyMenu($event, activeTab.path)"><span class="codicon codicon-chevron-down" /></button>
+      </span>
+      <!-- 파일이 이 PC 에 없을 때 — 앱의 원격 세션은 Office 계열이어도 Open Externally 와 함께 (사용자 결정 2026-10-16) -->
+      <button v-if="showDownload" class="unopenable-btn" @click="downloadNow(activeTab.path, 'file')"><span class="codicon codicon-cloud-download" />{{ downloadLabel }}</button>
+    </div>
   </div>
   <MonacoHost v-if="holder.tabs.length" v-show="!overlay" :holder="holder" :active="active" />
   </div>
@@ -178,15 +194,48 @@ const downloadLabel = computed(() => {
 .loading {
   flex: 1;
 }
-/* VS Code binary/large 안내 근사 — 중앙 정렬 텍스트 한 줄 */
-.unopenable-link {
-  display: block;
-  margin-top: 8px;
-  color: var(--vscode-textLink-foreground);
+/* VS Code binary/large 안내 근사 — 중앙 정렬 텍스트 아래 버튼 한 줄. 회색은 Dark+ 보조 버튼 색 — 테마의 secondaryBackground 는
+   투명이라 고른 시안(B)과 달라 직접 쓴다 */
+.unopenable-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 14px;
+}
+.unopenable-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 3px;
+  background: #3a3d41;
+  color: #ffffff;
+  font: inherit;
   cursor: pointer;
 }
-.unopenable-link:hover {
-  text-decoration: underline;
+.unopenable-btn:hover {
+  background: #45494e;
+}
+.unopenable-btn.primary {
+  background: var(--vscode-button-background);
+  color: var(--vscode-button-foreground);
+}
+.unopenable-btn.primary:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+.unopenable-split {
+  display: inline-flex;
+}
+.unopenable-split .unopenable-btn:first-child {
+  border-radius: 3px 0 0 3px;
+}
+.unopenable-btn.drop {
+  padding: 0 4px;
+  border-radius: 0 3px 3px 0;
+  border-left: 1px solid var(--vscode-button-separator);
 }
 .unopenable {
   flex: 1;

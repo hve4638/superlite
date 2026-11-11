@@ -2975,7 +2975,8 @@ fn main() {
             linked::linked_remove,
             linked::linked_read,
             linked::linked_snapshot,
-            linked::open_externally
+            linked::open_externally,
+            linked::readonly_file
         ])
         // 창 닫힘(X·close_if_empty) = 그 창의 세션만 정리 (메인 창이면 서브 창도 함께 닫는다)
         .on_window_event(|window, event| {
