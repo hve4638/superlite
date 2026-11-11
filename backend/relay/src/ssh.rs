@@ -595,8 +595,10 @@ fn upload_cmd(t: &str, data: &[u8]) -> String {
     let len = data.len();
     // 폴더가 내용 해시라 이미 있는 파일은 같은 내용이다 — 덮으면 떠 있는 데몬의 실행 파일이 바뀐다 (ticket relay-remote-bin-upload-race)
     // set -- <기대값> <받은 값> — sha256sum·shasum 은 "<해시>  -", wc -c 는 앞 공백이 붙어도 단어 분리로 첫 단어만 남는다
+    // len 바이트는 폴더 만들기·파일 쓰기가 실패해도 head 가 끝까지 읽는다 — 남기면 원격 sh 가 바이너리를 다음 명령으로 읽는다. 사유는 실패한 도구의 stderr
+    // (mkdir: cannot create directory ...) 가 마지막 줄로 남는다 (ticket relay-upload-mkdir-fail-message)
     format!(
-        r#"mkdir -p "$(dirname "{t}")" && head -c {len} > "{t}.$$" && {{ if command -v sha256sum >/dev/null 2>&1; then set -- {sha} $(sha256sum < "{t}.$$"); elif command -v shasum >/dev/null 2>&1; then set -- {sha} $(shasum -a 256 < "{t}.$$"); else set -- {len} $(wc -c < "{t}.$$"); fi; [ "$1" = "$2" ] || {{ rm -f "{t}.$$"; echo "받은 내용이 보낸 것과 다름 (전송 끊김?)" >&2; false; }}; }} && chmod +x "{t}.$$" && {{ [ -x "{t}" ] && rm -f "{t}.$$" || mv "{t}.$$" "{t}"; }}"#
+        r#"head -c {len} | {{ mkdir -p "$(dirname "{t}")" && cat > "{t}.$$" || {{ cat > /dev/null; rm -f "{t}.$$"; false; }}; }} && {{ if command -v sha256sum >/dev/null 2>&1; then set -- {sha} $(sha256sum < "{t}.$$"); elif command -v shasum >/dev/null 2>&1; then set -- {sha} $(shasum -a 256 < "{t}.$$"); else set -- {len} $(wc -c < "{t}.$$"); fi; [ "$1" = "$2" ] || {{ rm -f "{t}.$$"; echo "받은 내용이 보낸 것과 다름 (전송 끊김?)" >&2; false; }}; }} && chmod +x "{t}.$$" && {{ [ -x "{t}" ] && rm -f "{t}.$$" || mv "{t}.$$" "{t}"; }}"#
     )
 }
 
@@ -1089,7 +1091,7 @@ mod backend_tests {
         let base = std::env::temp_dir().join(format!("superlite-up-{}", std::process::id()));
         let bare = base.join("bare-bin");
         std::fs::create_dir_all(&bare).unwrap();
-        for tool in ["mkdir", "dirname", "head", "wc", "rm", "chmod", "mv", "test"] {
+        for tool in ["mkdir", "dirname", "head", "cat", "wc", "rm", "chmod", "mv", "test"] {
             let found = std::env::split_paths(&std::env::var_os("PATH").unwrap()).map(|d| d.join(tool)).find(|p| p.is_file()).unwrap();
             std::os::unix::fs::symlink(found, bare.join(tool)).unwrap();
         }
@@ -1117,6 +1119,48 @@ mod backend_tests {
             assert_ne!(t.metadata().unwrap().permissions().mode() & 0o111, 0, "{name}: 실행 비트");
             assert_eq!(left(), 1, "{name}: 임시 파일 없이 정상본 하나");
         }
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    /// 폴더를 만들지 못해도 업로드는 len 바이트를 다 읽는다 — 원격 sh 가 바이너리를 명령으로 읽지 않고(Syntax error 대신 mkdir 의 사유),
+    /// 같은 셸이 다음 단계를 그대로 받는다. ssh 대신 이 PC 의 sh -s 에 같은 부트스트랩을 건다 (ticket relay-upload-mkdir-fail-message)
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn upload_failure_does_not_feed_binary_to_shell() {
+        let base = std::env::temp_dir().join(format!("superlite-upfail-{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("bin"), "not a dir").unwrap();
+        let t = base.join("bin/0123/superlite-daemon");
+        let mut child = tokio::process::Command::new("/bin/sh")
+            .arg("-s")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .unwrap();
+        let si = child.stdin.take().unwrap();
+        let so = tokio::io::BufReader::new(child.stdout.take().unwrap());
+        let mut err = tokio::io::BufReader::new(child.stderr.take().unwrap()).lines();
+        let last = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+        let l = last.clone();
+        let stderr = tokio::spawn(async move {
+            while let Ok(Some(line)) = err.next_line().await {
+                *l.lock().unwrap() = line;
+            }
+        });
+        let mut b = Boot { child, si, so, last, stderr };
+        // 줄바꿈·괄호가 섞인 내용 — 셸이 읽으면 Syntax error 가 난다
+        let data: Vec<u8> = (0..300_000u32).map(|i| b"x\n(\"'"[i as usize % 5]).collect();
+        let e = b.upload(t.to_str().unwrap(), &data, "").await.unwrap_err();
+        assert!(e.starts_with("mkdir: "), "실패한 단계가 사유로: {e}");
+        b.send(&format!(r#"printf '{MARK_A}\nalive\n{MARK_B}\n'"#)).await.unwrap();
+        assert_eq!(b.answer().await.unwrap(), ["alive"], "셸이 바이너리를 삼키지 않고 다음 단계를 받는다");
+        assert!(!b.last.lock().unwrap().contains("rror"), "{}", b.last.lock().unwrap());
+        // 막던 파일을 치우면 같은 셸에서 업로드가 된다
+        std::fs::remove_file(base.join("bin")).unwrap();
+        b.upload(t.to_str().unwrap(), &data, "").await.unwrap();
+        assert_eq!(std::fs::read(&t).unwrap(), data);
         std::fs::remove_dir_all(&base).ok();
     }
 }

@@ -700,6 +700,8 @@ fn build_window(
     #[cfg(windows)]
     disable_browser_accelerator_keys(&window);
     #[cfg(windows)]
+    suppress_alt_menu_mode(&window);
+    #[cfg(windows)]
     win_ime::detach_host_windows(&window);
     Ok(window)
 }
@@ -740,6 +742,43 @@ fn disable_browser_accelerator_keys(window: &tauri::WebviewWindow) {
         };
         if let Err(e) = unsafe { settings3.SetAreBrowserAcceleratorKeysEnabled(false) } {
             eprintln!("superlite: 브라우저 가속키 해제 실패: {e}");
+        }
+    });
+}
+
+/// Alt·F10 만 눌렀다 떼서 들어가는 창 메뉴 키보드 모드 끄기 (Windows 전용, ticket windows-alt-system-menu-mode).
+/// 웹 콘텐츠가 처리하지 않은 Alt 떼기는 Windows 가 최상위 창에 WM_SYSCOMMAND(SC_KEYMENU, lParam 0)로 보내고,
+/// DefWindowProc 가 메뉴 모드에 들어가 다음 키를 가로챈다. 장식 없는 창이라 화면에 아무 표시가 없다.
+/// 창을 서브클래스해 이 메시지만 버린다. Alt+Space(lParam ' ')는 그대로 넘겨 창 메뉴(이동·크기 조정의 키보드 경로)가
+/// 남고, Alt+F4 는 SC_CLOSE 라 닿지 않는다.
+/// WHY: Chromium 도 자체 제목 표시줄 창에서 같은 메시지를 DefWindowProc 에 넘기지 않는다(hwnd_message_handler.cc
+///      OnSysCommand). 앱 메뉴 막대가 없어 이 모드로 할 수 있는 일이 없다 — 판단 근거는 ticket
+/// WHY: 서브클래스는 창을 가진 스레드에서만 걸린다. 창 생성 커맨드는 async 라 메인 스레드로 넘겨 건다
+#[cfg(windows)]
+fn suppress_alt_menu_mode(window: &tauri::WebviewWindow) {
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{SC_KEYMENU, WM_NCDESTROY, WM_SYSCOMMAND};
+
+    const ID: usize = 0x5355_4c41; // 이 서브클래스의 식별자 (임의 상수)
+
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM, id: usize, _: usize) -> LRESULT {
+        // wParam 의 하위 4비트는 시스템이 쓴다
+        if msg == WM_SYSCOMMAND && (wp.0 as u32 & 0xFFF0) == SC_KEYMENU && lp.0 == 0 {
+            return LRESULT(0);
+        }
+        if msg == WM_NCDESTROY {
+            let _ = unsafe { RemoveWindowSubclass(hwnd, Some(proc), id) };
+        }
+        unsafe { DefSubclassProc(hwnd, msg, wp, lp) }
+    }
+
+    let Ok(hwnd) = window.hwnd() else { return };
+    let raw = hwnd.0 as isize;
+    let label = window.label().to_string();
+    let _ = window.run_on_main_thread(move || {
+        if !unsafe { SetWindowSubclass(HWND(raw as *mut _), Some(proc), ID, 0) }.as_bool() {
+            eprintln!("superlite: Alt 메뉴 모드 차단 실패 ({label})");
         }
     });
 }

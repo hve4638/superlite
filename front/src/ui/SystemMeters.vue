@@ -23,6 +23,9 @@ function dotOpacity(percent: number, order: number): number {
 
 const stats = ref<SystemStats | null>(null);
 const cpuHistory = ref<number[]>([]);
+// 세션마다 머신이 다를 수 있어 기록을 연결(backend)별로 둔다. 다른 세션에 다녀와도 막대가 이어지고, 닫힌 세션의 기록은 연결과 함께 사라진다.
+// 자리를 비운 세션은 배경에서 묻지 않는다 — 돌아오면 남은 기록 뒤에 이어 쌓는다 (ticket statusbar-cpu-history-session-reset)
+const cpuHistories = new WeakMap<object, number[]>();
 let inFlight = false;
 
 async function poll(): Promise<void> {
@@ -40,7 +43,10 @@ async function poll(): Promise<void> {
     const s = await backend.systemStats();
     if (activeSessionCtx()?.backend !== backend) return;
     stats.value = s;
-    if (s.cpu !== null) cpuHistory.value = [...cpuHistory.value.slice(-(HISTORY - 1)), s.cpu];
+    if (s.cpu !== null) {
+      cpuHistory.value = [...(cpuHistories.get(backend) ?? []).slice(-(HISTORY - 1)), s.cpu];
+      cpuHistories.set(backend, cpuHistory.value);
+    }
   } catch {
     stats.value = null; // 메서드가 없는 옛 데몬이거나 연결이 끊겼다 — 항목만 숨긴다
   } finally {
@@ -59,7 +65,8 @@ watch(
   () => sessions.activeId,
   () => {
     stats.value = null;
-    cpuHistory.value = [];
+    const backend = activeSessionCtx()?.backend;
+    cpuHistory.value = backend ? (cpuHistories.get(backend) ?? []) : [];
     void poll();
   },
 );
