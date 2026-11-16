@@ -1,7 +1,7 @@
 import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
-import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, swapCompare, isHtml, isMarkdown, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag, toggleEditorEditContext } from './editors';
+import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, swapCompare, isHtml, isMarkdown, isSlview, openFile, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag, toggleEditorEditContext } from './editors';
 import {
   createScratchTerminal,
   createTerminal,
@@ -532,6 +532,10 @@ export function setupCommands(): void {
     title: 'View: Toggle Preview (HTML/Markdown)',
     keybinding: 'Ctrl+Shift+V',
     run: () => {
+      // .slview 는 뷰 탭 ↔ 구성 파일 편집기 탭 (제자리 전환이 아니라 따로 연다 — TabBar 의 slviewActive 와 같다)
+      const top = activeTab();
+      if (top?.kind === 'deck' && top.slview !== undefined) return void openFile(top.slview, { source: true });
+      if (top?.kind === 'file' && isSlview(top.path)) return void openFile(top.path);
       const t = activeLeaf();
       if (t && (t.kind === 'preview' || isHtml(t.path) || isMarkdown(t.path))) toggleHtmlPreview(activeGroup().id, t.id);
     },

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
-import { cardBarShown, cardsOf, isHtml, isMarkdown, isPdf, reloadPreview, tabCloseRequested, tabTitle } from '../../model/editors';
+import { cardBarShown, cardsOf, isHtml, isMarkdown, isPdf, isSlview, reloadPreview, tabCloseRequested, tabTitle } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
 import { DND_EDITOR, deferOpenUntilMirror, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
@@ -57,6 +57,13 @@ const activeOf = () => {
 const htmlActive = computed(() => {
   const t = activeOf();
   return t && t.kind === 'file' && (isHtml(t.path) || isMarkdown(t.path)) ? t.id : null;
+});
+// .slview (ticket superlite-only-viewer) — 뷰 탭이면 구성 파일 원문 열기, 구성 파일 편집기면 뷰 열기. 제자리 전환이 아니라 탭을 따로
+// 연다 — 뷰를 닫으면 그 안의 터미널이 끝나기 때문
+const slviewActive = computed(() => {
+  const t = props.group.tabs.find((x) => x.id === props.group.activeTabId);
+  if (t?.kind === 'deck' && t.slview !== undefined) return { path: t.slview, source: true };
+  return t?.kind === 'file' && isSlview(t.path) ? { path: t.path, source: false } : null;
 });
 const previewActive = computed(() => {
   const t = activeOf();
@@ -426,6 +433,9 @@ function onForeignDrop(e: DragEvent) {
       </span>
       <span v-if="htmlActive" class="group-action" title="Open Preview (Ctrl+Shift+V)" @click="toggleHtmlPreview(group.id, htmlActive)">
         <span class="codicon codicon-open-preview" />
+      </span>
+      <span v-if="slviewActive" class="group-action" :title="slviewActive.source ? 'Show Source (Ctrl+Shift+V)' : 'Open View (Ctrl+Shift+V)'" @click="openFile(slviewActive.path, { source: slviewActive.source })">
+        <span class="codicon" :class="slviewActive.source ? 'codicon-code' : 'codicon-open-preview'" />
       </span>
       <span v-if="pdfActive" class="group-action" title="Reload" @click="reloadPreview(pdfActive.path)">
         <span class="codicon codicon-refresh" />

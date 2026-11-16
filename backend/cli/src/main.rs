@@ -28,6 +28,8 @@ use std::time::Duration;
 
 /// 프론트에 닿지 못할 때(앱 터미널 밖)의 사용법 — 동사 목록은 프론트만 안다
 const USAGE: &str = "Usage: superlite <verb> [args...]  (superlite --help inside a superlite terminal lists the verbs)";
+/// 동사에 넘기는 표준 입력의 상한 — 요청 한 줄에 실려 데몬·창을 지난다 (relay 의 요청 본문 상한 2 MiB 아래)
+const STDIN_MAX: u64 = 1 << 20;
 /// 연결 불가 종료 코드 — 1(동사 에러)·2(사용법)와 구분
 const UNREACHABLE: i32 = 3;
 
@@ -73,24 +75,48 @@ fn main() {
     // (와이어 v49, ticket plugin-verb-env). 심은 동사가 어느 플러그인 것인지 모른다
     let env: serde_json::Map<String, serde_json::Value> =
         if verb == "help" { Default::default() } else { std::env::vars().map(|(k, v)| (k, v.into())).collect() };
-    let req = serde_json::json!({
-        "id": 1, "method": "frontRequest",
-        "params": {"session": session, "tty": tty, "method": verb, "params": {"args": rest, "cwd": cwd}, "env": env},
-    });
-    let line = match roundtrip(&sock, &format!("{req}\n")) {
-        Ok(l) => l,
-        Err(e) => {
-            eprintln!("superlite: 데몬 접속 실패 {sock}: {e}");
-            std::process::exit(UNREACHABLE);
+    // 표준 입력 (와이어 v55, ticket superlite-only-viewer, 사용자 결정 2026-11-16) — 심은 동사를 모르므로 먼저 `stdin: null` 로 묻고, 동사가
+    // 표준 입력을 원해 창이 result `{"$stdin": true}` 를 돌려주면 그때 끝까지 읽어 같은 요청에 실어 다시 보낸다.
+    // WHY: 처음부터 읽으면 표준 입력을 쓰지 않는 동사까지 EOF 를 기다린다 — 훅·에이전트가 닫지 않는 파이프를 물려준 채
+    //      `superlite open` 을 부르면 멈춘다. stdinTty 는 동사가 "사람이 치는 터미널이면 묻지 않는다" 를 정하게 한다
+    let stdin_tty = std::io::IsTerminal::is_terminal(&std::io::stdin());
+    let ask = |stdin: serde_json::Value| -> serde_json::Value {
+        let req = serde_json::json!({
+            "id": 1, "method": "frontRequest",
+            "params": {
+                "session": session, "tty": tty, "method": verb,
+                "params": {"args": rest, "cwd": cwd, "stdin": stdin, "stdinTty": stdin_tty},
+                "env": env,
+            },
+        });
+        let line = match roundtrip(&sock, &format!("{req}\n")) {
+            Ok(l) => l,
+            Err(e) => {
+                eprintln!("superlite: 데몬 접속 실패 {sock}: {e}");
+                std::process::exit(UNREACHABLE);
+            }
+        };
+        match serde_json::from_str(&line) {
+            Ok(v) => v,
+            Err(_) => {
+                eprintln!("superlite: 응답 해석 실패");
+                std::process::exit(1);
+            }
         }
     };
-    let resp: serde_json::Value = match serde_json::from_str(&line) {
-        Ok(v) => v,
-        Err(_) => {
-            eprintln!("superlite: 응답 해석 실패");
+    let mut resp = ask(serde_json::Value::Null);
+    if resp["result"]["$stdin"].as_bool() == Some(true) {
+        let mut raw = Vec::new();
+        if let Err(e) = std::io::stdin().take(STDIN_MAX + 1).read_to_end(&mut raw) {
+            eprintln!("superlite: 표준 입력 읽기 실패: {e}");
             std::process::exit(1);
         }
-    };
+        if raw.len() as u64 > STDIN_MAX {
+            eprintln!("superlite: 표준 입력이 너무 크다 (상한 {} MiB)", STDIN_MAX >> 20);
+            std::process::exit(1);
+        }
+        resp = ask(String::from_utf8_lossy(&raw).into_owned().into());
+    }
     if let Some(e) = resp["error"].as_str() {
         eprintln!("superlite: {e}");
         std::process::exit(if resp["code"].as_str() == Some("unreachable") { UNREACHABLE } else { 1 });

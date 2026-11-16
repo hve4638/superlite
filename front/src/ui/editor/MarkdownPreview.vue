@@ -17,7 +17,8 @@ import { forgetPreviewScroll, previewScrollOf, setPreviewScroll } from './previe
 // 링크: #제목은 프레임 안에서 이동, http(s) 는 openUrl(설정의 내부·외부 분기), mailto 는 외부, 상대 경로는 이 세션에서 openFile.
 // 프레임에 포커스가 있으면 키가 앱에 오지 않으므로 워크벤치 키바인딩 chord 만 넘긴다 (Ctrl+Shift+V 로 돌아가기 등).
 const props = defineProps<{ path: string }>();
-const emit = defineEmits<{ focus: [] }>();
+// contentHeight 는 문서의 높이(px) — .slview 칸이 내용만큼 높이를 잡는다 (ticket superlite-only-viewer)
+const emit = defineEmits<{ focus: []; contentHeight: [px: number] }>();
 const frame = ref<HTMLIFrameElement | null>(null);
 function onWindowBlur() {
   if (frame.value !== null && document.activeElement === frame.value) emit('focus');
@@ -62,6 +63,7 @@ addEventListener('scroll',function(){if(innerHeight>0)parent.postMessage({superl
 addEventListener('message',function(e){if(e.source!==parent||!e.data)return;var d=e.data;
 if(d.superlitePreviewRestore)scrollTo(d.superlitePreviewRestore[0],d.superlitePreviewRestore[1]);
 if(typeof d.superliteMdBody==='string')root.innerHTML=d.superliteMdBody});
+new ResizeObserver(function(){parent.postMessage({superlitePreviewHeight:document.documentElement.offsetHeight},'*')}).observe(document.documentElement);
 addEventListener('click',function(e){var a=e.target.closest&&e.target.closest('a[href]');if(!a)return;e.preventDefault();var h=a.getAttribute('href');
 if(h.charAt(0)==='#'){var id=decodeURIComponent(h.slice(1)),t=document.getElementById(id)||document.getElementsByName(id)[0];if(t)t.scrollIntoView();return}
 parent.postMessage({superliteMdLink:h},'*')});
@@ -93,8 +95,9 @@ function openLink(href: string) {
 }
 function onMessage(e: MessageEvent) {
   if (frame.value === null || e.source !== frame.value.contentWindow) return;
-  const d = e.data as { superlitePreviewScroll?: [number, number]; superliteMdLink?: string; superliteKey?: KeyboardEventInit } | null;
+  const d = e.data as { superlitePreviewScroll?: [number, number]; superlitePreviewHeight?: number; superliteMdLink?: string; superliteKey?: KeyboardEventInit } | null;
   if (Array.isArray(d?.superlitePreviewScroll)) setPreviewScroll(session, props.path, d.superlitePreviewScroll);
+  else if (typeof d?.superlitePreviewHeight === 'number') emit('contentHeight', d.superlitePreviewHeight);
   else if (typeof d?.superliteMdLink === 'string') openLink(d.superliteMdLink);
   else if (d?.superliteKey) runKeybinding(d.superliteKey as KeyboardEvent);
 }

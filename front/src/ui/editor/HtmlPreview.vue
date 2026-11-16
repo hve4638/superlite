@@ -17,7 +17,8 @@ import { forgetPreviewScroll, previewScrollOf, setPreviewScroll } from './previe
 const props = defineProps<{ path: string }>();
 // iframe 안의 클릭은 부모에 mousedown 이 오지 않아 그룹 활성화(EditorGroupView.focusGroup)가 빠진다 —
 // 포커스가 iframe 으로 넘어가면 window 가 blur 되므로 그때 활성 요소를 보고 알린다
-const emit = defineEmits<{ focus: [] }>();
+// contentHeight 는 문서의 높이(px) — .slview 칸이 내용만큼 높이를 잡는다 (ticket superlite-only-viewer)
+const emit = defineEmits<{ focus: []; contentHeight: [px: number] }>();
 const frame = ref<HTMLIFrameElement | null>(null);
 function onWindowBlur() {
   if (frame.value !== null && document.activeElement === frame.value) emit('focus');
@@ -38,6 +39,7 @@ const frameKey = ref(0);
 const SCROLL_SCRIPT = `<script>(function(){
 addEventListener('scroll',function(){parent.postMessage({superlitePreviewScroll:[scrollX,scrollY]},'*')},{passive:true});
 addEventListener('message',function(e){var p=e.data&&e.data.superlitePreviewRestore;if(p)scrollTo(p[0],p[1])});
+new ResizeObserver(function(){parent.postMessage({superlitePreviewHeight:document.documentElement.offsetHeight},'*')}).observe(document.documentElement);
 })()</` + `script>`;
 const srcdoc = computed(() => html.value + SCROLL_SCRIPT);
 const scope = useSessionScope();
@@ -53,8 +55,9 @@ function onLoad() {
 }
 function onMessage(e: MessageEvent) {
   if (frame.value === null || e.source !== frame.value.contentWindow) return;
-  const pos = (e.data as { superlitePreviewScroll?: [number, number] } | null)?.superlitePreviewScroll;
-  if (Array.isArray(pos)) setPreviewScroll(session, props.path, pos);
+  const d = e.data as { superlitePreviewScroll?: [number, number]; superlitePreviewHeight?: number } | null;
+  if (Array.isArray(d?.superlitePreviewScroll)) setPreviewScroll(session, props.path, d.superlitePreviewScroll);
+  else if (typeof d?.superlitePreviewHeight === 'number') emit('contentHeight', d.superlitePreviewHeight);
 }
 
 /** 인라인이 비동기라 늦게 끝난 옛 렌더가 최신을 덮지 않게 세대로 가른다 (빠른 연속 저장·수동 갱신) */

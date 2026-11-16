@@ -297,6 +297,9 @@ export fn readsBase64(path) -> Bool {
 export fn isHtml(path) -> Bool {
   role: HTML 프리뷰 대상 확장자(.html·.htm) 판별 — 순수 함수, 세션 무관
 }
+export fn isSlview(path) -> Bool {
+  role: .slview 구성 파일 판별 (ticket superlite-only-viewer) — openFile 이 편집기 대신 .slview 덱 탭(DeckTab.slview = 구성 파일 경로)을 연다 (opts.source 면 구성 파일 자체를 편집기로). .slview 덱은 card 바가 없고 제목이 파일명이며 card 가 없어도 남는다 — card 는 model/slview 가 구성 파일에 맞춰 넣고 뺀다. 스냅샷·워크스페이스 저장에는 구성 파일 경로만 실리고 card 는 복원 때 다시 선다. createEditors 의 onDocSaved(fn) -> off 는 문서 저장 알림(trigger 실행용), FileTab.readOnly 는 그 탭만의 읽기 전용
+}
 export fn isMarkdown(path) -> Bool {
   role: 마크다운 프리뷰 대상 확장자(.md·.markdown) 판별 (ticket markdown-preview) — 열기는 늘 편집기, 프리뷰는 Ctrl+Shift+V 로만 (htmlOpen 같은 설정 없음). 순수 함수, 세션 무관
 }

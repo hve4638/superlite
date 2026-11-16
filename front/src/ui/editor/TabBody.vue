@@ -26,8 +26,9 @@ import { stableOrder } from '../stableOrder';
 // 탭 목록(그룹 또는 덱)의 활성 탭 본문 — EditorGroupView 에서 뽑아낸 것 (ticket terminal-tab-panes). 그룹은 자기
 // 탭 목록을, DeckView 는 덱(카드 목록)을 holder 로 준다. active 는 이 목록이 포커스·커서를 소유하는가 —
 // 그룹이면 활성 그룹, 덱이면 활성 그룹의 활성 탭이 그 덱 (MonacoHost·TerminalView 가 이 값으로 포커스를 받는다)
-const props = defineProps<{ holder: TabHolder; groupId: number; active: boolean }>();
-const emit = defineEmits<{ focus: [] }>();
+const props = defineProps<{ holder: TabHolder; groupId: number; active: boolean; fit?: boolean }>();
+// contentHeight 는 활성 탭 본문의 내용 높이(px) — 편집기·미리보기만 알린다 (.slview 칸의 자동 높이)
+const emit = defineEmits<{ focus: []; contentHeight: [px: number] }>();
 const sessionCtx = useSessionScope().ctx;
 const { editors, openHex } = sessionCtx.editors;
 
@@ -129,8 +130,8 @@ function openExternallyMenu(e: MouseEvent, path: string): void {
        때마다 iframe 이 파괴되어 페이지를 처음부터 다시 로드한다 (browser-tab-iframe, tab-switch-view-reload) -->
   <template v-for="t in rendered" :key="t.id">
     <UrlView v-if="t.kind === 'url'" v-show="t.id === holder.activeTabId" :group-id="groupId" :tab-id="t.id" :url="t.url" :proxy="t.proxy" @focus="emit('focus')" />
-    <MarkdownPreview v-else-if="t.kind === 'preview' && isMarkdown(t.path)" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
-    <HtmlPreview v-else-if="t.kind === 'preview'" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" />
+    <MarkdownPreview v-else-if="t.kind === 'preview' && isMarkdown(t.path)" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" @content-height="emit('contentHeight', $event)" />
+    <HtmlPreview v-else-if="t.kind === 'preview'" v-show="t.id === holder.activeTabId" :path="t.path" @focus="emit('focus')" @content-height="emit('contentHeight', $event)" />
     <!-- PDF 뷰어도 같은 까닭 — 탭을 오갈 때 쪽·배율·찾기 상태를 잃고 다시 그리지 않게 (ticket viewer-pdf) -->
     <PdfView
       v-else-if="(t.kind === 'file' || t.kind === 'diff') && isPdf(t.path) && editors.docs.get(t.path)?.image !== undefined"
@@ -178,7 +179,7 @@ function openExternallyMenu(e: MouseEvent, path: string): void {
       <button v-if="showDownload" class="unopenable-btn" @click="downloadNow(activeTab.path, 'file')"><span class="codicon codicon-cloud-download" />{{ downloadLabel }}</button>
     </div>
   </div>
-  <MonacoHost v-if="holder.tabs.length" v-show="!overlay" :holder="holder" :active="active" />
+  <MonacoHost v-if="holder.tabs.length" v-show="!overlay" :holder="holder" :active="active" :fit="fit" @content-height="emit('contentHeight', $event)" />
   </div>
 </template>
 

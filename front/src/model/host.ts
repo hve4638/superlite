@@ -9,6 +9,8 @@ import { daemonClean } from './daemon';
 import { requestDownload } from './downloads';
 import { credential, type CredentialGate, type CredentialRequest } from './gitauth';
 import { dismissNotification, errText, notify, notifyWithId } from './notifications';
+import { chat } from './llm';
+import type { LlmMessage } from '../../../plugin-api';
 import { configureNvim } from './nvim';
 import { mobileShell } from './shell';
 import { loadMobileSessions } from './mobileSessions';
@@ -375,6 +377,46 @@ function cardBackend(v: VerbCtx): CardBackend {
 
 const NO_TMUX_CARD = 'tmux 세션 밖 — 카드 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다';
 const TARGET_HELP = '@N (card id), @this, @parent, or a name (registered agent, else tmux session name)';
+
+// llm [--system <글>] [--messages] [prompt…] (와이어 v55, ticket superlite-only-viewer, 사용자 결정 2026-11-16) — 설정의 AI Model 에 묻고 답의 글을
+// stdout 으로. 질문은 인자와 표준 입력을 이어 붙인 것 (`sl llm --system "번역해" < a.md`, `cat a.md | sl llm "요약해"`). 표준 입력은
+// 심이 넘겨야 온다 — 원하면 `{$stdin: true}` 를 돌려주고 심이 읽어 다시 보낸다 (backend/cli). 사람이 치는 터미널에서 질문을
+// 인자로 줬으면 표준 입력을 기다리지 않는다. --messages 는 표준 입력이 [{role, content}, …] JSON 대화 전체 (마지막은 user)
+// WHY: 지금은 막아 둔다 — 누가 불렀는지 가리는 허용 판정(ticket front-request-gate)이 서기 전에는 사용자의 API 요금을 쓰는 길을
+//      열지 않는다 (사용자 결정 2026-11-16). 판정이 서면 LLM_VERB_OPEN 을 지운다
+const LLM_VERB_OPEN: boolean = false;
+registerVerb({
+  name: 'llm',
+  help: 'Ask the configured AI model; the prompt is the arguments followed by standard input (not implemented yet)',
+  args: [
+    { name: 'system', kind: 'option', value: 'text', help: 'system message' },
+    { name: 'messages', kind: 'flag', help: 'standard input is a JSON array of {role, content} messages ending with a user message' },
+    { name: 'prompt', kind: 'positional', variadic: true },
+  ],
+  async run(a, v) {
+    if (!LLM_VERB_OPEN) throw new Error('llm: not implemented yet');
+    const prompt = Array.isArray(a.prompt) ? a.prompt.join(' ') : '';
+    if (!('stdin' in v.raw)) throw new Error('this superlite CLI is too old for llm — update the CLI next to the daemon');
+    const stdin = typeof v.raw.stdin === 'string' ? v.raw.stdin : null;
+    if (stdin === null && (a.messages === true || prompt === '' || v.raw.stdinTty !== true)) return { $stdin: true };
+    const system = typeof a.system === 'string' ? a.system : undefined;
+    if (a.messages === true) {
+      if (prompt !== '' || system !== undefined) throw new Error('--messages takes the whole conversation from standard input (no prompt, no --system)');
+      let all: unknown;
+      try {
+        all = JSON.parse(stdin ?? '');
+      } catch {
+        throw new Error('--messages: standard input is not JSON');
+      }
+      const last = Array.isArray(all) ? (all[all.length - 1] as { role?: unknown; content?: unknown } | undefined) : undefined;
+      if (last?.role !== 'user' || typeof last.content !== 'string') throw new Error('--messages: expected an array of {role, content} ending with a user message');
+      return (await chat(last.content, { past: { messages: (all as LlmMessage[]).slice(0, -1) } })).text;
+    }
+    const input = [prompt, stdin ?? ''].filter((x) => x.trim() !== '').join('\n\n');
+    if (input === '') throw new Error('llm: empty prompt');
+    return (await chat(input, system !== undefined ? { system } : {})).text;
+  },
+});
 
 /**
  * 연결 확인 (사용자 결정 2026-09-24) — 훅·스크립트가 "superlite 안인가" 를 한 줄로 판정한다: `superlite ping >/dev/null 2>&1`.

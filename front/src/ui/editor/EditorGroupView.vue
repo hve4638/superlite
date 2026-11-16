@@ -8,6 +8,7 @@ import { useSessionScope } from './sessionScope';
 import { editorDrag, endEditorDrag, foreignDrag, isForeignDrag, readForeignDrop, tabDragCard } from './tabDnd';
 import TabBar from './TabBar.vue';
 import TabBody from './TabBody.vue';
+import SlviewView from './SlviewView.vue';
 import CardList from './CardList.vue';
 import FileIcon from '../widgets/FileIcon.vue';
 import ProgressBar from '../widgets/ProgressBar.vue';
@@ -156,7 +157,11 @@ const SHORTCUTS = [
       <ProgressBar v-if="leaf && editors.slowTabs.has(leaf.id)" />
       <div class="body-row">
         <TabBody v-show="!cardActive" :holder="group" :group-id="group.id" :active="groupActive && !cardActive" @focus="focusGroup" />
-        <TabBody v-for="d in keptDecks" v-show="d === deck" :key="d.id" :holder="d.cards" :group-id="group.id" :active="groupActive && d === deck" @focus="focusGroup" />
+        <template v-for="d in keptDecks" :key="d.id">
+          <!-- .slview 덱은 card 를 한 페이지에 모두 펼친다 (ticket superlite-only-viewer) -->
+          <SlviewView v-if="d.slview !== undefined" v-show="d === deck" :deck="d" :group-id="group.id" :active="groupActive && d === deck" @focus="focusGroup" />
+          <TabBody v-else v-show="d === deck" :holder="d.cards" :group-id="group.id" :active="groupActive && d === deck" @focus="focusGroup" />
+        </template>
         <CardList v-if="active && cardBarShown(active)" ref="cardBar" :tab="active" :group-id="group.id" />
       </div>
       <div v-if="!group.tabs.length" class="watermark">

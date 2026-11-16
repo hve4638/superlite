@@ -10,7 +10,10 @@ import { bindVim } from './vim';
 import { trackEditorKeys } from './keyDiag';
 
 // holder 는 그룹 또는 덱(카드 목록) — active 는 이 목록이 포커스·커서를 소유하는가 (TabBody 가 계산, ticket terminal-tab-panes)
-const props = defineProps<{ holder: TabHolder; active: boolean }>();
+// fit 은 부모가 본문 높이를 내용에 맞추는가 (.slview 칸) — 마지막 줄 아래 여백을 두지 않고, 더 굴릴 데가 없으면 휠을 페이지에 넘긴다
+const props = defineProps<{ holder: TabHolder; active: boolean; fit?: boolean }>();
+// contentHeight 는 코드 편집기 본문의 높이(px) — .slview 칸이 내용만큼 높이를 잡는다 (ticket superlite-only-viewer)
+const emit = defineEmits<{ contentHeight: [px: number] }>();
 // 자기 세션의 editors·scm·모델 캐시 (ticket session-tab-editor-persist) — 세션 전환에도 인스턴스가 살아 있으므로
 // 활성 세션 shim 을 읽으면 배경 세션의 편집기가 활성 세션의 문서를 올린다
 const scope = useSessionScope();
@@ -70,7 +73,10 @@ function noteViewState(ed: monaco.editor.IStandaloneCodeEditor) {
 
 function ensureCodeEditor(): monaco.editor.IStandaloneCodeEditor {
   if (!codeEditor) {
-    codeEditor = monaco.editor.create(codeHost.value!, { ...EDITOR_OPTIONS, ...wrapOpt(), model: null });
+    codeEditor = monaco.editor.create(codeHost.value!, {
+      ...EDITOR_OPTIONS, ...wrapOpt(), model: null,
+      ...(props.fit ? { scrollBeyondLastLine: false, scrollbar: { alwaysConsumeMouseWheel: false } } : {}),
+    });
     const ed = codeEditor;
     codeEditor.onDidChangeCursorPosition((e) => {
       if (props.active) {
@@ -79,6 +85,14 @@ function ensureCodeEditor(): monaco.editor.IStandaloneCodeEditor {
       noteViewState(ed);
     });
     codeEditor.onDidScrollChange(() => noteViewState(ed));
+    // WHY: getContentHeight 는 마지막 줄 아래 여백(scrollBeyondLastLine = 화면 높이)을 포함한다 — 그 값으로 칸 높이를 잡으면 칸이
+    //      커질수록 값도 커져 끝없이 늘어난다. 마지막 줄의 아래 끝을 직접 잰다 (줄바꿈·접힘 반영)
+    const noteHeight = () => {
+      const model = ed.getModel();
+      if (model) emit('contentHeight', ed.getTopForLineNumber(model.getLineCount()) + ed.getOption(monaco.editor.EditorOption.lineHeight));
+    };
+    codeEditor.onDidContentSizeChange(noteHeight);
+    codeEditor.onDidChangeModel(noteHeight);
     // 줄 끝 (ticket editor-eol-crlf) — 메뉴 바꾸기·undo·외부 재로드가 모두 내용 변경으로 온다
     codeEditor.onDidChangeModelContent((e) => {
       if (props.active) editors.eol = e.eol as Eol;
@@ -199,7 +213,7 @@ async function sync() {
   if (tab.kind === 'file') {
     const ed = ensureCodeEditor();
     const model = modelFor(ctx, tab.path);
-    ed.updateOptions({ readOnly: doc?.readOnly === true }); // 삭제 파일 탭에서 돌아오는 경우 false 로 복귀, 내장 default 프로필은 true
+    ed.updateOptions({ readOnly: doc?.readOnly === true || tab.readOnly === true }); // 삭제 파일 탭에서 돌아오는 경우 false 로 복귀, 내장 default 프로필은 true
     if (ed.getModel() !== model) {
       ed.setModel(model);
       // 저장해 둔 커서·스크롤로 (ticket workspace-state-restore) — 없으면 monaco 기본(맨 위)

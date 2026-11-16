@@ -84,6 +84,8 @@ function serialize(ctx: SessionCtx, sub: boolean): SubSnapshot {
     // 그룹의 터미널 탭과 탭에 붙은 터미널 카드 모두 tmux 세션 id 로 바꿔 싣는다. 카드는 host(탭 id) — 그 탭이 터미널이면
     // hostTmux(재시작 후 인스턴스 id 는 무의미). 터미널 탭의 터미널 아닌 카드는 탭이 걷히므로 항목의 cards 에 싣는다
     const tmuxOf = (term: number) => ctx.terminals.terminals.list.find((x) => x.id === term)?.tmux?.id;
+    // .slview 덱은 구성 파일 경로만 싣는다 — card 는 복원 때 파일에서 다시 선다 (ticket superlite-only-viewer)
+    for (const t of g.tabs) if (t.kind === 'deck' && t.slview !== undefined) t.cards = { tabs: [], activeTabId: null };
     g.tabs.forEach((t, tabIndex) => {
       if (t.kind !== 'deck' || !deckHasTerminal(t)) return;
       // 덱 탭 — 첫 터미널 카드가 탭 자리 항목(index = 탭 위치, active = 그룹 활성, cards = 터미널 아닌 카드, deck = 덱 몫), 나머지
@@ -120,7 +122,7 @@ function serialize(ctx: SessionCtx, sub: boolean): SubSnapshot {
       if (tmux) terminals.push({ tmux, groupId: g.id, index, ...(g.activeTabId === t.id ? { active: true } : {}) });
     });
     // 덱 탭은 terminals 항목이 다시 만든다 — 터미널 카드가 없는 덱(플러그인 카드만, ticket plugin-views)은 탭 그대로 싣는다
-    g.tabs = g.tabs.filter((t) => t.kind !== 'terminal' && !(t.kind === 'deck' && (deckHasTerminal(t) || t.cards.tabs.length === 0)));
+    g.tabs = g.tabs.filter((t) => t.kind !== 'terminal' && !(t.kind === 'deck' && (deckHasTerminal(t) || (t.cards.tabs.length === 0 && t.slview === undefined))));
     if (g.activeTabId !== null && !g.tabs.some((t) => t.id === g.activeTabId)) g.activeTabId = g.tabs[0]?.id ?? null;
     // MRU 도 터미널 id 를 뺀다 — 인스턴스 id 는 창마다 달라 복원 때 의미가 없다 (ticket tab-open-next-mru-close)
     g.mru = g.mru?.filter((id) => g.tabs.some((t) => t.id === id));

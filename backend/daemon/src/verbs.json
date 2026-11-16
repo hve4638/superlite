@@ -13,6 +13,8 @@
     "args": [{"name":"target","kind":"positional","required":true},{"name":"no-enter","kind":"flag"},{"name":"text","kind":"rest"}]},
   {"name":"card.close","help":"Ask cards to close (marks the card name; the user confirms when visiting the card)","visibility":"advertise","description":"Ask to close cards. Each card gets a close mark, and the user confirms when they visit it.",
     "args": [{"name":"target","kind":"positional","variadic":true},{"name":"cwd","kind":"option","value":"dir"}]},
+  {"name":"llm","help":"Ask the configured AI model; the prompt is the arguments followed by standard input (not implemented yet)","visibility":"normal",
+    "args": [{"name":"system","kind":"option","value":"text"},{"name":"messages","kind":"flag"},{"name":"prompt","kind":"positional","variadic":true}]},
   {"name":"ping","help":"Print this terminal's @id and name; exit 3 when superlite is not reachable","visibility":"advertise","description":"Check that this terminal is connected to superlite. Prints this card's @id and name. Exit 3 means superlite is not available here; continue without it.",
     "args": []},
   {"name":"whoami","help":"Print this terminal's card facts and registration as one JSON line","visibility":"advertise","description":"Print this card's facts and its agent registration as one JSON line.",

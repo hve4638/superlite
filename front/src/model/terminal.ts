@@ -28,6 +28,8 @@ export interface TerminalInstance {
   /** 하단 패널의 임시 터미널 (ticket scratch-terminal-keys) — plain 셸(와이어 v35), 편집기 탭이 아니라 panel 에 산다.
    *  창 이동·저장·복원에 실리지 않는다 */
   scratch?: true;
+  /** 명령 터미널(createPlainCard 의 run)이 끝났다 — 탭을 닫지 않고 마지막 화면을 둔다. code 는 그 명령의 종료 코드 (시작 실패는 null) */
+  exited?: { code: number | null };
 }
 
 /** 창 이동 핸드오프의 터미널 한 개 — term 은 백엔드(데몬) 쪽 id, buffer 는 xterm 직렬화.
@@ -216,6 +218,13 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     return inst;
   }
 
+  /** tmux 를 거치지 않는 plain 셸을 그 덱의 카드로 (ticket superlite-only-viewer — .slview 의 terminal 칸). 세션 목록·보관소에 없고
+   *  카드가 닫히면 셸도 끝난다. run 이 있으면 셸 대신 그 명령을 실행한다 (와이어 v55 command) — 명령이 끝나도 카드는 남아 마지막
+   *  화면을 보이고 exited 에 종료 코드가 선다 */
+  function createPlainCard(at: TerminalTabAt, opts: { cwd?: string; run?: string } = {}): TerminalInstance {
+    return register(backend.createTerminal(80, 24, undefined, opts.cwd, undefined, true, opts.run), 'Terminal', undefined, at, undefined, false, opts.run !== undefined);
+  }
+
   /** 탭 id 의 덱 탭이 가진 보관소 덱 열쇠 — 없으면 undefined */
   function deckKeyOf(tabId: string): string | undefined {
     for (const g of editorsM.editors.groups) {
@@ -373,7 +382,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   }
 
   /** 목록 등록 + 탭 열기 — 생성과 인수(adopt)가 공유한다 */
-  function register(session: TerminalSession, title: string, restoreBuffer?: string, at?: TerminalTabAt, tmux?: TerminalInstance['tmux'], scratch = false): TerminalInstance {
+  function register(session: TerminalSession, title: string, restoreBuffer?: string, at?: TerminalTabAt, tmux?: TerminalInstance['tmux'], scratch = false, keep = false): TerminalInstance {
     let ready!: { resolve: (v: { id: string; name: string }) => void; reject: (e: Error) => void };
     const readyP = new Promise<{ id: string; name: string }>((resolve, reject) => { ready = { resolve, reject }; });
     readyP.catch(() => {}); // 기다리는 이가 없을 때(보통 터미널) unhandled rejection 이 되지 않게
@@ -412,7 +421,10 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
     session.onExit((code) => {
       ready.reject(new Error(code === null ? '터미널 생성 실패' : `셸 종료 (${code})`));
       if (isActiveSession()) emitEvent({ kind: 'terminal.exit', term: session.id, code, ...(inst.tmux ? { tmuxId: inst.tmux.id } : {}) });
-      if (code !== null) disposeTerminal(inst.id);
+      // 명령 터미널은 닫지 않는다 — 마지막 화면과 종료 코드를 보인다 (ticket superlite-only-viewer, 사용자 결정 2026-11-16)
+      const r = terminals.list.find((t) => t.id === inst.id);
+      if (keep && r) r.exited = { code };
+      else if (code !== null) disposeTerminal(inst.id);
     });
     if (scratch) {
       inst.scratch = true;
@@ -813,7 +825,7 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   }
 
   return {
-    terminals, state, agent, storeOn, onTmuxReady, tmuxIdOf, attachCard, createTerminal, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
+    terminals, state, agent, storeOn, onTmuxReady, tmuxIdOf, attachCard, createTerminal, createPlainCard, toggleTerminal, attachTerminal, attachDeck, disposeTerminal, snapshot, releaseTerminal, adoptTerminals,
     refreshTerminals, listTerminalsFor, requestKill, killListed, killDeck, renameListed, renameDeck, groupListed, groupListedMany, gitAuthListed, hostTabFor, requestClose,
     noticesOf, isNoticesCollapsed, setNoticesCollapsed, runNotice, pushNoticeFor,
     panel, createScratch, togglePanel, hidePanel, selectScratch,

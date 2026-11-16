@@ -1,0 +1,13 @@
+role: .slview 구성 파일의 해석 (ticket superlite-only-viewer) — `---` 로 나뉜 YAML 문서 하나가 섹션 하나. 순수 함수 (DOM·백엔드 없음, Node 테스트 front/test/slviewSpec.test.ts). 형식은 사용자 확정 2026-11-15: type 은 file(path, readonly)·preview(path — .html·.md)·web(url)·terminal(run)·note(text — 구성 파일 안에 적는 마크다운 글, card 없이 뷰가 그린다)·pane(pane = 좌우로 놓을 칸 목록, 중첩 불가), 공통 키 id(`@` 로 시작)·height(px)·trigger({when: edit, target, call} 목록). 경로는 구성 파일이 있는 폴더 기준이고 워크스페이스 밖은 받지 않는다. 틀린 섹션은 그 섹션만 error 로 두고 나머지는 그대로 푼다. 닫는 괄호를 줄 맨 앞에 두는 쓰기(YAML 규격의 들여쓰기 위반)는 받아 준다
+
+export type SlCell
+export type SlTrigger
+export type SlSize
+export type SlSection
+export type SlSpec
+export fn resolvePath(dir, p) -> path? {
+  role: dir 기준 상대 경로를 워크스페이스 상대 경로로 — 절대 경로·워크스페이스 밖은 null
+}
+export fn parseSlview(text, dir) -> SlSpec {
+  role: 구성 파일 본문을 섹션·칸·trigger 로 — 칸의 key 는 다시 해석해도 같은 칸이면 같은 값 (종류 + 경로·주소·명령 + 순번, 읽기 전용이 바뀌면 다른 값). trigger 의 target 은 파일 전체의 id 에서 찾고, 없으면 칸 하나짜리 섹션의 그 칸. target 은 file 칸만
+}

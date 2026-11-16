@@ -42,7 +42,7 @@ const UNINSTALL_WAIT: Duration = Duration::from_secs(60);
 /// 내장 동사의 첫 이름 — main 동사가 가로채면 안 된다 (front/src/model 의 registerVerb 들. front 테스트 builtinVerbs 가 대조한다).
 /// agent-event·agents(`agents.md`)는 심이 혼자 처리하는 동사다
 pub(crate) const RESERVED: &[&str] = &[
-    "agent", "agent-event", "agents", "app", "card", "credential", "download", "group", "help", "notify", "open", "ping", "service",
+    "agent", "agent-event", "agents", "app", "card", "credential", "download", "group", "help", "llm", "notify", "open", "ping", "service",
     "ungroup", "whoami",
 ];
 

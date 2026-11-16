@@ -553,8 +553,10 @@ export interface ThinBackend {
   /** cwd (와이어 v25): 새 셸의 작업 폴더 — 카드 생성(`superlite card new --cwd`)이 워크트리를 준다. 없으면 root.
    *  없는 폴더는 spawn 실패(termData 사유 + termExit null). deck (와이어 v29): 새 카드가 속할 덱 id — 새 세션 환경에 남아
    *  listTerminals 의 deck 으로 돌아온다. 없으면 혼자인 새 덱 (deck = 자기 id). plain (와이어 v35): tmux 방식 데몬이어도 셸을
-   *  직접 띄운다 — 하단 패널의 임시 터미널 (ticket scratch-terminal-keys). 세션 목록에 없고 onTmux 도 오지 않는다 */
-  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, deck?: string, plain?: boolean): TerminalSession;
+   *  직접 띄운다 — 하단 패널의 임시 터미널 (ticket scratch-terminal-keys). 세션 목록에 없고 onTmux 도 오지 않는다. command (와이어 v55,
+   *  plain 일 때만): 셸 대신 이 명령을 실행한다 (unix `sh -c`, Windows `cmd /c`) — 명령이 끝나면 터미널도 끝나고 onExit 의 code 가
+   *  그 명령의 종료 코드다. 옛 데몬은 이 키를 읽지 않아 셸이 뜬다 */
+  createTerminal(cols: number, rows: number, attach?: string, cwd?: string, deck?: string, plain?: boolean, command?: string): TerminalSession;
   /** 살아 있는 tmux 세션 목록 (와이어 v17, 옵셔널 — WsBackend 만). 기본은 이 워크스페이스 것, all 이면
    *  이 서버의 전부. plain·unsupported 데몬은 빈 배열 */
   listTerminals?(all?: boolean): Promise<TerminalInfo[]>;

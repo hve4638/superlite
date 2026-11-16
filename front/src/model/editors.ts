@@ -18,6 +18,8 @@ export interface FileTab extends TabMeta {
   preview: boolean;
   /** 자동 줄바꿈 탭별 임시 override (Alt+Z) — 없으면 언어별 설정 기본값(settings.wordWrapDefault). 탭과 함께 사라진다 */
   wrap?: boolean;
+  /** 이 탭에서만 읽기 전용 (ticket superlite-only-viewer — .slview 의 readonly 칸). 같은 문서의 다른 탭은 그대로 편집된다 */
+  readOnly?: boolean;
 }
 
 export interface DiffTab extends TabMeta {
@@ -113,6 +115,9 @@ export interface DeckTab {
    *  자리(같은 창 분할·보조 창·다른 브라우저 탭)에 열릴 수 있고, 보존 card 와 그 순서만 보관소에 맞춘다 (model/decks). 비보존 card 는
    *  그 자리의 것이다. 없으면 이 창만의 덱 (보존 card 가 없거나 보관소가 없는 백엔드) */
   key?: string;
+  /** .slview 구성 파일의 경로 (ticket superlite-only-viewer) — 있으면 이 덱은 그 파일이 정한 card 들을 한 페이지에 모두 펼쳐 그린다
+   *  (SlviewView). card 는 model/slview 가 파일에 맞춰 넣고 빼므로 card 바가 없고, card 가 없어도 탭이 남는다. 제목은 파일명 */
+  slview?: string;
 }
 
 /** 폴더 탭 — 탐색기 폴더를 메인 영역으로 끌어오면 yazi 식 3열(부모/현재/미리보기) 탐색 화면이
@@ -393,6 +398,7 @@ export function deckMetaOf(t: DeckTab, card?: Card): DeckMeta {
 
 /** card 바가 보이는가 — 사용자가 토글한 값, 없으면 multi 덱일 때 (사용자 결정 2026-10-02: single 은 숨김, multi 는 펼침) */
 export function cardBarShown(t: Tab): boolean {
+  if (t.kind === 'deck' && t.slview !== undefined) return false;
   return t.cardBar ?? (t.kind === 'deck' && t.multi === true);
 }
 
@@ -462,6 +468,11 @@ export function readsBase64(path: string): boolean {
 /** HTML 프리뷰 대상 판별 — 순수 함수, 세션 무관 */
 export function isHtml(path: string): boolean {
   return /\.html?$/i.test(path);
+}
+
+/** .slview 구성 파일 판별 (ticket superlite-only-viewer) — 열면 편집기 대신 그 파일이 정한 화면들을 펼친 덱 탭이 선다 */
+export function isSlview(path: string): boolean {
+  return /\.slview$/i.test(path);
 }
 
 /** 마크다운 프리뷰 대상 판별 (ticket markdown-preview) — 편집기로 열고 Ctrl+Shift+V 로만 프리뷰가 된다 (htmlOpen 같은 설정 없음) */
@@ -760,6 +771,12 @@ export function createEditors(backend: ThinBackend) {
     cardHooks.add(fn);
     return () => cardHooks.delete(fn);
   }
+  // 문서 저장 알림 (ticket superlite-only-viewer) — 같은 세션의 model/slview 가 듣고 그 파일을 지켜보는 trigger 를 실행한다
+  const savedHooks = new Set<(path: string) => void>();
+  function onDocSaved(fn: (path: string) => void): () => void {
+    savedHooks.add(fn);
+    return () => savedHooks.delete(fn);
+  }
   function emitCard(ev: CardEvent): void {
     for (const fn of cardHooks) {
       try {
@@ -880,6 +897,10 @@ export function createEditors(backend: ThinBackend) {
   /** 덱 탭 제목 — deckName 이 있으면 그것, 없으면 첫 card 이름, card 가 여럿이면 "(+N)" (사용자 결정 2026-10-02). card 가 둘 이상이면
    *  multi 로 굳힌다 (일방향) */
   function refreshDeckTitle(t: DeckTab): void {
+    if (t.slview !== undefined) {
+      t.name = baseName(t.slview);
+      return;
+    }
     const n = t.cards.tabs.length;
     if (n >= 2) t.multi = true;
     const first = t.cards.tabs[0];
@@ -1059,7 +1080,7 @@ export function createEditors(backend: ThinBackend) {
     }
     closeIn(found.tab.cards, { groupId, tabId: cardId, hostTabId: found.tab.id }, force);
     // 덱은 카드가 없으면 사라진다 (사용자 결정 2026-09-23) — 카드가 남았으면 제목만 다시. multi 는 하나로 줄어도 multi
-    if (found.tab.cards.tabs.length === 0) closeTab(groupId, found.tab.id, true);
+    if (found.tab.cards.tabs.length === 0 && found.tab.slview === undefined) closeTab(groupId, found.tab.id, true);
     else refreshDeckTitle(found.tab);
   }
 
@@ -1305,6 +1326,11 @@ export function createEditors(backend: ThinBackend) {
 
     // HTML 은 설정(htmlOpen, 기본 preview)에 따라 프리뷰 탭으로 (ticket html-open-as-preview). 같은 path 의 편집기
     // 탭이 이 그룹에 이미 있으면 그것을 활성화 — 중복 열기 방지 규칙이 우선. source 는 줄 이동이 붙은 진입점(openFileAt)
+    // .slview 는 구성 파일이 정한 화면들을 펼친 덱 탭으로 (ticket superlite-only-viewer). source 는 구성 파일 자체를 편집기로
+    if (!opts?.source && isSlview(path)) {
+      openSlview(path, group, opts?.focus !== false);
+      return true;
+    }
     const kind = !opts?.source && isHtml(path) && settings.htmlOpen === 'preview' && !group.tabs.some((t) => t.id === path)
       ? 'preview' : 'file';
     const id = tabIdOf(kind, path);
@@ -1349,6 +1375,18 @@ export function createEditors(backend: ThinBackend) {
       }
     }
     return true;
+  }
+
+  /** .slview 덱 탭 열기 — 이 그룹에 같은 파일의 것이 있으면 활성화만. card 는 비워 두고 model/slview 가 파일을 읽어 채운다 */
+  function openSlview(path: string, group: EditorGroup, focus: boolean): void {
+    let deck = group.tabs.find((t) => t.kind === 'deck' && t.slview === path);
+    if (!deck) {
+      deck = { kind: 'deck', id: `deck:${nextDeckId++}`, path: '', name: baseName(path), dirty: false, preview: false, deckName: null, cards: { tabs: [], activeTabId: null }, slview: path };
+      group.tabs.splice(openIndex(group), 0, deck);
+    }
+    activate(group, deck.id);
+    editors.activeGroupId = group.id;
+    if (focus) requestFocus();
   }
 
   /** 파일을 열고 지정 라인으로 이동 (검색 결과 클릭). line 은 1-based. */
@@ -2237,6 +2275,13 @@ export function createEditors(backend: ThinBackend) {
     updateContent(path, doc.content);
     // orphan 저장 = 부활 (데몬 writeFile 은 대상 부재 시 그냥 쓴다) — 표시 즉시 해제
     editors.orphaned.delete(path);
+    for (const fn of savedHooks) {
+      try {
+        fn(path);
+      } catch (e) {
+        console.warn(`저장 훅 실패: ${errText(e)}`);
+      }
+    }
     return true;
   }
 
@@ -2320,6 +2365,8 @@ export function createEditors(backend: ThinBackend) {
     const emptied: number[] = [];
     // 저장본에 남는 덱 id(터미널 없는 덱) 너머로 먼저 올린다 — 옛 탭을 덱으로 올리며 뽑는 id 가 뒤 그룹의 덱 id 와 겹치지 않게
     for (const g of s.groups) for (const t of g.tabs) if (t.kind === 'deck') nextDeckId = Math.max(nextDeckId, Number(t.id.slice('deck:'.length)) + 1 || nextDeckId);
+    // .slview 덱의 card 는 싣고 온 것을 버린다 — model/slview 가 구성 파일에서 다시 세운다 (터미널은 새로 뜬다)
+    for (const g of s.groups) for (const t of g.tabs) if (t.kind === 'deck' && t.slview !== undefined) t.cards = { tabs: [], activeTabId: null };
     for (const g of s.groups) {
       // 옛 저장본·옛 창의 "보통 탭 + 붙은 카드" (deck-unify-all-tabs 전) — 터미널 카드를 걷은 뒤 남은 카드가 있으면 덱 탭으로 올린다.
       // 터미널 카드는 host(옛 탭 id) 좌표로 돌아와 hostOf 의 card id 대조로 그 덱을 찾는다
@@ -2406,7 +2453,7 @@ export function createEditors(backend: ThinBackend) {
             if (docPathsOf(t).includes(path) && takeFrom(holder, t.id) && hostTabId === undefined) collapseIfEmpty(groupId);
           }
         }
-        for (const g of editors.groups) for (const t of [...g.tabs]) if (t.kind === 'deck' && t.cards.tabs.length === 0) closeTab(g.id, t.id, true);
+        for (const g of editors.groups) for (const t of [...g.tabs]) if (t.kind === 'deck' && t.cards.tabs.length === 0 && t.slview === undefined) closeTab(g.id, t.id, true);
         refreshAllDeckTitles();
         viewStates.delete(path);
       } finally {
@@ -2521,7 +2568,7 @@ export function createEditors(backend: ThinBackend) {
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
     openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
     addCard, attachCards, setActiveCard, moveCards, closeCard, swapCard, pathCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
-    renameDeck, renameCard, applyDeckMeta, locate, openCardsDeck, onCardEvent,
+    renameDeck, renameCard, applyDeckMeta, locate, openCardsDeck, onCardEvent, onDocSaved, ensureDoc,
   };
 }
 
@@ -2548,7 +2595,7 @@ export const activeGroup = (): EditorGroup => ctx().editors.activeGroup();
 export const openTarget = (): EditorGroup => ctx().editors.openTarget();
 export const activeTab = (): Tab | null => ctx().editors.activeTab();
 export const openFile = (
-  path: string, opts?: { preview?: boolean; groupId?: number; focus?: boolean },
+  path: string, opts?: { preview?: boolean; groupId?: number; focus?: boolean; source?: boolean },
 ): Promise<boolean> => ctx().editors.openFile(path, opts);
 export const openFileAt = (path: string, line: number): Promise<void> =>
   ctx().editors.openFileAt(path, line);
