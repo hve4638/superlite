@@ -16,6 +16,9 @@ export val remote
 export fn isGroup(item) -> Bool {
   role: 경로 아이템이 그룹인가 ('paths' 유무)
 }
+export fn remoteModeBadge(mode) -> badge? {
+  role: Full 이 아닌 접속 모드의 표식 {label, title} — Lite·Minimal 이름과 설명. Remote Explorer 호스트 행과 상태 표시줄 연결 항목이 같이 쓴다 (사용자 요청 2026-11-19), full 은 null
+}
 export fn remoteEnabled() -> Bool {
   role: 원격 탐색기 표시 여부 — 백엔드 HTTP API 가 없는 환경(mock)은 감춘다
 }

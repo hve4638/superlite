@@ -12,7 +12,7 @@
 // releaseCardServices 를 부른다. 창·ws 탭 닫기와 창 이동은 정리가 아니라 내지 않는다.
 // card.hidden·shown: 보관소 open(모든 프런트가 연 deck 열쇠의 합)에서 deck 이 빠지고 들어올 때 그 deck 의 보존 card 마다.
 import { reactive, watch } from '@vue/reactivity';
-import type { StoreCard, StoreDeck, StoreEvent, ThinBackend } from '../backend/types';
+import type { RemoteMode, StoreCard, StoreDeck, StoreEvent, ThinBackend } from '../backend/types';
 import { cardsOf, type Card, type DeckTab, type PluginTab, type createEditors } from './editors';
 import { confirmKill, type TerminalInstance, type createTerminals } from './terminal';
 import { emitEvent } from './pluginBus';
@@ -64,6 +64,7 @@ export function createDecks(
   editorsM: ReturnType<typeof createEditors>,
   termsM: ReturnType<typeof createTerminals>,
   isActive: () => boolean,
+  remoteMode: () => RemoteMode,
 ) {
   /** 보관소 거울 — live 는 snapshot 을 한 번이라도 받았는가 (보관소가 없는 백엔드·닿지 못한 동안 false: 종전 동작) */
   const store = reactive({
@@ -84,7 +85,10 @@ export function createDecks(
   /** 보관소에 닿지 못했다는 알림을 이미 띄웠다 — 다시 받기에 성공할 때까지 되풀이하지 않는다 */
   let unreachableShown = false;
   function load(): Promise<void> {
-    if (!backend.storeSnapshot) return Promise.resolve();
+    // WHY: Minimal 데몬은 보관소를 일부러 두지 않는다 (원격에 아무것도 두지 않는 모드) — 묻지 않고 보관소 없는 경로로 돈다. 물으면
+    //      아래 "닿지 못함" 오류 알림이 고장처럼 뜬다 (ticket minimal-statestore-unreachable-notice, 사용자 결정 2026-11-19). 모드는
+    //      attach 응답에서 resync 보다 먼저 정해진다 (ws.ts)
+    if (!backend.storeSnapshot || remoteMode() === 'minimal') return Promise.resolve();
     loading ??= (async () => {
       try {
         const s = await backend.storeSnapshot!();

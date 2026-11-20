@@ -78,6 +78,14 @@ function apply(list: HostList): void {
 }
 
 /** 원격 탐색기 표시 여부 — 백엔드 HTTP API 가 없는 환경(mock)은 감춘다 */
+/** Full 이 아닌 접속 모드의 표식 — 모드 이름을 작은 칸에 쓴다 (아이콘 후보 일곱 중 사용자 결정 2026-11-10). Remote Explorer 의 호스트 행과
+ *  상태 표시줄의 연결 항목이 같이 쓴다 (사용자 요청 2026-11-19). Lite 는 실행 파일 하나만 올리고, Minimal 은 아무것도 올리지 않는다 */
+export function remoteModeBadge(mode: RemoteMode): { label: string; title: string } | null {
+  if (mode === 'lite') return { label: 'Lite', title: 'Connection Mode: Lite — only one executable is placed on the remote machine' };
+  if (mode === 'minimal') return { label: 'Minimal', title: 'Connection Mode: Minimal — nothing is placed on the remote machine' };
+  return null;
+}
+
 export function remoteEnabled(): boolean {
   return backendApiUrl('/ssh/hosts') !== null;
 }

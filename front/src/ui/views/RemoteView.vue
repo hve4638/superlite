@@ -2,7 +2,7 @@
 import { onMounted, ref, watch } from 'vue';
 import type { RemoteMode } from '../../backend/types';
 import {
-  remote, refreshHosts, connectHost, openRecent, recentOf, togglePin, forgetItem, setHostState, setHostExpanded, setPaneOpen,
+  remote, refreshHosts, connectHost, openRecent, recentOf, togglePin, forgetItem, setHostState, setHostExpanded, setPaneOpen, remoteModeBadge,
   type RemoteHost,
 } from '../../model/remote';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
@@ -105,14 +105,6 @@ function iconOf(pane: Pane, h: RemoteHost): string {
   return 'codicon-vm';
 }
 
-/** Full 이 아닌 행의 모드 표식 — 모드 이름을 작은 칸에 쓴다 (아이콘 후보 일곱 중 사용자 결정 2026-11-10).
- *  Lite 는 실행 파일 하나만 올리고, Minimal 은 아무것도 올리지 않는다 (ssh 위 bash 로만) */
-function modeBadge(h: RemoteHost): { label: string; title: string } | null {
-  if (h.mode === 'lite') return { label: 'Lite', title: 'Connection Mode: Lite — only one executable is placed on the remote machine' };
-  if (h.mode === 'minimal') return { label: 'Minimal', title: 'Connection Mode: Minimal — nothing is placed on the remote machine' };
-  return null;
-}
-
 function basename(path: string): string {
   return path.split('/').filter((s) => s !== '').pop() ?? path;
 }
@@ -165,7 +157,7 @@ function basename(path: string): string {
             />
             <span class="codicon type-icon" :class="iconOf(pane, h)" />
             <span class="row-name">{{ h.name }}</span>
-            <span v-if="modeBadge(h)" class="mode-badge" :title="modeBadge(h)!.title">{{ modeBadge(h)!.label }}</span>
+            <span v-if="remoteModeBadge(h.mode)" class="mode-badge" :title="remoteModeBadge(h.mode)!.title">{{ remoteModeBadge(h.mode)!.label }}</span>
             <!-- VS Code Remote-SSH 관례: arrow-right = 현재 창(탭)에 연결, empty-window = 새 창(탭) -->
             <div v-if="!h.missing" class="row-actions">
               <span

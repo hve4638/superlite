@@ -1,11 +1,11 @@
-role: ssh 의 질문(비밀번호·호스트 키 확인·2FA 코드)을 창으로 넘기는 통로 (ticket ssh-password-prompt, 사용자 결정 2026-11-02 — 입력 대화상자 + relay 메모리 기억, v0 의 BatchMode 전제를 바꾼다 — ws docs/decision/remote-ssh.md). ssh 에 SSH_ASKPASS=이 실행 파일(current_exe — 앱이든 bin 이든) + SSH_ASKPASS_REQUIRE=force + ASKPASS_ENV({addr, key, host, conv, nonce}) 를 준다. ssh 가 `<exe> <질문>` 으로 띄우면 askpass_main 이 127.0.0.1 리스너로 질문을 보내고, relay 는 통로를 여는 시도를 기다리는 창들(tunnel::run_attempt)에 묻거나 기억한 값으로 답한다. 기억은 relay 메모리에 (호스트, 질문 문구) 단위(앱은 sshpass 로 재시작 너머로도) — 비밀번호·키 암호만(2FA 코드는 매번). 원격 머신마다 ssh 는 하나지만 재접속마다 새로 인증하므로 그 질문에 기억으로 답해 대화상자는 처음 한 번. 같은 ssh(nonce)의 같은 질문이 다시 오면 앞의 답이 틀린 것 — 기억을 지우고 retry 로 묻는다. 리스너 key 는 relay 기동마다 새 값 (같은 머신 다른 프로세스가 질문을 가로채거나 기억을 꺼내지 못하게)
+role: ssh 의 질문(비밀번호·호스트 키 확인·2FA 코드)을 창으로 넘기는 통로 (ticket ssh-password-prompt, 사용자 결정 2026-11-02 — 입력 대화상자 + relay 메모리 기억, v0 의 BatchMode 전제를 바꾼다 — ws docs/decision/remote-ssh.md). ssh 에 SSH_ASKPASS=이 실행 파일(current_exe — 앱이든 bin 이든) + SSH_ASKPASS_REQUIRE=force + ASKPASS_ENV({addr, key, host, conv, nonce}) 를 준다. ssh 가 `<exe> <질문>` 으로 띄우면 askpass_main 이 127.0.0.1 리스너로 질문을 보내고, relay 는 통로를 여는 시도를 기다리는 창들(tunnel::run_attempt)에 묻거나 기억한 값으로 답한다. 기억은 relay 메모리에 (호스트, 질문 문구) 단위(앱은 sshpass 로 재시작 너머로도) — 비밀번호·키 암호만(2FA 코드는 매번). 원격 머신마다 ssh 는 하나지만 재접속마다 새로 인증하므로 그 질문에 기억으로 답해 대화상자는 처음 한 번. 같은 ssh(nonce)의 같은 질문이 다시 오면 앞의 답이 서버에서 거부된 것 — 기억한 값이었으면 한 번 더 그 값으로 답하고(Win32-OpenSSH 9.5 가 askpass 답을 기다리다 신호에 끊기면 빈 비밀번호를 보낸다, ticket ssh-password-intermittent-reprompt), 그래도 다시 오거나 창에서 받은 값이었으면 기억을 지우고 retry 로 묻는다. 리스너 key 는 relay 기동마다 새 값 (같은 머신 다른 프로세스가 질문을 가로채거나 기억을 꺼내지 못하게)
 
 export val ASKPASS_ENV
 export class Ask {
   role: 창에 넘기는 질문 하나 — prompt(ssh 문구 그대로)·secret(호스트 키 확인 (yes/no 만 false — 모르는 문구도 가린다)·retry·reply(None = 취소)
 }
 fn configure(command, host) {
-  role: ssh_cmd 가 부른다 — 묻는 창이 있는 시도(task-local CONV — tunnel::run_attempt 가 open_tunnel 을 scope 로 감싸 함수 인자 없이 받는다)이거나 그 호스트를 기억하고 있으면 askpass 환경, 아니면 BatchMode=yes (종전 동작 — 키 인증 접속 그대로). 창 없는 ssh(플러그인 조회·포워드가 연 통로)는 NumberOfPasswordPrompts=1 — 기억이 틀렸을 때 서버에 실패를 거듭 쌓지 않게. 리스너는 처음 쓸 때 연다 (런타임 밖·bind 실패면 BatchMode)
+  role: ssh_cmd 가 부른다 — 묻는 창이 있는 시도(task-local CONV — tunnel::run_attempt 가 open_tunnel 을 scope 로 감싸 함수 인자 없이 받는다)이거나 그 호스트를 기억하고 있으면 askpass 환경, 아니면 BatchMode=yes (종전 동작 — 키 인증 접속 그대로). 창 없는 ssh(플러그인 조회·포워드가 연 통로)는 NumberOfPasswordPrompts=2 — 기억한 값으로 한 번 더 답할 기회만 두고, 기억이 틀렸을 때 서버에 실패를 그 이상 쌓지 않게. 리스너는 처음 쓸 때 연다 (런타임 밖·bind 실패면 BatchMode)
 }
 export class ConvGuard {
   role: 묻는 창이 있는 접속 등록 (host, 질문 송신자) — drop 이 해제
@@ -20,7 +20,7 @@ export fn parse_reply(line) -> reply? {
   role: 프론트 Text 줄이 {"method":"sshAskReply","params":{id, answer?}} 면 (id, answer — 없으면 취소), 아니면 None (데몬 요청이라 그대로 흘린다)
 }
 fn answer(host, conv, nonce, prompt) -> answer? {
-  role: 질문 하나 — 기억할 질문이고 retry 가 아니면 기억한 값 또는 저장한 값(sshpass::load), retry 면 기억·저장을 지우고, 창이 있으면 묻고 답을 기억·저장, 창이 없으면 None (askpass 실패 → ssh 가 그 인증을 포기)
+  role: 질문 하나 — 기억할 질문이면 처음이거나 앞의 답이 기억한 값의 첫 거부일 때 기억한 값 또는 저장한 값(sshpass::load)으로 답하고(답의 출처를 (nonce, 질문)별로 State 에 둔다 — 창 없는 ssh 도 같은 규칙, 상한을 넘으면 비운다), 기억한 값이 두 번 거부됐거나 창에서 받은 값이 거부됐으면 기억·저장을 지우고, 창이 있으면 묻고 답을 기억·저장, 창이 없으면 None (askpass 실패 → ssh 가 그 인증을 포기)
 }
 fn serve_one(stream) {
   role: askpass 연결 하나 — 요청 한 줄 {key, host, conv, nonce, prompt}(64KB 상한, key 불일치는 무응답) → 답 한 줄 {answer} 또는 답 없이 닫기
@@ -29,7 +29,7 @@ fn forget_cached(host, prompt) {
   role: 메모리 기억에서 지운다 — 저장한 비밀번호를 지웠을 때 (sshpass)
 }
 fn wait_until_read() {
-  role: (Windows) 답을 쓴 뒤 ssh 가 읽을 때까지 끝나지 않는다 — 곧바로 끝나면 Win32-OpenSSH 의 read 가 자식 종료 신호 때문에 읽은 것 없이 빠져나와 빈 비밀번호를 보낸다 (FlushFileBuffers + 100ms)
+  role: (Windows) 답을 쓴 뒤 ssh 가 읽을 때까지 끝나지 않는다 — 곧바로 끝나면 Win32-OpenSSH 의 read 가 자식 종료 신호 때문에 읽은 것 없이 빠져나와 빈 비밀번호를 보낸다 (FlushFileBuffers + 100ms). 답을 기다리는 동안 다른 신호가 끼는 경우는 막지 못해 answer 가 한 번 더 답한다
 }
 export fn askpass_main() -> exit_code {
   role: askpass 모드 본체 (동기, std::net) — argv[1] 이 질문, ASKPASS_ENV 의 addr 로 보내고 답을 stdout 한 줄로 (ssh 가 줄 끝까지 읽는다). 실패는 1. app·bin main 이 ASKPASS_ENV 가 있으면 맨 앞에서 부르고 끝낸다 — SSH_ASKPASS 에는 인자를 붙일 수 없어 플래그가 아니라 환경변수로 가른다

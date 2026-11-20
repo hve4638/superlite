@@ -5,11 +5,12 @@
 //!
 //! 비밀번호는 relay 메모리에 (호스트, 질문 문구) 단위로 둔다. 앱에서는 OS 자격 증명 저장소에도 두어 재시작 뒤에 다시 읽는다
 //! (sshpass 모듈, ticket ssh-password-store). 웹 서빙은 메모리뿐이라 relay 를 끄면 사라진다. 원격 머신마다 ssh 는 하나지만
-//! (tunnel 모듈) 재접속마다 새로 인증하므로, 그 질문에 기억한 값으로 답해 대화상자는 처음 한 번만 뜬다. 같은 ssh 프로세스(nonce)가 같은 질문을 다시 하면 앞의 답이 틀린 것이라 기억을 지우고 다시
-//! 묻는다. 묻는 창이 없는 ssh(플러그인 조회·포워드가 연 통로)는 기억한 값으로만 답하고, 기억한 값이 없는 호스트는
-//! 종전처럼 BatchMode=yes 로 띄운다 — 키 인증 접속은 동작이 그대로다.
+//! (tunnel 모듈) 재접속마다 새로 인증하므로, 그 질문에 기억한 값으로 답해 대화상자는 처음 한 번만 뜬다. 같은 ssh 프로세스(nonce)가 같은 질문을 다시 하면 앞의 답이 서버에서
+//! 거부된 것이다. 기억한 값이었으면 한 번 더 그 값으로 답하고(Gave), 그래도 다시 물으면 기억을 지우고 창에 다시 묻는다. 묻는 창이 없는
+//! ssh(플러그인 조회·포워드가 연 통로)는 기억한 값으로만 답하고, 기억한 값이 없는 호스트는 종전처럼 BatchMode=yes 로 띄운다 — 키 인증
+//! 접속은 동작이 그대로다.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -32,13 +33,25 @@ pub struct Ask {
     pub reply: oneshot::Sender<Option<String>>,
 }
 
-/// 묻는 창이 있는 시도 하나 (tunnel::run_attempt 동안 — 헬퍼 시작까지. 그 뒤에 물을 일이 없다)
+/// 묻는 창이 있는 시도 하나 (Full 은 tunnel::run_attempt 동안 — 헬퍼 시작까지, Minimal 은 연결 내내)
 struct Conv {
     host: String,
     tx: mpsc::UnboundedSender<Ask>,
-    /// 이미 답한 (ssh nonce, 질문) — 다시 오면 retry
-    seen: HashSet<(String, String)>,
 }
+
+/// 한 ssh(nonce)의 한 질문에 앞서 준 답의 출처 — 같은 질문이 다시 오면 그 답이 서버에서 거부된 것이다
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Gave {
+    Memory,
+    /// 기억한 값으로 거부된 뒤 한 번 더 기억한 값으로 답했다 — 또 거부되면 값이 정말 틀렸다
+    MemoryAgain,
+    /// 창에서 받은 값
+    Asked,
+}
+
+/// gave 의 상한 — 항목은 ssh 하나의 인증 동안만 쓰지만 ssh 가 끝나는 때를 모른다. 넘치면 비운다: 인증 중이던 ssh 의 재질문이 처음 질문으로
+/// 보여 기억한 값으로 한 번 더 답할 뿐이다
+const GAVE_MAX: usize = 4096;
 
 struct State {
     addr: String,
@@ -46,6 +59,8 @@ struct State {
     key: String,
     cache: Mutex<HashMap<(String, String), String>>,
     convs: Mutex<HashMap<u64, Conv>>,
+    /// (ssh nonce, 질문) → 앞서 준 답의 출처. 창 없는 ssh(conv 0)도 한 번 더 답하도록 접속(Conv)이 아니라 여기에 둔다
+    gave: Mutex<HashMap<(String, String), Gave>>,
 }
 
 static STATE: OnceLock<Option<State>> = OnceLock::new();
@@ -79,7 +94,7 @@ fn state() -> Option<&'static State> {
                     tokio::spawn(serve_one(s));
                 }
             });
-            Some(State { addr, key: rand_hex(), cache: Mutex::default(), convs: Mutex::default() })
+            Some(State { addr, key: rand_hex(), cache: Mutex::default(), convs: Mutex::default(), gave: Mutex::default() })
         })
         .as_ref()
 }
@@ -96,8 +111,8 @@ fn secret(prompt: &str) -> bool {
 }
 
 /// ssh 명령에 질문 통로를 붙인다 — ssh_cmd 가 부른다. 묻는 창이 있는 접속이거나 그 호스트의 비밀번호를 기억하고 있으면
-/// askpass, 아니면 BatchMode=yes (종전 동작). 창 없는 ssh 는 NumberOfPasswordPrompts=1 — 기억한 값이 틀렸을 때 서버에
-/// 실패를 거듭 쌓지 않게
+/// askpass, 아니면 BatchMode=yes (종전 동작). 창 없는 ssh 는 NumberOfPasswordPrompts=2 — 기억한 값으로 한 번 더 답할 기회만 두고(answer),
+/// 기억한 값이 틀렸을 때 서버에 실패를 그 이상 쌓지 않게
 pub(crate) fn configure(c: &mut tokio::process::Command, host: &str) {
     let conv = CONV.try_with(|v| *v).ok();
     let st = state().filter(|st| conv.is_some() || st.cache.lock().unwrap().keys().any(|(h, _)| h == host) || crate::sshpass::has_host(host));
@@ -106,7 +121,7 @@ pub(crate) fn configure(c: &mut tokio::process::Command, host: &str) {
         return;
     };
     if conv.is_none() {
-        c.arg("-o").arg("NumberOfPasswordPrompts=1");
+        c.arg("-o").arg("NumberOfPasswordPrompts=2");
     }
     let env = json!({"addr": st.addr, "key": st.key, "host": host, "conv": conv.unwrap_or(0), "nonce": rand_hex()});
     c.env("SSH_ASKPASS", exe).env("SSH_ASKPASS_REQUIRE", "force").env(ASKPASS_ENV, env.to_string());
@@ -119,7 +134,7 @@ impl ConvGuard {
     pub fn open(host: &str, tx: mpsc::UnboundedSender<Ask>) -> ConvGuard {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         if let Some(st) = state() {
-            st.convs.lock().unwrap().insert(id, Conv { host: host.to_string(), tx, seen: HashSet::new() });
+            st.convs.lock().unwrap().insert(id, Conv { host: host.to_string(), tx });
         }
         ConvGuard(id)
     }
@@ -152,30 +167,28 @@ pub fn parse_reply(line: &str) -> Option<(u64, Option<String>)> {
 
 /// 질문 하나에 답한다 — None 이면 askpass 가 실패로 끝나 ssh 는 그 인증을 포기한다
 async fn answer(st: &State, host: String, conv: u64, nonce: String, prompt: String) -> Option<String> {
-    let (tx, retry) = {
-        let mut convs = st.convs.lock().unwrap();
-        match convs.get_mut(&conv).filter(|c| c.host == host) {
-            Some(c) => (Some(c.tx.clone()), !c.seen.insert((nonce, prompt.clone()))),
-            None => (None, false),
-        }
-    };
+    let tx = st.convs.lock().unwrap().get(&conv).filter(|c| c.host == host).map(|c| c.tx.clone());
+    let seen = (nonce, prompt.clone());
+    let prev = st.gave.lock().unwrap().get(&seen).copied();
+    let retry = prev.is_some();
     let remember = rememberable(&prompt);
     eprintln!("backend: askpass {host} conv={conv} retry={retry} 질문: {}", prompt.trim());
     let key = (host, prompt.clone());
     if remember {
-        if retry {
-            st.cache.lock().unwrap().remove(&key);
-            crate::sshpass::forget(&key.0, &key.1).await;
-        } else {
-            let hit = st.cache.lock().unwrap().get(&key).cloned();
-            if hit.is_some() {
-                eprintln!("backend: askpass {} — 메모리 기억으로 답함", key.0);
-                return hit;
+        match prev {
+            // 기억한 값으로 답했는데 다시 물으면 한 번 더 그 값으로 — Win32-OpenSSH 9.5 는 askpass 의 답을 기다리는 동안 신호가 끼어들면
+            // 도착한 답을 버리고 빈 비밀번호를 보낸다 (ticket ssh-password-intermittent-reprompt — 앱 로그: 기억한 값으로 답하고 33ms 뒤
+            // 재질문, PAM 서버가 틀린 값을 거부하는 데는 2초 넘게 걸리고 빈 값은 확인 없이 거부한다). 비밀번호가 정말 바뀌었으면 또 거부돼
+            // 아래 갈래로 온다
+            None | Some(Gave::Memory) => {
+                if let Some(v) = recall(st, &key, prev.is_some()).await {
+                    give(st, seen, if prev.is_none() { Gave::Memory } else { Gave::MemoryAgain });
+                    return Some(v);
+                }
             }
-            if let Some(v) = crate::sshpass::load(&key.0, &key.1).await {
-                eprintln!("backend: askpass {} — 저장한 값으로 답함", key.0);
-                st.cache.lock().unwrap().insert(key, v.clone());
-                return Some(v);
+            Some(Gave::MemoryAgain | Gave::Asked) => {
+                st.cache.lock().unwrap().remove(&key);
+                crate::sshpass::forget(&key.0, &key.1).await;
             }
         }
     }
@@ -185,11 +198,33 @@ async fn answer(st: &State, host: String, conv: u64, nonce: String, prompt: Stri
     let (rtx, rrx) = oneshot::channel();
     tx?.send(Ask { secret: secret(&prompt), prompt, retry, reply: rtx }).ok()?;
     let a = rrx.await.ok().flatten()?;
+    give(st, seen, Gave::Asked);
     if remember {
         crate::sshpass::save(&key.0, &key.1, &a).await;
         st.cache.lock().unwrap().insert(key, a.clone());
     }
     Some(a)
+}
+
+/// 기억한 값 — 메모리, 없으면 저장한 값(sshpass)을 읽어 메모리에도 둔다. again 은 거부된 뒤 한 번 더 답하는 것 (로그만 다르다)
+async fn recall(st: &State, key: &(String, String), again: bool) -> Option<String> {
+    let how = if again { "같은 ssh 의 재질문에 한 번 더 " } else { "" };
+    if let Some(v) = st.cache.lock().unwrap().get(key).cloned() {
+        eprintln!("backend: askpass {} — {how}메모리 기억으로 답함", key.0);
+        return Some(v);
+    }
+    let v = crate::sshpass::load(&key.0, &key.1).await?;
+    eprintln!("backend: askpass {} — {how}저장한 값으로 답함", key.0);
+    st.cache.lock().unwrap().insert(key.clone(), v.clone());
+    Some(v)
+}
+
+fn give(st: &State, seen: (String, String), g: Gave) {
+    let mut gave = st.gave.lock().unwrap();
+    if gave.len() >= GAVE_MAX {
+        gave.clear();
+    }
+    gave.insert(seen, g);
 }
 
 /// 메모리 기억에서 지운다 — 저장한 비밀번호를 지웠을 때 (sshpass)
@@ -247,7 +282,8 @@ pub fn askpass_main() -> i32 {
 /// 먼저 보고 EINTR 로 돌아오고, 다시 부른 read 는 진행 중이던 읽기가 끝나도 EAGAIN 을 낸다 (win32compat fileio_read). readpass.c
 /// 는 EINTR 만 다시 읽으므로 읽은 것 없이 빠져나와 빈 비밀번호를 서버로 보낸다. 기억한 값처럼 답이 빠를 때 간헐적으로 난다
 /// (앱 로그: 같은 값이 30~50ms 만에 거부). FlushFileBuffers 는 파이프의 상대가 다 읽을 때까지 기다리고, 그 완료가 ssh 스레드에
-/// 전달될 틈을 조금 더 준다
+/// 전달될 틈을 조금 더 준다. 답을 기다리는 동안 다른 신호가 끼어드는 경우는 막지 못한다 — answer 가 기억한 값으로 한 번 더 답한다
+/// (ticket ssh-password-intermittent-reprompt)
 #[cfg(windows)]
 fn wait_until_read() {
     use std::os::windows::io::{AsRawHandle, FromRawHandle};
@@ -343,7 +379,8 @@ mod tests {
         assert_eq!(answer(st, "h3".into(), 0, "r2".into(), p.clone()).await.as_deref(), Some("old"));
         forget_cached("h3", &p);
         assert_eq!(ask("r3").await.as_deref(), Some("old"));
-        // 같은 ssh 가 다시 물음 → 저장도 지운다
+        // 같은 ssh 가 다시 물음 → 한 번 더 저장한 값으로, 또 물으면 저장도 지운다
+        assert_eq!(ask("r3").await.as_deref(), Some("old"));
         let (a, _) = tokio::join!(ask("r3"), async {
             let q = rx.recv().await.unwrap();
             assert!(q.retry);
@@ -377,5 +414,81 @@ mod tests {
             q.reply.send(Some("pw2".into())).unwrap();
         });
         assert_eq!(a.as_deref(), Some("pw2"));
+    }
+
+    /// 기억한 값이 거부되면 한 번 더 그 값으로 답한다 (ticket ssh-password-intermittent-reprompt — Win32-OpenSSH 가 빈 비밀번호를 보낸 경우).
+    /// 그래도 다시 물으면 비밀번호가 바뀐 것이라 기억을 지우고 창에 retry 로 한 번 묻는다. 창 없는 ssh 도 한 번 더 답한다
+    #[tokio::test]
+    async fn remembered_rejected_once_more() {
+        let st = state().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let g = ConvGuard::open("h5", tx);
+        let p = "u@h5's password: ".to_string();
+        let ask = |nonce: &str| answer(st, "h5".into(), g.0, nonce.into(), p.clone());
+        let (a, _) = tokio::join!(ask("m1"), async {
+            rx.recv().await.unwrap().reply.send(Some("pw".into())).unwrap();
+        });
+        assert_eq!(a.as_deref(), Some("pw"));
+        // 다른 ssh(Minimal 터미널·Full 재접속) — 기억으로, 거부되면 한 번 더 기억으로. 창은 뜨지 않는다
+        // 종전 규칙이면 두 번째가 창을 기다리며 멈춘다 — 시간 제한으로 실패하게
+        let quick = |f| tokio::time::timeout(std::time::Duration::from_secs(2), f);
+        assert_eq!(quick(ask("m2")).await.expect("창에 묻지 않는다").as_deref(), Some("pw"));
+        assert_eq!(quick(ask("m2")).await.expect("한 번 더 기억으로 답한다").as_deref(), Some("pw"));
+        assert!(rx.try_recv().is_err(), "한 번 더 답하는 동안 창에 묻지 않는다");
+        // 창 없는 ssh 도 기억으로 두 번 (NumberOfPasswordPrompts=2)
+        assert_eq!(answer(st, "h5".into(), 0, "m3".into(), p.clone()).await.as_deref(), Some("pw"));
+        assert_eq!(answer(st, "h5".into(), 0, "m3".into(), p.clone()).await.as_deref(), Some("pw"));
+        // 비밀번호가 바뀌었다 — 같은 ssh 의 세 번째 질문은 기억을 지우고 retry 로 창에
+        let (a, _) = tokio::join!(ask("m2"), async {
+            let q = rx.recv().await.unwrap();
+            assert!(q.retry);
+            assert!(st.cache.lock().unwrap().get(&("h5".to_string(), p.clone())).is_none());
+            q.reply.send(Some("pw2".into())).unwrap();
+        });
+        assert_eq!(a.as_deref(), Some("pw2"));
+        // 새 값을 기억한다
+        assert_eq!(ask("m4").await.as_deref(), Some("pw2"));
+    }
+
+    /// 창에서 받은 값이 거부되면 곧바로 retry 로 다시 묻는다 — 한 번 더 답하기는 기억한 값에만
+    #[tokio::test]
+    async fn typed_rejected_asks_again() {
+        let st = state().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let g = ConvGuard::open("h6", tx);
+        let p = "u@h6's password: ".to_string();
+        let ask = |nonce: &str| answer(st, "h6".into(), g.0, nonce.into(), p.clone());
+        let (a, _) = tokio::join!(ask("t1"), async {
+            rx.recv().await.unwrap().reply.send(Some("typo".into())).unwrap();
+        });
+        assert_eq!(a.as_deref(), Some("typo"));
+        let (a, _) = tokio::join!(ask("t1"), async {
+            let q = rx.recv().await.unwrap();
+            assert!(q.retry);
+            q.reply.send(Some("pw".into())).unwrap();
+        });
+        assert_eq!(a.as_deref(), Some("pw"));
+    }
+
+    fn args_of(c: &tokio::process::Command) -> Vec<String> {
+        c.as_std().get_args().map(|a| a.to_string_lossy().into_owned()).collect()
+    }
+
+    /// 창 없는 ssh 는 기억한 값으로 두 번까지만 (NumberOfPasswordPrompts=2), 창 있는 접속은 ssh 기본값, 기억 없는 호스트는 BatchMode
+    #[tokio::test]
+    async fn configure_prompts() {
+        let st = state().unwrap();
+        st.cache.lock().unwrap().insert(("h7".into(), "u@h7's password: ".into()), "pw".into());
+        let mut c = tokio::process::Command::new("ssh");
+        configure(&mut c, "h7");
+        assert!(args_of(&c).contains(&"NumberOfPasswordPrompts=2".to_string()));
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let g = ConvGuard::open("h7", tx);
+        let mut c = tokio::process::Command::new("ssh");
+        g.scope(async { configure(&mut c, "h7") }).await;
+        assert!(!args_of(&c).iter().any(|a| a.starts_with("NumberOfPasswordPrompts") || a.starts_with("BatchMode")));
+        let mut c = tokio::process::Command::new("ssh");
+        configure(&mut c, "h8-unknown");
+        assert!(args_of(&c).contains(&"BatchMode=yes".to_string()));
     }
 }

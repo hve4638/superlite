@@ -89,9 +89,9 @@ async fn post(port: u16, path: &str, bearer: bool) -> (u16, String) {
 
 async fn read_hello(port: u16) -> bool {
     let Ok(mut s) = tokio::net::TcpStream::connect(("127.0.0.1", port)).await else { return false };
-    let mut buf = Vec::new();
-    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), s.read_to_end(&mut buf)).await;
-    buf == b"hello"
+    // 끝(EOF)은 기다리지 않는다 — 대상이 닫아도 relay 는 브라우저 쪽을 CLIENT_LINGER 동안 남긴다
+    let mut buf = [0u8; 5];
+    matches!(tokio::time::timeout(std::time::Duration::from_secs(2), s.read_exact(&mut buf)).await, Ok(Ok(_))) && &buf == b"hello"
 }
 
 fn fwd_port(body: &str) -> u16 {
@@ -219,4 +219,133 @@ async fn same_port_works_after_tunnel_dies() {
     assert_ne!(fake_ssh("revive").0, pid, "새 ssh 로 다시 열렸다");
     let (_, body) = post(port, &format!("/forward?{q}"), true).await;
     assert_eq!(fwd_port(&body), p1, "참조가 이어진다");
+}
+
+/// 요청을 끝까지 읽고 응답을 쓴 뒤 곧바로 닫는 HTTP 서버 흉내 (slcode 시작 화면 서버처럼 응답마다 connection: close)
+async fn spawn_close_server(body_len: usize) -> u16 {
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = l.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut s, _)) = l.accept().await else { break };
+            tokio::spawn(async move {
+                let mut req = Vec::new();
+                let mut b = [0u8; 4096];
+                // 머리 끝 + content-length 만큼 읽는다
+                let need = loop {
+                    let Ok(n) = s.read(&mut b).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    req.extend_from_slice(&b[..n]);
+                    if let Some(i) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        let head = String::from_utf8_lossy(&req[..i]).to_ascii_lowercase();
+                        let cl = head.lines().find_map(|l| l.strip_prefix("content-length:")).map_or(0, |v| v.trim().parse().unwrap());
+                        break i + 4 + cl;
+                    }
+                };
+                while req.len() < need {
+                    let Ok(n) = s.read(&mut b).await else { return };
+                    if n == 0 {
+                        return;
+                    }
+                    req.extend_from_slice(&b[..n]);
+                }
+                let body = "x".repeat(body_len);
+                let res = format!("HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {body_len}\r\nconnection: close\r\n\r\n{body}");
+                let _ = s.write_all(res.as_bytes()).await;
+            });
+        }
+    });
+    port
+}
+
+/// 브라우저 fetch 흉내 — 머리와 본문을 따로 쓰고, content-length 만큼 읽으면 끝낸다 (연결 끝을 기다리지 않는다). 응답 전체를 받았으면 Ok 와 연결
+async fn post_through(port: u16, body_len: usize) -> Result<tokio::net::TcpStream, String> {
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.map_err(|e| e.to_string())?;
+    let body = "{\"a\":1}";
+    let head = format!("POST /api/profile.list HTTP/1.1\r\nHost: 127.0.0.1\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n", body.len());
+    s.write_all(head.as_bytes()).await.map_err(|e| e.to_string())?;
+    s.write_all(body.as_bytes()).await.map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    let read = async {
+        let mut b = [0u8; 4096];
+        loop {
+            if let Some(i) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                if buf.len() >= i + 4 + body_len {
+                    return Ok(());
+                }
+            }
+            match s.read(&mut b).await {
+                Ok(0) => return Err("끝까지 받기 전에 닫힘".to_string()),
+                Ok(n) => buf.extend_from_slice(&b[..n]),
+                Err(e) => return Err(e.to_string()),
+            }
+        }
+    };
+    match tokio::time::timeout(std::time::Duration::from_secs(5), read).await {
+        Err(_) => return Err(format!("시간 초과 ({} 바이트)", buf.len())),
+        Ok(Err(e)) => return Err(format!("{e} ({} 바이트)", buf.len())),
+        Ok(Ok(())) => {}
+    }
+    let text = String::from_utf8_lossy(&buf);
+    if text.starts_with("HTTP/1.1 200") && text.ends_with(&"x".repeat(body_len)) {
+        Ok(s)
+    } else {
+        Err(format!("응답 불완전 ({} 바이트)", buf.len()))
+    }
+}
+
+/// 짧은 연결 서버 하나로 포워드를 연다 — 로컬 포트
+async fn open_close_forward(session: &str, ssh_host: &str) -> u16 {
+    let list = Arc::new(Mutex::new(vec![(session.to_string(), Some(std::path::PathBuf::from(format!("ssh://{ssh_host}/home/x"))))]));
+    let port = spawn_serve(superlite_backend::SessionRoots::Registry(list)).await;
+    let target = spawn_close_server(962).await;
+    let (st, body) = post(port, &format!("/forward?session={session}&host=127.0.0.1&port={target}"), true).await;
+    assert_eq!(st, 200, "{body}");
+    fwd_port(&body)
+}
+
+#[tokio::test]
+async fn short_close_connections_deliver_whole_response() {
+    // ticket slcode-start-page-failed-to-fetch·url-tab-first-open-fails — 서버가 응답 직후 닫는 짧은 연결이 몰려도 응답이 다 닿는다
+    let p = open_close_forward("sc", "shortconn").await;
+    let mut fails = Vec::new();
+    for round in 0..200 {
+        let rs = futures_util::future::join_all((0..6).map(|_| post_through(p, 962))).await;
+        for (i, r) in rs.into_iter().enumerate() {
+            if let Err(e) = r {
+                fails.push(format!("#{round}.{i}: {e}"));
+            }
+        }
+    }
+    assert!(fails.is_empty(), "{} 건 실패: {:?}", fails.len(), &fails[..fails.len().min(10)]);
+}
+
+#[tokio::test]
+async fn target_close_leaves_browser_side_open_until_linger() {
+    // Windows 에서 relay 가 응답 직후 브라우저 쪽을 닫으면 브라우저가 받은 응답을 연결 끊김으로 버렸다 — 대상이 닫아도 relay 는 곧바로 닫지 않고,
+    // CLIENT_LINGER(1초) 뒤에는 닫는다 (길이 없이 닫힘으로 끝을 알리는 응답이 끝나야 한다)
+    let p = open_close_forward("lg", "linger").await;
+    let mut s = post_through(p, 962).await.unwrap();
+    let t0 = std::time::Instant::now();
+    let mut b = [0u8; 16];
+    assert!(tokio::time::timeout(std::time::Duration::from_millis(300), s.read(&mut b)).await.is_err(), "응답 직후에는 닫지 않는다");
+    let n = tokio::time::timeout(std::time::Duration::from_secs(3), s.read(&mut b)).await.expect("상한이 지나면 닫는다");
+    assert!(matches!(n, Ok(0)), "{n:?}");
+    assert!(t0.elapsed() < std::time::Duration::from_millis(2500), "{:?}", t0.elapsed());
+}
+
+#[tokio::test]
+async fn reusing_closed_target_connection_closes_at_once() {
+    // 대상이 닫은 연결로 브라우저가 다음 요청을 보내면 기다리지 않고 닫는다 — 브라우저는 다시 쓴 연결이 끊기면 새 연결로 다시 보낸다
+    let p = open_close_forward("ru", "reuse").await;
+    let mut s = post_through(p, 962).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    let t0 = std::time::Instant::now();
+    s.write_all(b"POST /api/profile.list HTTP/1.1\r\nHost: 127.0.0.1\r\ncontent-length: 0\r\n\r\n").await.unwrap();
+    let mut b = [0u8; 16];
+    let r = tokio::time::timeout(std::time::Duration::from_secs(3), s.read(&mut b)).await.expect("닫혀야 한다");
+    assert!(matches!(r, Ok(0) | Err(_)), "{r:?}");
+    assert!(t0.elapsed() < std::time::Duration::from_millis(500), "{:?}", t0.elapsed());
 }

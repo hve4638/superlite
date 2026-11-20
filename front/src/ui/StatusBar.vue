@@ -17,6 +17,7 @@ import TrafficChart from './TrafficChart.vue';
 import TrafficHistory from './TrafficHistory.vue';
 import { dismissOnOutside } from './dismissOnOutside';
 import { activeSessionCtx, sessionLocation } from '../model/sessions';
+import { remoteModeBadge } from '../model/remote';
 
 // diff 탭도 path 를 가지므로 kind 무관하게 파일 정보를 표시한다 (VS Code 동일). 활성 카드가 있으면 그 카드 (activeLeaf)
 const fileTab = computed(() => activeLeaf());
@@ -165,6 +166,8 @@ const remoteLabel = computed(() => {
 // 연결 항목 (ticket statusbar-overhaul) — 평소에는 폴더가 있는 곳의 이름, 이상 상태면 그 문구가 대신한다. 정상은 색으로 알 수
 // 있어 Connected 를 쓰지 않는다. 송수신량은 진단용이라 클릭 팝오버에만 — 표시줄에서 숫자가 계속 바뀌면 폭이 흔들린다
 const place = computed(() => sessionLocation());
+// 원격 세션이 Full 이 아니면 이름 옆에 Remote Explorer 와 같은 모드 배지 (사용자 요청 2026-11-19, ticket minimal-statestore-unreachable-notice)
+const modeBadge = computed(() => (place.value.kind === 'ssh' ? remoteModeBadge(connection.mode) : null));
 const connAbnormal = computed(() => !connection.ok || connection.stage !== null || connection.unstable);
 const connStatus = computed(() => (place.value.kind === 'none' ? 'No connection' : connAbnormal.value ? remoteLabel.value : 'Connected'));
 const connOpen = ref(false);
@@ -257,6 +260,7 @@ function fmtSize(bytes: number): string {
         <span v-else class="codicon codicon-remote" />
         <!-- 영구 실패(원격 ssh)는 재연결하지 않는다 — Reconnecting 대신 실패 단계 표시 -->
         <span>{{ connAbnormal ? remoteLabel : place.label }}</span>
+        <span v-if="!connAbnormal && modeBadge" class="mode-badge" :title="modeBadge.title">{{ modeBadge.label }}</span>
         <div v-if="connOpen" class="conn-popover" @click.stop>
           <div class="conn-row"><span>Location</span><span>{{ place.label }}</span></div>
           <div class="conn-row"><span>Status</span><span>{{ connStatus }}</span></div>
@@ -424,6 +428,16 @@ function fmtSize(bytes: number): string {
 }
 .statusbar-item .codicon {
   font-size: 14px;
+}
+/* Remote Explorer 의 모드 배지와 같은 꼴 (RemoteView .mode-badge) */
+.mode-badge {
+  margin-left: 3px;
+  padding: 0 4px;
+  font-size: 10px;
+  line-height: 14px;
+  border: 1px solid var(--vscode-input-border, var(--vscode-editorWidget-border));
+  border-radius: 3px;
+  color: var(--vscode-descriptionForeground);
 }
 .statusbar-item.git-auth-off {
   color: var(--vscode-statusBarItem-warningForeground, var(--vscode-editorWarning-foreground));

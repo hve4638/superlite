@@ -124,29 +124,140 @@ fn linger() -> Duration {
 /// 통로를 기다리는 상한 — 망이 끊긴 동안의 브라우저 요청을 오래 붙잡지 않는다
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// 받은 연결마다 통로 안에 tcp 스트림을 연다. JoinSet — 리스너 abort 가 진행 중인 연결까지 닫는다
+/// 받은 연결마다 통로 안에 tcp 스트림을 연다. JoinSet — 리스너 abort 가 진행 중인 연결까지 닫는다.
+/// 여는 실패는 같은 사유가 거듭되면 묶는다 (꺼진 서버로 탭이 계속 다시 붙으면 줄마다 쌓여 로그가 넘쳤다). 이은 뒤의 오류는 연결마다 한 줄
 async fn accept_loop(listener: tokio::net::TcpListener, ssh_host: String, host: String, port: u16) {
     let mut conns = tokio::task::JoinSet::new();
+    let fails = Arc::new(Mutex::new(Coalesce::default()));
     loop {
         tokio::select! {
             a = listener.accept() => {
-                let Ok((mut sock, _)) = a else { return };
-                let (sh, th) = (ssh_host.clone(), host.clone());
+                let Ok((sock, _)) = a else { return };
+                let (sh, th, fails) = (ssh_host.clone(), host.clone(), fails.clone());
                 conns.spawn(async move {
                     let opened = tokio::time::timeout(CONNECT_TIMEOUT, async {
                         tunnel::get(&sh).await?.client.tcp(&th, port).await
                     }).await;
-                    match opened {
-                        Ok(Ok(mut s)) => {
-                            let _ = tokio::io::copy_bidirectional(&mut sock, &mut s).await;
+                    let failed = match opened {
+                        Ok(Ok(s)) => {
+                            if let Some(l) = fails.lock().unwrap().ok() {
+                                eprintln!("backend: forward {sh} {th}:{port}: {l}");
+                            }
+                            if let Err(e) = pipe(sock, s).await {
+                                eprintln!("backend: forward {sh} {th}:{port}: 연결 오류 {e}");
+                            }
+                            return;
                         }
-                        Ok(Err(e)) => eprintln!("backend: forward {sh} {th}:{port}: {e}"),
-                        Err(_) => eprintln!("backend: forward {sh} {th}:{port}: 통로 대기 시간 초과"),
+                        Ok(Err(e)) => e,
+                        Err(_) => "통로 대기 시간 초과".to_string(),
+                    };
+                    for l in fails.lock().unwrap().fail(&failed, std::time::Instant::now()) {
+                        eprintln!("backend: forward {sh} {th}:{port}: {l}");
                     }
                 });
             }
             Some(_) = conns.join_next() => {}
         }
+    }
+}
+
+/// 대상이 먼저 닫은 뒤 브라우저 쪽 연결을 남겨 두는 상한 — 길이 없이 닫힘으로 끝을 알리는 응답은 이만큼 늦게 끝난다
+const CLIENT_LINGER: Duration = Duration::from_secs(1);
+
+/// 브라우저 연결과 통로 스트림을 잇는다. 브라우저가 먼저 닫으면 copy_bidirectional 과 같다.
+///
+/// 대상이 먼저 닫으면 브라우저 쪽은 바로 닫지 않는다 (ticket slcode-start-page-failed-to-fetch) — Windows relay 에서 응답을 넘기자마자 relay 가
+/// 브라우저 쪽을 닫으면, 브라우저가 이미 다 받은 응답을 ERR_CONNECTION_RESET 으로 버렸다. 실측 2026-11-20: 바로 닫기 5회 중 3회 실패, 기다렸다 닫기
+/// 10회 넘게 0회, 같은 서버를 ssh -L 로 열면 멀쩡. Windows 안에서 어느 경로로 끊기는지는 확정하지 못했다 (Linux 에서는 재현되지 않는다).
+/// 통로 스트림은 바로 놓는다 — 스트림 수 상한을 터미널·파일 탭과 나눈다. 브라우저 쪽은 브라우저가 닫거나, 새 바이트를 보내거나(서버가 닫은 연결을
+/// 다시 쓴 요청 — 바로 닫아야 브라우저가 곧 다시 보낸다), CLIENT_LINGER 가 지나면 닫는다. 대가: 쓰기만 닫고 계속 읽는 대상은 그 뒤 올림을 잃는다
+async fn pipe(mut sock: tokio::net::TcpStream, s: superlite_tunnel::Stream) -> std::io::Result<()> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut br, mut bw) = sock.split();
+    let (mut tr, mut tw) = tokio::io::split(s);
+    let target_first = {
+        let up = async {
+            tokio::io::copy(&mut br, &mut tw).await?;
+            tw.shutdown().await
+        };
+        let down = tokio::io::copy(&mut tr, &mut bw);
+        tokio::pin!(up, down);
+        tokio::select! {
+            r = &mut up => {
+                r?;
+                down.await?;
+                false
+            }
+            r = &mut down => {
+                r?;
+                true
+            }
+        }
+    };
+    if !target_first {
+        return bw.shutdown().await;
+    }
+    let _ = tw.shutdown().await;
+    drop((tr, tw));
+    let _ = tokio::time::timeout(CLIENT_LINGER, br.read(&mut [0u8; 1])).await;
+    let _ = bw.shutdown().await;
+    Ok(())
+}
+
+/// 같은 여는 실패를 묶는 시간 — 첫 줄은 바로, 그 뒤 같은 사유는 이만큼마다 횟수 한 줄
+const COALESCE: Duration = Duration::from_secs(30);
+
+/// 포워드 하나의 여는 실패 묶음
+#[derive(Default)]
+struct Coalesce {
+    run: Option<(String, std::time::Instant, u64)>,
+}
+
+impl Coalesce {
+    /// 실패 하나 — 찍을 줄들
+    fn fail(&mut self, msg: &str, now: std::time::Instant) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Some((m, at, hidden)) = &mut self.run {
+            if m == msg {
+                *hidden += 1;
+                if now.duration_since(*at) >= COALESCE {
+                    out.push(format!("{m} (지난 {}초 동안 {hidden}회)", now.duration_since(*at).as_secs()));
+                    (*at, *hidden) = (now, 0);
+                }
+                return out;
+            }
+            out.extend(self.ok());
+        }
+        out.push(msg.to_string());
+        self.run = Some((msg.to_string(), now, 0));
+        out
+    }
+
+    /// 열기 성공 — 묶어 둔 실패가 있으면 그 횟수 한 줄
+    fn ok(&mut self) -> Option<String> {
+        let (m, _, hidden) = self.run.take()?;
+        (hidden > 0).then(|| format!("{m} ({hidden}회 더 실패한 뒤 끝남)"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn coalesce_repeated_failures() {
+        let mut c = Coalesce::default();
+        let t = std::time::Instant::now();
+        let s = Duration::from_secs;
+        assert_eq!(c.fail("refused", t), vec!["refused"]);
+        assert!(c.fail("refused", t + s(1)).is_empty());
+        assert!(c.fail("refused", t + s(2)).is_empty());
+        assert_eq!(c.fail("refused", t + s(31)), vec!["refused (지난 31초 동안 3회)"]);
+        assert!(c.fail("refused", t + s(32)).is_empty());
+        // 다른 사유 — 묶어 둔 횟수를 털고 새 사유를 바로 찍는다
+        assert_eq!(c.fail("timeout", t + s(33)), vec!["refused (1회 더 실패한 뒤 끝남)", "timeout"]);
+        assert_eq!(c.ok(), None, "묶어 둔 것이 없으면 줄 없음");
+        assert_eq!(c.fail("timeout", t + s(34)), vec!["timeout"], "성공 뒤 같은 사유는 다시 첫 줄");
     }
 }
 

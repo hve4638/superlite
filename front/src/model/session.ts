@@ -83,7 +83,7 @@ export function createSessionCtx(
   const search = createSearch(backend);
   const workbench = createWorkbench(backend);
   const terminals = createTerminals(backend, editors);
-  const decks = createDecks(backend, editors, terminals, isActive);
+  const decks = createDecks(backend, editors, terminals, isActive, () => watch.connection.mode); // watch 는 아래에서 — 호출은 attach 뒤라 지연 평가
   const slviews = createSlviews(backend, editors, terminals, ident.root);
   const fileops = createFileops(backend, editors, files, scm);
   // lazy 는 트리·SCM 을 읽기 전엔 fs 이벤트로 트리·git 을 갱신하지 않는다 — 안 그러면 첫 변경 이벤트가
