@@ -1,6 +1,11 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, reactive, ref } from 'vue';
 
+/** dragRegion — 탭 사이·위아래 빈 곳을 창 끌기 영역(data-tauri-drag-region)으로. 세션 탭 줄(제목 줄)만 켠다 */
+const props = defineProps<{ dragRegion?: boolean }>();
+/** data-tauri-drag-region 은 이벤트 target 에만 적용된다 — 빈 곳이 될 수 있는 래퍼마다 붙인다 (값 없는 속성) */
+const drag = (): string | undefined => (props.dragRegion ? '' : undefined);
+
 // 탭 스트립 가로 스크롤 컨테이너 (ticket tab-strip-overflow) — 세션 탭(TitleBar)·에디터 탭(TabBar) 공용.
 // VS Code 탭바 동작: 넘치면 가로 스크롤, 휠 세로 입력을 가로로, 넘친 쪽 끝에 페이드, 3px 슬라이더는
 // hover 중에만, 드래그 중 가장자리에 머물면 자동 스크롤. 액션(+·자물쇠 등)은 이 컨테이너 밖에 둔다.
@@ -124,9 +129,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="strip" :class="{ 'can-left': state.left, 'can-right': state.right, 'thumb-drag': state.thumbDrag }">
-    <div ref="scrollEl" class="strip-scroll" @scroll="update">
-      <div ref="contentEl" class="strip-content">
+  <div class="strip" :class="{ 'can-left': state.left, 'can-right': state.right, 'thumb-drag': state.thumbDrag }" :data-tauri-drag-region="drag()">
+    <div ref="scrollEl" class="strip-scroll" :data-tauri-drag-region="drag()" @scroll="update">
+      <div ref="contentEl" class="strip-content" :data-tauri-drag-region="drag()">
         <slot />
       </div>
     </div>

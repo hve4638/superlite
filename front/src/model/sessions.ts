@@ -164,11 +164,11 @@ export function remoteHost(root: string): string | null {
   return m ? m[1] : null;
 }
 
-/** 활성 세션의 폴더가 있는 곳 — 상태 표시줄 연결 항목의 이름 (ticket statusbar-overhaul). 웹의 일반 세션은 폴더가 사용자 PC 가
+/** 세션(기본 활성)의 폴더가 있는 곳 — 상태 표시줄 연결 항목·세션 탭 hover 카드의 이름 (ticket statusbar-overhaul). 웹의 일반 세션은 폴더가 사용자 PC 가
  *  아니라 relay 머신에 있어 Local 이 아니다 */
-export function sessionLocation(): { kind: 'local' | 'server' | 'ssh' | 'none'; label: string } {
+export function sessionLocation(id = sessions.activeId): { kind: 'local' | 'server' | 'ssh' | 'none'; label: string } {
   if (env.kind === 'mock') return { kind: 'local', label: 'Local' };
-  const root = sessions.list.find((t) => t.id === sessions.activeId)?.root;
+  const root = sessions.list.find((t) => t.id === id)?.root;
   if (root === null || root === undefined) return { kind: 'none', label: 'No Folder' };
   const host = remoteHost(root);
   if (host !== null) return { kind: 'ssh', label: `SSH: ${host}` };

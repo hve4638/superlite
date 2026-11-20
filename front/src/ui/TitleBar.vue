@@ -30,6 +30,8 @@ import {
   moveSession,
   renameSession,
   isRemoteEmpty,
+  remoteHost,
+  sessionLocation,
   withHost,
   multiWindow,
   detachSession,
@@ -82,6 +84,42 @@ function sessionLabel(tab: SessionTab): string {
 }
 
 
+// 세션 탭 hover 카드 (ticket session-tab-rounded-style) — 브라우저 툴팁 대신 탭 아래 둥근 카드: 굵은 제목(폴더 전체 경로)과
+// 세부 한 줄(폴더가 있는 곳 — 상태 표시줄 연결 항목과 같은 이름, 원격이면 접속 모드). body 로 Teleport 해 스트립 스크롤 영역에 잘리지 않는다
+const HOVER_DELAY = 500;
+const hover = ref<{ id: string; left: number; top: number } | null>(null);
+let hoverTimer = 0;
+
+function onTabEnter(e: MouseEvent, tab: SessionTab): void {
+  window.clearTimeout(hoverTimer);
+  const el = e.currentTarget as HTMLElement;
+  hoverTimer = window.setTimeout(() => {
+    if (dragging.value || renamingId.value === tab.id) return;
+    const r = el.getBoundingClientRect();
+    hover.value = { id: tab.id, left: r.left, top: r.bottom + 4 };
+  }, HOVER_DELAY);
+}
+
+function hideHover(): void {
+  window.clearTimeout(hoverTimer);
+  hover.value = null;
+}
+
+const MODE_LABEL = { full: 'Full', lite: 'Lite', minimal: 'Minimal' } as const;
+const LOCATION_ICON = { local: 'codicon-vm', server: 'codicon-server', ssh: 'codicon-remote', none: 'codicon-home' } as const;
+
+const hoverCard = computed(() => {
+  const tab = sessions.list.find((t) => t.id === hover.value?.id);
+  if (!tab) return null;
+  const loc = sessionLocation(tab.id);
+  const host = tab.root === null ? null : remoteHost(tab.root);
+  // 원격은 host:경로 (원격 빈 세션은 홈을 탐색하므로 ~)
+  const title = tab.root === null ? sessionLabel(tab) : host === null ? tab.root : `${host}:${tab.root.replace(/^ssh:\/\/[^/]+/, '') || '~'}`;
+  const conn = sessionCtxOf(tab.id)?.watch.connection;
+  const mode = host !== null && conn?.attached ? MODE_LABEL[conn.mode] : null;
+  return { title, icon: LOCATION_ICON[loc.kind], label: loc.label, mode };
+});
+
 /** 드롭다운의 'Open Folder...' — 경로 입력 퀵인풋 (앱·웹 공통. OS 다이얼로그는
  *  퀵인풋에서 Ctrl+O 한 번 더). + 자체는 빈 탭을 만든다 — 폴더 열기는 시작 페이지 또는 이 드롭다운에서 */
 function openFolderEntry(): void {
@@ -109,6 +147,7 @@ function isForeign(e: DragEvent): boolean {
 }
 
 function onTabDragStart(e: DragEvent, tab: SessionTab): void {
+  hideHover();
   // setData 는 Firefox 의 드래그 시작 요건 — 실제 식별은 dragId 로 한다
   e.dataTransfer?.setData('text/plain', tab.id);
   // 다른 창의 탭 스트립이 출처를 알 수 있게 — 창 label + 세션 id
@@ -214,6 +253,7 @@ const renamingId = ref<string | null>(null);
 const renameValue = ref('');
 
 function startRename(tab: SessionTab): void {
+  hideHover();
   renamingId.value = tab.id;
   renameValue.value = tab.name;
   void nextTick(() => {
@@ -257,12 +297,14 @@ function onTitleBarDown(e: MouseEvent): void {
       <div
         v-if="sessionsEnabled() && sessions.list.length"
         class="session-tabs"
+        data-tauri-drag-region
+        @wheel.passive="hideHover()"
         @dragover="onStripDragOver"
         @dragleave="onStripDragLeave($event)"
         @drop="onStripDrop"
       >
         <!-- 탭 목록만 스크롤 영역 — +·v 는 밖에 고정 (넘쳐도 항상 보인다) -->
-        <StripScroll ref="strip" class="session-strip">
+        <StripScroll ref="strip" class="session-strip" drag-region>
           <div
             v-for="(tab, i) in sessions.list"
             :key="tab.id"
@@ -272,11 +314,13 @@ function onTitleBarDown(e: MouseEvent): void {
               'drop-before': dragging && dropIndex === i,
               'drop-after': dragging && dropIndex === i + 1 && i === sessions.list.length - 1,
             }"
-            :title="tab.root ?? undefined"
             :draggable="renamingId !== tab.id && !subWindow"
             @dragstart="onTabDragStart($event, tab)"
             @dragend="onTabDragEnd($event)"
             @dragover="onTabDragOver($event, i)"
+            @mouseenter="onTabEnter($event, tab)"
+            @mouseleave="hideHover()"
+            @mousedown="hideHover()"
             @click="activateSession(tab.id)"
             @contextmenu="onTabContextMenu($event, tab)"
             @dblclick="subWindow || startRename(tab)"
@@ -294,22 +338,32 @@ function onTitleBarDown(e: MouseEvent): void {
               @mousedown.stop
             />
             <template v-else>
+              <!-- 세션의 터미널 상태 요약 점 (ticket agent-hooks-status) — 노랑/초록 반반, 닫기 요청만 있으면 빨강.
+                   이름 앞: 오른쪽 끝은 hover 때 X 가 겹쳐 그려지는 자리라 가려지지 않게 -->
+              <TerminalBadge :dot="sessionDot(tab.id)" />
               <!-- 이름은 워크스페이스 정보가 오면 채워진다 — 그 전엔 빈 세션(시작 페이지 탭)만 Welcome, 로드 중인 세션은 공백 -->
               <span class="session-name">{{ labels.get(tab.id) ?? sessionLabel(tab) }}</span>
-              <!-- 세션의 터미널 상태 요약 점 (ticket agent-hooks-status) — 노랑/초록 반반, 닫기 요청만 있으면 빨강 -->
-              <TerminalBadge :dot="sessionDot(tab.id)" />
             </template>
-            <!-- 로딩 스피너 — 초기 로드(ctx.init) 중, X 바로 왼쪽. 통로가 이미 있으면 상태바 단계가
+            <!-- 로딩 스피너 — 초기 로드(ctx.init) 중, 탭 오른쪽 끝 (hover 때는 X 가 위에 겹친다). 통로가 이미 있으면 상태바 단계가
                  안 보이므로 로드 완료의 유일한 시각 신호다 -->
             <span v-if="loading.has(tab.id)" class="session-loading codicon codicon-loading codicon-modifier-spin" />
-            <!-- 서브 창은 전환만 — 닫기·+·이름·이동은 메인 창에서 (2026-09-08 사용자 결정) -->
-            <span
-              v-if="!subWindow"
-              class="session-close codicon codicon-close"
-              @click.stop="closeSession(tab.id)"
-            />
+            <!-- 서브 창은 전환만 — 닫기·+·이름·이동은 메인 창에서 (2026-09-08 사용자 결정).
+                 X 는 자리를 차지하지 않고 탭 오른쪽 끝에 겹쳐 뜬다 — 래퍼의 탭 배경색 그라데이션이 이름 끝을 가린다 (사용자 요청 2026-11-17) -->
+            <span v-if="!subWindow" class="session-close-wrap">
+              <span class="session-close codicon codicon-close" @click.stop="closeSession(tab.id)" />
+            </span>
           </div>
         </StripScroll>
+        <Teleport to="body">
+          <div v-if="hover && hoverCard" class="session-hovercard" :style="{ left: `${hover.left}px`, top: `${hover.top}px` }">
+            <div class="session-hovercard-title">{{ hoverCard.title }}</div>
+            <div class="session-hovercard-detail">
+              <span class="codicon" :class="hoverCard.icon" />
+              <span>{{ hoverCard.label }}</span>
+              <span v-if="hoverCard.mode" class="session-hovercard-mode" :class="{ minimal: hoverCard.mode === 'Minimal' }">{{ hoverCard.mode }}</span>
+            </div>
+          </div>
+        </Teleport>
         <!-- 탭 끝의 + = 빈 세션 탭 (시작 페이지에서 폴더 열기로 잇는다),
              옆의 v = 열기 방식 드롭다운 (Windows Terminal 구성) -->
         <span
@@ -376,12 +430,16 @@ function onTitleBarDown(e: MouseEvent): void {
 </template>
 
 <style scoped>
+/* 제목 줄은 아래(액티비티바·편집기 탭바, 같은 #181818)보다 한 단계 어둡게 + 아래 1px 선으로 구분한다 (ticket session-tab-rounded-style,
+   사용자 선택 2026-11-20). tokens.css 는 생성 파일이라 여기서 덮는다 — 탭 배경·스트립 페이드도 이 값을 쓴다 */
 .titlebar {
+  --titlebar-bg: color-mix(in srgb, #000 17%, var(--vscode-titleBar-activeBackground));
   position: relative;
   display: flex;
   align-items: stretch;
   height: 35px;
-  background: var(--vscode-titleBar-activeBackground);
+  border-bottom: 1px solid var(--vscode-titleBar-border);
+  background: var(--titlebar-bg);
   color: var(--vscode-titleBar-activeForeground);
   flex-shrink: 0;
 }
@@ -402,7 +460,7 @@ function onTitleBarDown(e: MouseEvent): void {
 }
 .session-tabs {
   display: flex;
-  align-items: stretch;
+  align-items: center;
   height: 100%;
   min-width: 0;
   max-width: 100%;
@@ -410,67 +468,104 @@ function onTitleBarDown(e: MouseEvent): void {
 /* 탭 목록 스크롤 영역 — 공간이 남으면 내용 폭, 모자라면 줄어들며 스크롤. 페이드는 타이틀바 배경색 */
 .session-strip {
   flex: 0 1 auto;
-  --strip-bg: var(--vscode-titleBar-activeBackground);
+  height: 100%;
+  --strip-bg: var(--titlebar-bg);
 }
-/* C 시안 (VS Code 에디터 탭 문법) 실험 적용 — 전체 높이 사각 탭, 활성 = 에디터
-   배경 + 상단 2px 액센트 라인, 탭 경계는 1px border */
+.session-strip :deep(.strip-content) {
+  align-items: center;
+  gap: 2px;
+  padding: 0 2px; /* 첫·끝 탭의 삽입선(-2px)이 스크롤 영역에 잘리지 않게 */
+}
+/* 탭 배경색 — 탭 몸통과 X 뒤 그라데이션이 같은 값을 쓴다. 등록해야 색으로 전이된다 (둘이 함께 바뀐다) */
+@property --tab-bg {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+/* A 시안 (ticket session-tab-rounded-style, 사용자 선택 2026-11-18 — B 캡슐에서 바꿈) — 제목 줄 안에 떠 있는 모서리 8px 알약,
+   활성만 채움·비활성은 글자만, 탭 사이 경계선 없음. 아이콘 없음 */
 .session-tab {
+  --tab-bg: var(--titlebar-bg);
   position: relative;
   flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px; /* 이름이 길어 auto 마진이 0 이 돼도 이름-x 사이 최소 간격 */
-  min-width: 150px;
-  padding: 0 4px 0 12px;
-  border-right: 1px solid var(--vscode-tab-border);
+  height: 27px;
+  min-width: 110px;
+  padding: 0 10px;
+  border-radius: 8px;
   font-size: 12px;
   cursor: default; /* 탭 몸통은 pointer 로 바뀌지 않는다 — 버튼(x·+·v)만 pointer */
   white-space: nowrap;
-  overflow: visible;
   color: var(--vscode-titleBar-inactiveForeground);
-  background: transparent;
-}
-.session-tab:first-child {
-  border-left: 1px solid var(--vscode-tab-border);
+  background: var(--tab-bg);
+  transition: --tab-bg 0.12s, color 0.12s;
 }
 .session-tab:hover {
-  background: rgba(255, 255, 255, 0.04);
+  --tab-bg: color-mix(in srgb, var(--vscode-titleBar-activeForeground) 6%, var(--titlebar-bg));
+  color: var(--vscode-titleBar-activeForeground);
 }
-/* 탭 드래그 삽입선 — 탭 경계선 위(left/right -1px)의 세로 직선. inset box-shadow 는
-   둥근 모서리를 따라가 반달처럼 보여서 쓰지 않는다 */
+.session-tab.active {
+  --tab-bg: color-mix(in srgb, var(--vscode-titleBar-activeForeground) 11%, var(--titlebar-bg));
+  color: var(--vscode-titleBar-activeForeground);
+}
+/* 상태 점은 이름 앞 — TerminalBadge 기본 margin-left 대신 오른쪽 간격 */
+.session-tab :deep(.term-badge) {
+  margin: 0 6px 0 0;
+}
+/* 탭 드래그 삽입선 — 탭 사이 틈(2px)을 채우는 세로 막대 */
 .session-tab.drop-before::after,
 .session-tab.drop-after::after {
   content: '';
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: 3px;
+  bottom: 3px;
   width: 2px;
+  border-radius: 1px;
   background: var(--vscode-focusBorder);
   pointer-events: none;
 }
 .session-tab.drop-before::after {
-  left: -1px;
+  left: -2px;
 }
 .session-tab.drop-after::after {
-  right: -1px;
+  right: -2px;
 }
-.session-tab.active {
-  background: var(--vscode-tab-activeBackground);
-  color: var(--vscode-titleBar-activeForeground);
-  box-shadow: inset 0 2px 0 var(--vscode-tab-activeBorderTop);
+/* X — 자리를 차지하지 않고 오른쪽 끝에 겹친다. 래퍼가 투명→탭 배경 그라데이션으로 이름 끝을 가린다.
+   평소엔 투명, hover 때만 서서히 나타난다 — 활성 탭도 같다 (늘 보이면 이름 끝이 늘 가려진다, 사용자 지적 2026-11-18) */
+.session-close-wrap {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  padding: 0 3px 0 14px;
+  border-radius: 0 8px 8px 0;
+  background: linear-gradient(to right, transparent, var(--tab-bg) 12px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s;
+}
+.session-tab:hover .session-close-wrap {
+  opacity: 1;
 }
 /* 후행 셀렉터 — codicon.css 의 (0,2,0) 규칙이 display 를 덮는다 (창 제어 버튼과 같은 사유) */
 .session-tab .session-close {
-  margin-left: auto; /* min-width 로 생긴 여백에서 닫기는 오른쪽 끝 (Windows Terminal 동일) */
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px; /* 가로로 넓은 히트 영역 — 탭 밖 + 버튼(28x22)과 같은 크기로 맞춘다 */
-  height: 22px;
-  font-size: 15px;
-  border-radius: 4px;
+  width: 22px;
+  height: 20px;
+  font-size: 14px;
+  border-radius: 5px;
   cursor: pointer;
-  visibility: hidden;
+}
+.session-tab:hover .session-close {
+  pointer-events: auto;
+}
+.session-close:hover {
+  background: var(--vscode-toolbar-hoverBackground);
 }
 .session-rename {
   flex: 1;
@@ -478,39 +573,30 @@ function onTitleBarDown(e: MouseEvent): void {
   height: 20px;
   padding: 0 4px;
   border: 1px solid var(--vscode-focusBorder);
-  border-radius: 2px;
+  border-radius: 4px;
   background: var(--vscode-editor-background);
   color: var(--vscode-titleBar-activeForeground);
   font-size: 12px;
   outline: none;
 }
-.session-tab:hover .session-close,
-.session-tab.active .session-close {
-  visibility: visible;
-}
-/* 스피너가 있으면 스피너가 오른쪽 정렬 여백을 맡고 X 는 바로 그 옆 */
 .session-tab .session-loading {
   margin-left: auto;
+  padding-left: 6px;
   display: flex;
   align-items: center;
   font-size: 14px;
-}
-.session-tab .session-loading + .session-close {
-  margin-left: 0;
-}
-.session-close:hover {
-  background: var(--vscode-toolbar-hoverBackground);
 }
 .titlebar-tabs .session-add {
   align-self: center;
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 28px; /* 가로로 넓은 히트 영역 (닫기 버튼과 같은 방침) */
-  height: 22px;
-  margin-left: 8px; /* 마지막 탭과의 간격 */
+  flex-shrink: 0; /* 넘칠 때 줄어드는 쪽은 탭 목록(StripScroll) */
+  width: 28px; /* 가로로 넓은 히트 영역 */
+  height: 24px;
+  margin-left: 6px; /* 마지막 탭과의 간격 */
   font-size: 14px;
-  border-radius: 4px;
+  border-radius: 6px;
   cursor: pointer;
 }
 .session-add:hover {
@@ -519,6 +605,52 @@ function onTitleBarDown(e: MouseEvent): void {
 .session-add-menu {
   margin-left: 2px;
   font-size: 12px;
+}
+/* hover 카드 — body 로 Teleport (fixed) */
+.session-hovercard {
+  position: fixed;
+  z-index: 1000;
+  min-width: 240px;
+  max-width: min(520px, calc(100vw - 16px));
+  padding: 9px 14px 10px;
+  border: 1px solid var(--vscode-editorHoverWidget-border);
+  border-radius: 12px;
+  background: var(--vscode-editorHoverWidget-background);
+  color: var(--vscode-editorHoverWidget-foreground);
+  box-shadow: 0 6px 20px var(--vscode-widget-shadow);
+  pointer-events: none;
+  animation: session-hovercard-in 0.12s ease-out;
+}
+@keyframes session-hovercard-in {
+  from {
+    opacity: 0;
+    transform: translateY(-2px);
+  }
+}
+.session-hovercard-title {
+  font-size: 13px;
+  font-weight: 600;
+  word-break: break-all;
+}
+.session-hovercard-detail {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--vscode-descriptionForeground);
+}
+.session-hovercard-mode {
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--vscode-badge-background);
+  color: var(--vscode-badge-foreground);
+  font-size: 11px;
+}
+/* Minimal 은 기능이 줄어든 접속이라 눈에 띄게 */
+.session-hovercard-mode.minimal {
+  background: color-mix(in srgb, var(--vscode-charts-yellow) 25%, transparent);
+  color: var(--vscode-charts-yellow);
 }
 .titlebar-right {
   display: flex;
