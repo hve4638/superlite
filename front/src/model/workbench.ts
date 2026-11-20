@@ -4,7 +4,7 @@ import { ctx, viewOf } from './ctx';
 import { subWindow } from './window';
 
 /** 뷰릿 id — 내장 여섯 + 플러그인 사이드바(`plugin:<pluginId>/<id>`, ticket plugin-views 의 sidebar.register) */
-export type ViewletId = 'explorer' | 'search' | 'scm' | 'remote' | 'terminals' | 'plugins' | 'sshPasswords' | `plugin:${string}`;
+export type ViewletId = 'explorer' | 'search' | 'scm' | 'remote' | 'terminals' | 'plugins' | 'sshPasswords' | 'notifications' | `plugin:${string}`;
 /** 퀵인풋 모드 — 파일 퀵오픈 / 커맨드 팔레트 / 폴더 경로 입력 */
 export type QuickInputMode = 'files' | 'commands' | 'folder';
 

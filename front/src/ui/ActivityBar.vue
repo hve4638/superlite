@@ -9,6 +9,7 @@ import { openSettings } from '../model/editors';
 import { inApp } from '../model/window';
 import { pluginsEnabled } from '../model/plugin';
 import { moveSidebarItem, orderedSidebarItems } from '../model/pluginViews';
+import { notifyFeed } from '../model/notifyFeed';
 
 // 터미널 뷰 — 데몬이 tmux 방식(또는 tmux 를 못 써 plain 으로 대체 — 경고 배지)일 때만. Windows
 // (unsupported)와 attach 응답 전(unknown)·mock 은 아이콘 자체가 없다 (ticket term-list-reconnect)
@@ -203,6 +204,17 @@ watch(() => [pluginItems.value.length, pluginList.value] as const, () => {
       </div>
     </template>
     <div class="actions-bottom">
+      <!-- 알림 (ticket topmost-notify-window-usage) — 받은 알림 보관과 알림 상자 설정. 배지는 종 뷰를 보지 않는 동안 온 수 -->
+      <div
+        class="action-item"
+        :class="{ active: isActive('notifications') }"
+        title="Notifications"
+        @click="showViewlet('notifications', true)"
+      >
+        <div class="active-item-indicator" />
+        <span class="codicon codicon-bell" />
+        <span v-if="notifyFeed.unread" class="badge">{{ notifyFeed.unread > 99 ? '99+' : notifyFeed.unread }}</span>
+      </div>
       <!-- 저장한 ssh 비밀번호 (ticket ssh-password-store) — 저장은 앱만 한다 -->
       <div
         v-if="inApp"

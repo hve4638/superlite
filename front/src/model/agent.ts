@@ -34,6 +34,18 @@ const SHELLS = new Set(['bash', 'zsh', 'fish', 'sh', 'dash', 'ksh', 'tcsh', 'csh
 export type DotColor = 'yellow' | 'green' | 'red' | 'blue' | 'gray';
 export type DotSpec = { a: DotColor; b?: DotColor };
 
+export type AgentModule = ReturnType<typeof createAgentStatus>;
+/** 알림 상자 (ticket topmost-notify-window-usage) — 상태가 바뀌거나 카드를 보면 model/notifyFeed 가 받는다. 이 모듈이 그쪽(sessions 를
+ *  import 한다)을 import 하면 순환이라 부팅 때 건다. watching = 그 카드를 지금 보고 있다(창 포커스 + 보이는 카드) */
+export interface AgentNotices {
+  changed(m: AgentModule, tmuxId: string, status: AgentStatus, prev: AgentStatus | null, watching: boolean): void;
+  seen(tmuxId: string): void;
+}
+let notices: AgentNotices | null = null;
+export function setAgentNotices(n: AgentNotices): void {
+  notices = n;
+}
+
 /** 세션 하나의 에이전트 상태 모듈 — createTerminals 가 만든다. terminals.list 는 그 세션의 인스턴스 목록 */
 export function createAgentStatus(
   backend: ThinBackend,
@@ -47,12 +59,16 @@ export function createAgentStatus(
   const seen = reactive(new Set<string>());
   const self = {
     agents, stateOf, statusOf, noteOutput, noteBell, noteInput, reconcile, removeLegacyHooks,
-    dotOfTmux, dotOfInstance, dotOfTab, dotOfSession,
+    dotOfTmux, dotOfInstance, dotOfTab, dotOfSession, watchingTmux,
   };
 
   /** 이 모듈이 활성 세션의 것이고 창이 포커스돼 있으며 그 터미널이 지금 보이는가 — 바닥 신호(활동·벨) 판정 조건 */
   function watched(instId: number): boolean {
     return document.hasFocus() && isActiveSession() && visibleInstances().includes(instId);
+  }
+  /** 그 tmux 세션의 카드를 지금 보고 있는가 — 알림 상자가 sl notify 를 올릴지 정한다 */
+  function watchingTmux(tmuxId: string): boolean {
+    return instancesOf(tmuxId).some((i) => watched(i.id));
   }
   function isActiveSession(): boolean {
     try {
@@ -131,15 +147,17 @@ export function createAgentStatus(
   function apply(tmuxId: string, status: AgentStatus): void {
     const prev = agents.get(tmuxId) ?? null;
     agents.set(tmuxId, status);
+    const watching = instancesOf(tmuxId).some((i) => watched(i.id));
     if (status.state === 'idle') {
       if (prev?.state !== 'idle') {
-        if (instancesOf(tmuxId).some((i) => watched(i.id))) seen.add(tmuxId);
+        if (watching) seen.add(tmuxId);
         else seen.delete(tmuxId);
       }
     } else {
       seen.delete(tmuxId);
     }
     if (isActiveSession()) emitEvent({ kind: 'terminal.agent', tmuxId, status, prev });
+    notices?.changed(self, tmuxId, status, prev, watching);
   }
   function instancesOf(tmuxId: string): TerminalInstance[] {
     return terminals.list.filter((t) => t.tmux?.id === tmuxId);
@@ -191,7 +209,10 @@ export function createAgentStatus(
   function markSeen(inst: TerminalInstance): void {
     inst.activity = false;
     inst.bell = false;
-    if (inst.tmux) seen.add(inst.tmux.id);
+    if (inst.tmux) {
+      seen.add(inst.tmux.id);
+      notices?.seen(inst.tmux.id);
+    }
   }
   /** 보이는 터미널이 바뀌거나 창이 포커스를 받으면 그 터미널은 본 것 */
   function seenVisible(): void {

@@ -12,6 +12,7 @@ import { openMainLog, restartMain, setMainEnabled } from '../../model/pluginMain
 import { answerPluginEnv, envAsk } from '../../model/pluginEnv'
 import { checkSourceUpdates, installItem, loadMarket, lookupSources, lookupState, marketItems, marketList, searchHits, sourceById, sourceOf, sourceOp, switchVersion, updatePlugin, SearchHit, SourceItem } from '../../model/pluginSources'
 import { saveSettings } from '../../model/settings'
+import { COLOR_HEX } from '../../notify/shared'
 import { errText, notify } from '../../model/notifications'
 import { connection, failureLabel, stageLabel } from '../../model/watch'
 import { connectHost, forgetItem, openRecent, recentOf, refreshHosts, remote, RemoteHost, setHostExpanded, setHostState, setPaneOpen, togglePin } from '../../model/remote'

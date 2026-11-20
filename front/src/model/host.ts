@@ -9,6 +9,8 @@ import { daemonClean } from './daemon';
 import { requestDownload } from './downloads';
 import { credential, type CredentialGate, type CredentialRequest } from './gitauth';
 import { dismissNotification, errText, notify, notifyWithId } from './notifications';
+import { noticeFromShell } from './notifyFeed';
+import { NOTIFY_COLORS, type NotifyColor } from '../notify/shared';
 import { chat, LlmTruncatedJson } from './llm';
 import { schemaFromText } from './llmSchema';
 import type { LlmChatOptions, LlmMessage } from '../../../plugin-api';
@@ -165,17 +167,21 @@ async function handleRequest(
 // 나온다 (`superlite card` → card.* 한 줄씩, `superlite card send --help` → 그 항목). 문구는 영어 (좁은 터미널에서 접히지 않게
 // 하위 동사마다 한 줄 — 사용자 지적 2026-09-14)
 
+// notify: 토스트와 알림 상자(model/notifyFeed — 보낸 카드 이름이 붙는다). 색은 뜻 없는 이름이다 — 무엇에 어느 색을 쓸지는 보내는 쪽이 정한다
+// (사용자 결정 2026-11-21: 옛 --severity 는 없앴다, 토스트는 색과 무관하게 info 모양)
 registerVerb({
   name: 'notify',
-  help: 'Show a notification toast in the editor',
+  help: 'Show a notification as a toast and in the notification box',
   args: [
-    { name: 'severity', kind: 'option', value: 'info|warning|error' },
-    { name: 'message', kind: 'positional', variadic: true },
+    { name: 'color', kind: 'option', value: 'red|orange|yellow|green|blue|purple|gray', help: 'dot color in the notification box (default gray)' },
+    { name: 'message', kind: 'positional', variadic: true, required: true },
   ],
   run(a, v) {
-    const sevRaw = a.severity ?? v.raw.severity;
-    const sev = sevRaw === 'error' || sevRaw === 'warning' ? sevRaw : 'info';
-    notify(sev, Array.isArray(a.message) ? a.message.join(' ') : String(v.raw.message ?? ''));
+    const color = (a.color ?? 'gray') as NotifyColor;
+    if (!NOTIFY_COLORS.includes(color)) throw new Error(`unknown color: ${String(a.color)} (${NOTIFY_COLORS.join(', ')})`);
+    const message = (a.message as string[]).join(' ');
+    notify('info', message);
+    noticeFromShell(v.tab, v.ctx, v.tmux, color, message);
     return null;
   },
 });

@@ -36,7 +36,21 @@ export interface Settings {
   llm: { url: string; model: string };
   /** 상태 표시줄의 세션 머신 자원 막대 (ticket statusbar-overhaul) — 표시줄 우클릭 메뉴가 항목별로 켜고 끈다 */
   statusBar: { cpu: boolean; mem: boolean; disk: boolean };
+  /** 항상 위 알림 상자 (ticket topmost-notify-window-usage) — 사이드바 종 뷰가 바꾼다. enabled 를 끄면 상자를 감추고 보내지 않는다(종 뷰
+   *  보관은 그대로). show 는 상자에 올릴 알림 종류(에이전트 끝남·입력 대기·sl notify). dismissSeconds 가 0 이 아니면 그 시간 뒤 저절로
+   *  사라진다(카드를 보면 늘 사라진다). reshow 는 우클릭으로 숨긴 동안 새 알림이 오면 다시 띄울지. 모양은 opacity(%)·width(px)·density */
+  notifyWindow: {
+    enabled: boolean;
+    show: { done: boolean; input: boolean; notify: boolean };
+    dismissSeconds: number;
+    reshow: NotifyReshow;
+    hideInFullscreen: boolean;
+    opacity: number;
+    width: number;
+    density: 'compact' | 'normal' | 'roomy';
+  };
 }
+export type NotifyReshow = 'off' | 'input' | 'all';
 export type RestoreWindows = 'none' | 'one' | 'all';
 export type HtmlOpen = 'preview' | 'source';
 
@@ -50,6 +64,16 @@ export const DEFAULTS: Settings = {
   mainWindow: { afkMinutes: 30 },
   llm: { url: '', model: '' },
   statusBar: { cpu: true, mem: true, disk: true },
+  notifyWindow: {
+    enabled: true,
+    show: { done: true, input: true, notify: true },
+    dismissSeconds: 0,
+    reshow: 'input',
+    hideInFullscreen: false,
+    opacity: 80,
+    width: 280,
+    density: 'normal',
+  },
 };
 
 function cloneDefaults(): Settings {
@@ -104,6 +128,21 @@ export function applySettingsText(text: string): void {
   settings.mainWindow = { afkMinutes: typeof mw === 'number' && mw > 0 ? mw : d.mainWindow.afkMinutes };
   const lm = (raw as { llm?: { url?: unknown; model?: unknown } }).llm;
   settings.llm = { url: typeof lm?.url === 'string' ? lm.url : d.llm.url, model: typeof lm?.model === 'string' ? lm.model : d.llm.model };
+  const nw = (raw as { notifyWindow?: Record<string, unknown> }).notifyWindow ?? {};
+  const dn = d.notifyWindow;
+  const bool = (v: unknown, def: boolean): boolean => (typeof v === 'boolean' ? v : def);
+  const num = (v: unknown, def: number, min: number, max: number): number => (typeof v === 'number' && v >= min && v <= max ? v : def);
+  const ns = (nw.show ?? {}) as Record<string, unknown>;
+  settings.notifyWindow = {
+    enabled: bool(nw.enabled, dn.enabled),
+    show: { done: bool(ns.done, dn.show.done), input: bool(ns.input, dn.show.input), notify: bool(ns.notify, dn.show.notify) },
+    dismissSeconds: num(nw.dismissSeconds, dn.dismissSeconds, 0, 86400),
+    reshow: nw.reshow === 'off' || nw.reshow === 'input' || nw.reshow === 'all' ? nw.reshow : dn.reshow,
+    hideInFullscreen: bool(nw.hideInFullscreen, dn.hideInFullscreen),
+    opacity: num(nw.opacity, dn.opacity, 30, 100),
+    width: num(nw.width, dn.width, 200, 480),
+    density: nw.density === 'compact' || nw.density === 'normal' || nw.density === 'roomy' ? nw.density : dn.density,
+  };
 }
 
 /** 기본값과 다른 항목만 담은 JSON 원문 — 저장 형태 */

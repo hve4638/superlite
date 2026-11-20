@@ -62,11 +62,14 @@ fn initial_rect(app: &tauri::AppHandle) -> Option<(NotifyRect, f64)> {
     Some((rect, s))
 }
 
-/// 알림 창 열기 — 이미 있으면 활성화 없이 다시 보인다. 없으면 만든다(활성화하지 않는다)
+/// 알림 창 열기 — 없으면 만든다(활성화하지 않는다). 이미 있으면 reveal(기본 true)일 때 활성화 없이 다시 보인다 — 본 창 부팅은 false 로
+/// 불러 다른 창이 띄웠거나 사용자가 숨긴 창을 그대로 둔다. 전체 화면이라 숨긴 동안은 다시 보이지 않는다(끝나면 감시가 되살린다)
 #[tauri::command]
-pub async fn notify_window_open(app: tauri::AppHandle) -> Result<(), String> {
+pub async fn notify_window_open(app: tauri::AppHandle, reveal: Option<bool>) -> Result<(), String> {
     if let Some(w) = app.get_webview_window(LABEL) {
-        win::show_no_activate(&w);
+        if reveal != Some(false) && !FS_HIDDEN.load(Ordering::Relaxed) {
+            win::show_no_activate(&w);
+        }
         return Ok(());
     }
     let (rect, s) = initial_rect(&app).unwrap_or((NotifyRect { x: 100, y: 100, width: WIDTH as u32, height: HEIGHT as u32 }, 1.0));
@@ -150,6 +153,42 @@ pub async fn notify_window_menu(window: tauri::WebviewWindow) {
             std::thread::sleep(std::time::Duration::from_millis(300));
             IN_MENU.store(false, Ordering::Relaxed);
         });
+    });
+}
+
+/// 알림 창 감추기 — 종 뷰에서 끌 때. 닫지 않으므로 줄과 자리가 남는다
+#[tauri::command]
+pub async fn notify_window_hide(app: tauri::AppHandle) {
+    if let Some(w) = app.get_webview_window(LABEL) {
+        win::hide(&w);
+    }
+}
+
+/// 종 뷰 설정 "전체 화면일 때 숨김" — 켜져 있으면 1초마다 전체 화면 판정(SHQueryUserNotificationState)을 보고, 보이던 창을 숨겼다가
+/// 끝나면 되살린다. 사용자가 숨긴 창은 건드리지 않는다. 숨긴 창에서는 페이지 타이머가 느려지므로 Rust 스레드가 본다
+static FS_HIDE: AtomicBool = AtomicBool::new(false);
+static FS_HIDDEN: AtomicBool = AtomicBool::new(false);
+static FS_WATCH: AtomicBool = AtomicBool::new(false);
+
+#[tauri::command]
+pub async fn notify_window_fullscreen_hide(app: tauri::AppHandle, on: bool) {
+    FS_HIDE.store(on, Ordering::Relaxed);
+    if !on || FS_WATCH.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let Some(w) = app.get_webview_window(LABEL) else { continue };
+        let full = win::fullscreen();
+        if FS_HIDDEN.load(Ordering::Relaxed) {
+            if !full || !FS_HIDE.load(Ordering::Relaxed) {
+                FS_HIDDEN.store(false, Ordering::Relaxed);
+                win::show_no_activate(&w);
+            }
+        } else if full && FS_HIDE.load(Ordering::Relaxed) && w.is_visible().unwrap_or(false) {
+            FS_HIDDEN.store(true, Ordering::Relaxed);
+            win::hide(&w);
+        }
     });
 }
 
@@ -264,6 +303,13 @@ mod win {
         }
     }
 
+    /// 전체 화면 앱·프레젠테이션이 앞에 있는가 — Windows 가 자기 알림을 숨길 때 쓰는 판정. 2 전체 화면 앱(busy) 3 D3D 전체 화면
+    /// 4 프레젠테이션 7 스토어 앱 전체 화면
+    pub fn fullscreen() -> bool {
+        use windows::Win32::UI::Shell::SHQueryUserNotificationState;
+        matches!(unsafe { SHQueryUserNotificationState() }.map(|q| q.0).unwrap_or(0), 2 | 3 | 4 | 7)
+    }
+
     static NOTIFY_HWND: AtomicIsize = AtomicIsize::new(0);
     static LAST_FG: AtomicIsize = AtomicIsize::new(0);
     static HOOKED: AtomicBool = AtomicBool::new(false);
@@ -321,6 +367,9 @@ mod win {
 
 #[cfg(not(windows))]
 mod win {
+    pub fn fullscreen() -> bool {
+        false
+    }
     pub fn watch_foreground(_: &tauri::WebviewWindow) {}
     pub fn context_menu(_: &tauri::WebviewWindow) -> bool {
         true

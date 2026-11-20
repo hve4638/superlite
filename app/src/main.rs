@@ -3022,6 +3022,8 @@ fn main() {
             linked::open_externally,
             linked::readonly_file,
             notify_win::notify_window_open,
+            notify_win::notify_window_hide,
+            notify_win::notify_window_fullscreen_hide,
             notify_win::notify_window_menu,
             notify_win::notify_window_drag_start,
             notify_win::notify_window_drag_move,

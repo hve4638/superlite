@@ -30,6 +30,8 @@ export type Tauri = {
       options?: { target: string },
     ) => Promise<() => void>;
     emitTo: (target: string, name: string, payload?: unknown) => Promise<void>;
+    /** 모든 창에 — target 없이 listen 한 쪽이 받는다 */
+    emit: (name: string, payload?: unknown) => Promise<void>;
   };
   window: { getCurrentWindow(): TauriWindow };
 };

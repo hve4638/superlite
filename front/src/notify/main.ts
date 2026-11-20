@@ -2,10 +2,11 @@
  * 항상 위 알림 창 페이지 (ticket topmost-notify-window) — 상자(notify/box)를 창 전체로 쓴다. Vue 없이 DOM 만 쓴다.
  * 항목은 ITEM_EVENT 로 받는다. 끌기 = 포인터를 따라 notify_window_drag_*, 우클릭 = Windows 메뉴의 "숨기기"(notify_window_menu),
  * 가기 = 출처 창에 GO_EVENT + 그 창을 앞으로(notify_window_go). 창 크기는 상자에 맞춘다(notify_window_fit).
+ * 지우기는 DROP_EVENT, 모양은 LOOK_EVENT 로 받는다 — 뜨자마자 READY_EVENT 를 본 창들에 내 모양을 받는다.
  */
 import { tauri } from '../model/tauri';
 import { mountNotifyBox } from './box';
-import { GO_EVENT, ITEM_EVENT, type NotifyItem } from './shared';
+import { DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, READY_EVENT, type NotifyDrop, type NotifyItem, type NotifyLook } from './shared';
 
 const invoke = (cmd: string, args?: Record<string, unknown>): Promise<unknown> =>
   tauri ? tauri.core.invoke(cmd, args) : Promise.resolve(null);
@@ -18,7 +19,7 @@ window.addEventListener('unhandledrejection', (e) => log(`notify rejection: ${St
 const root = document.getElementById('root')!;
 // 끌기는 직접 한다 — OS 끌기(startDragging)는 끄는 동안 웹뷰에 포커스를 줘 창이 앞으로 온다 (실기 2026-11-18).
 // 움직일 때마다 Rust 가 실제 커서 자리로 창을 옮긴다 — 브라우저 좌표 × 배율로 계산하면 배율이 다른 모니터로 넘어갈 때 잡은 자리가 어긋난다
-const add = mountNotifyBox(root, {
+const box = mountNotifyBox(root, {
   dragStart: () => void invoke('notify_window_drag_start'),
   dragMove: () => void invoke('notify_window_drag_move'),
   dragEnd: () => void invoke('notify_window_drag_end'),
@@ -40,5 +41,10 @@ new ResizeObserver(() => {
 }).observe(root);
 
 if (tauri) {
-  void tauri.event.listen(ITEM_EVENT, (e) => add(e.payload as NotifyItem), { target: tauri.window.getCurrentWindow().label });
+  const target = { target: tauri.window.getCurrentWindow().label };
+  void Promise.all([
+    tauri.event.listen(ITEM_EVENT, (e) => box.add(e.payload as NotifyItem), target),
+    tauri.event.listen(DROP_EVENT, (e) => box.drop(e.payload as NotifyDrop), target),
+    tauri.event.listen(LOOK_EVENT, (e) => box.look(e.payload as NotifyLook), target),
+  ]).then(() => tauri?.event.emit(READY_EVENT));
 }

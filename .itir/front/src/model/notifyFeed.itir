@@ -1,0 +1,38 @@
+import { reactive, watch } from '@vue/reactivity'
+import { AgentStatus } from '../backend/types'
+import { setAgentNotices, AgentModule } from './agent'
+import { cardLabel, Tab } from './editors'
+import { activateSession, sessionCtxOf, sessions, SessionTab } from './sessions'
+import { settings, saveSettings, Settings } from './settings'
+import { SessionCtx } from './session'
+import { workbench, sideBarShown } from './workbench'
+import { dropFromNotifyWindow, forwardToNotifyWindow, hideNotifyWindow, notifyOverlay, setNotifyFullscreenHide, setNotifyLook, showNotifyWindow } from './notifyWindow'
+import { tauri } from './tauri'
+import { NotifyColor } from '../notify/shared'
+
+role: 알림 상자에 무엇을 올리는가 (ticket topmost-notify-window-usage) — 에이전트 끝남(running → idle, 초록)·입력 대기(needsInput, 노랑, 메시지는 훅의 message)·`sl notify`(색은 보내는 쪽). 받은 알림은 모두 이 창의 보관 목록(사이드바 종 뷰, 메모리에만, 최대 200)에 쌓이고, settings.notifyWindow 가 허락하면(enabled·종류별 show) 상자(model/notifyWindow)에도 오른다. 줄 제목은 보낸 카드 이름(카드 label → 사이드바 목록 이름 → tmux 이름 → 세션 이름). 그 카드를 지금 보고 있으면(창 포커스 + 보이는 카드) 상자에 올리지 않는다. 그 카드를 보면(agent markSeen) 그 카드의 줄이 상자에서 사라지고, dismissSeconds 가 있으면 그 시간 뒤에도 사라진다. 같은 카드의 에이전트 상태는 key agent:<tmuxId> 한 줄 — 여러 창이 같은 카드를 보내도 덮어쓴다, 다시 running 이 되면 지운다. 부팅·재접속 때 처음 받는 상태(prev 없음)는 올리지 않는다. reshow 가 맞으면(input 은 입력 대기만, all 은 모두) 숨긴 상자를 다시 띄운다. 가기 = 그 세션 탭 + 그 카드로(activateSession + focusTerminalTab). 보관 항목의 seen(종 뷰에서 흐리게) — 가기를 눌렀거나 그 카드를 봤거나 처음부터 보고 있던 것. 상자에서 휠 클릭으로 지웠거나 시간이 지나 사라진 것은 seen 이 아니다 (사용자 지시 2026-11-21)
+
+export type NoticeKind
+export type Notice
+export val notifyFeed
+export fn noticeFromShell(tab, ctx, tmux, color, message) {
+  role: `sl notify` — 요청자 카드(tmux)가 있으면 그 카드 이름·가기로, 없으면 세션 이름·세션 탭으로
+}
+export fn markNoticesRead() {
+  role: 종 뷰를 보면 unread(액티비티 바 배지)를 0 으로
+}
+export fn clearNotices() {
+  role: 보관 목록 비우기 (종 뷰 제목 줄)
+}
+export fn clearSeenNotices() {
+  role: 본 알림만 보관 목록에서 지운다 (종 뷰 제목 줄)
+}
+export fn removeNotice(id) {
+  role: 보관 목록에서 한 줄 지우기
+}
+export fn setNotifySetting(key, value) {
+  role: 종 뷰의 설정 한 칸 — settings.notifyWindow 를 바꾸고 saveSettings. enabled 는 상자를 바로 보이거나 감춘다
+}
+export fn initNotifyFeed() {
+  role: 부팅 때 한 번, 설정이 도착한 뒤(main.ts) — agent 에 setAgentNotices, 모양·전체 화면 설정을 지켜 상자에 보내고, 종 뷰가 보이면 읽음. enabled 면 상자를 띄운다 — 앱은 notify_window_open(reveal false: 이미 있는 창은 그대로)
+}

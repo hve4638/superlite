@@ -19,11 +19,15 @@ import { loadSettings } from './model/settings';
 import { loadPlugins } from './model/plugin';
 import { setupMemos } from './model/memo';
 import { setupNotifyWindow } from './model/notifyWindow';
+import { initNotifyFeed } from './model/notifyFeed';
 
 setupCommands();
 // 사용자 설정(ticket user-settings) — 도착 전까지는 코드 기본값으로 동작한다
-// 플러그인(ticket plugin-core)은 설정(끈 목록·개발 폴더)이 도착한 뒤 로드한다
-void loadSettings().then(loadPlugins);
+// 플러그인(ticket plugin-core)과 알림 상자(ticket topmost-notify-window-usage — 켜기·모양)는 설정이 도착한 뒤
+void loadSettings().then(() => {
+  initNotifyFeed();
+  return loadPlugins();
+});
 installKeybindings(window);
 initOsDrop();
 initSessions();

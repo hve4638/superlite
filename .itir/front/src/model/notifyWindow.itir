@@ -1,22 +1,36 @@
 import { reactive } from '@vue/reactivity'
 import { tauri } from './tauri'
-import { GO_EVENT, ITEM_EVENT, NOTIFY_LABEL, NotifyItem, NotifyKind } from '../notify/shared'
+import { NotifyBox } from '../notify/box'
+import { DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT, NotifyDrop, NotifyItem, NotifyLook } from '../notify/shared'
 
-role: 알림 상자의 본 창 쪽 (ticket topmost-notify-window) — 다른 모듈이 항목을 보내는 함수 하나(forwardToNotifyWindow), 상자 띄우기(팔레트 'View: Show Notification Window'), "가기" 를 받아 보낼 때 맡긴 동작을 이 창에서 돌린다. 앱은 항상 위 알림 창(label notify)에 Tauri 이벤트로 보내고, 웹은 따로 창을 띄울 수 없어 같은 상자를 본 창 안 겹침 층(ui/NotifyOverlay)에 그린다. 무엇을 보낼지는 정하지 않는다 (ticket topmost-notify-window-usage).
+role: 알림 상자의 본 창 쪽 (ticket topmost-notify-window) — 다른 모듈이 항목을 보내는 함수 하나(forwardToNotifyWindow), 상자 띄우기(팔레트 'View: Show Notification Window'), "가기" 를 받아 보낼 때 맡긴 동작을 이 창에서 돌린다. 앱은 항상 위 알림 창(label notify)에 Tauri 이벤트로 보내고, 웹은 따로 창을 띄울 수 없어 같은 상자를 본 창 안 겹침 층(ui/NotifyOverlay)에 그린다. 무엇을 보낼지는 model/notifyFeed 가 정한다 (ticket topmost-notify-window-usage).
 
 export val notifyOverlay
-export fn attachNotifyOverlay(add) {
-  role: 웹 겹침 층이 상자를 그린 뒤 그 상자에 항목을 더하는 함수를 건다 (그 전의 항목은 버린다)
+export fn attachNotifyOverlay(box) {
+  role: 웹 겹침 층이 상자를 그린 뒤 그 상자를 건다 (그 전의 항목은 버린다), 지금 모양을 바로 준다
 }
-export fn forwardToNotifyWindow(kind, title, message, go) {
-  role: 알림 상자에 항목 하나 — 앱은 emitTo 'notify'(알림 창이 없으면 아무 일도 없다), 웹은 겹침 층(숨긴 동안에도 쌓는다). go 가 있으면 가기 체크가 붙고 그 동작을 id 로 기억한다(최근 64개)
+export type NotifySend
+export fn forwardToNotifyWindow(send) {
+  role: 알림 상자에 항목 하나(색·제목·메시지·card·key·ttl·go) — 앱은 emitTo 'notify'(알림 창이 없으면 아무 일도 없다), 웹은 겹침 층(숨긴 동안에도 쌓는다). go 가 있으면 가기 체크가 붙고 그 동작을 id 로 기억한다(최근 64개)
+}
+export fn dropFromNotifyWindow(d) {
+  role: 상자에서 카드의 줄 전부 또는 key 의 줄을 지운다 — 앱은 DROP_EVENT, 웹은 겹침 층
+}
+export fn setNotifyLook(l) {
+  role: 상자 모양 — 앱은 LOOK_EVENT(알림 창이 나중에 뜨면 READY_EVENT 에 다시 보낸다), 웹은 겹침 층
 }
 export fn showNotifyWindow() {
   role: 알림 상자 띄우기 — 앱은 notify_window_open(없으면 만들고 숨겼으면 다시 보인다, 포커스는 옮기지 않는다), 웹은 notifyOverlay.shown
+}
+export fn hideNotifyWindow() {
+  role: 알림 상자 감추기 — 앱은 notify_window_hide(창을 닫지 않는다), 웹은 notifyOverlay.shown false
+}
+export fn setNotifyFullscreenHide(on) {
+  role: 전체 화면 앱이 앞에 있는 동안 숨기기 — 앱만 notify_window_fullscreen_hide (웹은 무동작)
 }
 export fn runNotifyGo(id) {
   role: 가기 — 보낼 때 맡긴 동작을 돌린다 (앱은 GO_EVENT, 웹은 겹침 층이 부른다)
 }
 export fn setupNotifyWindow() {
-  role: 앱에서 이 창 label 로 GO_EVENT 리스너 등록 — main.ts 부팅 때 한 번
+  role: 앱에서 이 창 label 로 GO_EVENT 리스너, READY_EVENT 에 지금 모양을 알림 창에 보내는 리스너 등록 — main.ts 부팅 때 한 번
 }

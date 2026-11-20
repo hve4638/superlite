@@ -6,6 +6,8 @@ import { envAsk } from '../model/pluginEnv';
 import { runSearch, clearSearch, collapseAllResults } from '../model/search';
 import { refreshHosts } from '../model/remote';
 import { refreshSshPasswords } from '../model/sshPasswords';
+import { clearNotices, clearSeenNotices } from '../model/notifyFeed';
+import { showNotifyWindow } from '../model/notifyWindow';
 import { collapseAll } from '../model/files';
 import { refreshExplorer } from '../model/watch';
 import { activeSessionEmpty } from '../model/sessions';
@@ -22,6 +24,7 @@ import RemoteView from './views/RemoteView.vue';
 import TerminalsView from './views/TerminalsView.vue';
 import PluginsView from './views/PluginsView.vue';
 import SshPasswordsView from './views/SshPasswordsView.vue';
+import NotificationsView from './views/NotificationsView.vue';
 import PluginView from './editor/PluginView.vue';
 import { sidebarEntry } from '../model/pluginViews';
 
@@ -33,6 +36,7 @@ const TITLES: Record<string, string> = {
   terminals: 'Terminals',
   plugins: 'Plugins',
   sshPasswords: 'Saved SSH Passwords',
+  notifications: 'Notifications',
 };
 
 // 플러그인 사이드바 뷰릿 (api.sidebar.register, ticket plugin-views) — 그 플러그인의 뷰를 PluginView 슬롯(where sidebar)에 띄운다.
@@ -46,6 +50,7 @@ const view = computed(() => {
     case 'terminals': return TerminalsView;
     case 'plugins': return PluginsView;
     case 'sshPasswords': return SshPasswordsView;
+    case 'notifications': return NotificationsView;
     default: return ExplorerView;
   }
 });
@@ -85,6 +90,11 @@ const ACTIONS: Record<string, { icon: string; label: string; run: () => void }[]
   ],
   sshPasswords: [
     { icon: 'codicon-refresh', label: 'Refresh', run: () => void refreshSshPasswords() },
+  ],
+  notifications: [
+    { icon: 'codicon-eye', label: 'Show Notification Box', run: showNotifyWindow },
+    { icon: 'codicon-check-all', label: 'Clear Seen Notifications', run: clearSeenNotices },
+    { icon: 'codicon-clear-all', label: 'Clear All Notifications', run: clearNotices },
   ],
   plugins: [
     { icon: 'codicon-refresh', label: 'Reload Plugins', run: () => { void loadMarket(true); void loadPlugins(); } }, // 목록도 캐시를 건너뛰고 새로 읽는다
