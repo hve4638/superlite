@@ -487,6 +487,7 @@ function onTitleBarDown(e: MouseEvent): void {
 .session-tab {
   --tab-bg: var(--titlebar-bg);
   position: relative;
+  z-index: 0; /* 쌓임 맥락 — 아래 ::before 히트 띠를 탭 내용(상태 점 툴팁·이름 입력) 밑에 깐다 */
   flex-shrink: 0;
   display: flex;
   align-items: center;
@@ -500,6 +501,17 @@ function onTitleBarDown(e: MouseEvent): void {
   color: var(--vscode-titleBar-inactiveForeground);
   background: var(--tab-bg);
   transition: --tab-bg 0.12s, color 0.12s;
+}
+/* 보이지 않는 히트 띠 — hover·클릭 범위를 알약 위아래로 제목 줄 전체 높이까지 늘린다 (ticket session-tab-hit-area, 사용자 선택 2026-11-21).
+   -3.5px = (제목 줄 안쪽 34px − 탭 27px) / 2. 그 자리의 창 끌기 영역은 탭이 받는다 — 끌기는 탭 사이 틈·아이콘·빈 곳에 남는다 */
+.session-tab::before {
+  content: '';
+  position: absolute;
+  top: -3.5px;
+  bottom: -3.5px;
+  left: 0;
+  right: 0;
+  z-index: -1;
 }
 .session-tab:hover {
   --tab-bg: color-mix(in srgb, var(--vscode-titleBar-activeForeground) 6%, var(--titlebar-bg));
