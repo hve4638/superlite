@@ -11,6 +11,7 @@
 import type { PluginVerbs, VerbArg, VerbArgs, VerbContext, VerbDef } from '../../../plugin-api';
 import { inScope, instanceKey, machineOf, onPluginDeactivate, plugins, type PluginRecord } from './plugin';
 import { wakePlugins } from './pluginBus';
+import { gate } from './requestGate';
 import type { SessionCtx } from './session';
 import { activeSessionCtx, sessions, type SessionTab } from './sessions';
 
@@ -27,6 +28,12 @@ export interface BuiltinVerbDef extends Omit<VerbDef, 'run'> {
   /** 사용법 목록(--help·그룹 사용법)에서 뺀다 — `<동사> --help` 로 직접 물으면 보인다. 데몬 표 verbs.json 의 hidden 과 같아야 한다
    *  (front/test/builtinVerbTable.test.ts) */
   hidden?: boolean;
+  /** 허용 판정 대상 (ticket front-request-gate) — dispatch 가 run 앞에서 model/requestGate 의 gate 를 거친다: 요청이 온 자리와
+   *  request-rules.json 의 규칙으로 allow·ask·deny. 사용자의 자격 증명·요금을 쓰는 동사에 건다 */
+  gated?: boolean;
+  /** 표준 입력을 원하는가 (와이어 v55) — true 인데 심이 아직 넘기지 않았으면 dispatch 가 `{$stdin: true}` 를 돌려주고 심이 읽어 다시
+   *  보낸다. 판정(gated)보다 앞이다 — 그래야 같은 요청을 두 번 묻지 않는다 */
+  stdin?(args: VerbArgs, raw: Record<string, unknown>): boolean;
   run(args: VerbArgs, ctx: VerbCtx): unknown | Promise<unknown>;
 }
 
@@ -134,6 +141,13 @@ export async function dispatch(tab: SessionTab, ctx: SessionCtx, method: string,
   const dash = rest.indexOf('--');
   if ((dash === -1 ? rest : rest.slice(0, dash)).includes('--help')) return helpOf(entry);
   const parsed = parseArgs(entry, rest);
+  if (entry.stdin !== undefined) {
+    if (!('stdin' in p)) throw new Error(`this superlite CLI is too old for ${entry.name} — update the CLI next to the daemon`);
+    if (typeof p.stdin !== 'string' && entry.stdin(parsed, p)) return { $stdin: true };
+  }
+  // 허용 판정 (ticket front-request-gate) — 모든 판정 대상 동사가 거치는 공통 단계. 해석한 인자가 여기 있으므로 동사별로 인자를 보는
+  // 판정도 이 자리에 더한다 (사용자 결정 2026-11-16: 자리만 만든다)
+  if (entry.gated) await gate(ctx, entry.name, rest, p.caller);
   return entry.run(parsed, {
     tab,
     ctx,

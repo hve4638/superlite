@@ -1,0 +1,35 @@
+import { confirm } from './dialog'
+import { backendApiUrl } from './host'
+import { errText, notify } from './notifications'
+import { machineOf } from './plugin'
+import { SessionCtx } from './session'
+import { askText, DEFAULT_RULES, judge, parseRules, withRule, Caller, Place, RequestRule } from './requestRules'
+
+role: 창 요청의 허용 판정 (ticket front-request-gate, 와이어 v56) — 원격의 프로그램이 `sl <동사>` 로 창에 맡기는 요청 가운데 판정 대상 동사(registerVerb 의 gated — 지금은 llm)를 실행 전에 가린다. 사용자의 자격 증명은 이 PC 에만 있어 허용 여부를 정할 수 있는 곳이 창뿐이다. 규칙의 원본은 이 PC 설정 폴더의 request-rules.json (relay /request-rules) 이고 판정마다 새로 읽는다 — 창이 여럿이어도 다른 창이 더한 규칙을 바로 보고 기억해 둔 사본이 없다. 자리는 데몬이 조사한 caller 로만 정한다 (심이 적어 보낸 tty·tmux 는 쓰지 않는다): term 은 그 터미널을 띄운 .slview 파일(터미널 칸·trigger 실행), tmux 는 보존 터미널 card(id + 생성 시각), 그 밖(Windows·macOS 의 데몬, 터미널 밖 프로세스, slcode card)은 위치를 모르는 요청. 프로세스 사슬은 ask 창의 표시용이고 규칙의 기준이 아니다. open·notify·card 와 플러그인 동사는 판정 대상이 아니다 (사용자 결정 2026-11-16)
+
+// 진행 중인 ask 의 줄 — ask 창은 한 번에 하나 (웹의 확인 창은 겹치면 뒤의 것이 바로 cancel)
+val asking
+// 규칙을 더한 뒤 훅 — configfiles 가 열린 원문 탭을 맞춘다
+val onSaved
+
+fn readText() -> text {
+  role: GET /request-rules — relay 가 닿지 않는 창(mock)은 빈 원문
+}
+fn currentRules() -> rules {
+  role: 지금의 규칙 — 읽지 못하거나 원문이 틀리면 경고 알림 뒤 기본 규칙(전부 ask): 허용 쪽으로도 말없는 거부 쪽으로도 실패하지 않는다
+}
+export fn setRulesSaved(fn) {
+  role: 규칙을 더한 뒤 훅 등록 (settings 의 setSettingsSaved 와 같은 방식)
+}
+fn addRule(rule) {
+  role: 원문을 새로 읽어 withRule 로 맨 위에 더하고 PUT, 훅 호출
+}
+fn placeOf(ctx, caller?) -> Place {
+  role: caller → 자리 — term 은 ctx.slviews.fileOfTerm, tmux 는 터미널 목록의 그 세션(없으면 목록을 한 번 새로 읽는다)의 id·생성 시각·이름. 목록 행에 service 선언이 있는 세션(slcode card 등 서비스)은 card 로 치지 않는다
+}
+fn callerOf(v) -> Caller? {
+  role: params.caller 원본 검증
+}
+export fn gate(ctx, verb, argv, rawCaller) {
+  role: 판정 대상 동사의 실행 직전에 verbs.dispatch 가 부른다 — allow 면 돌아오고 deny 면 throw (요청자에게 에러). ask 면 차례를 기다린 뒤(앞의 답이 규칙을 더했으면 다시 대조해 묻지 않는다) 다른 확인 창이 떠 있으면 닫힐 때까지 기다리고 confirm: Allow Once / Always Allow This File·Card(자리를 알 때만 — 규칙을 맨 위에 더한다, 저장 실패여도 이번은 허용) / Deny, 기본 버튼은 Deny(defaultCancel — 원격이 고른 시점에 뜨는 창이다). 묻는 동안 요청자는 기다린다
+}

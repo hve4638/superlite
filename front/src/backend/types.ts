@@ -767,6 +767,9 @@ export interface ThinBackend {
    * 세션은 요청자가 없다). 데몬은 method·params 를 해석하지 않는다 — 어떤 요청이 있는지는
    * 구독자의 몫. cb 의 반환값이 요청자에게 result 로, throw 는 error 로 돌아간다 (왕복).
    * 구독이 없으면 구현체가 에러로 답한다.
+   * 데몬은 params 에 요청자의 자리를 싣는다: tmux(와이어 v23 — 심이 적어 보낸 tty 의 tmux 세션 id)와 caller(와이어 v56, ticket
+   * front-request-gate — {term, tmux, processes: [{pid, name, cmdline}]} 또는 null). caller 는 데몬이 접속 프로세스의 pid 에서
+   * 직접 조사한 값이라 허용 판정(model/requestGate)은 이것만 쓴다. Linux 의 데몬만 조사한다
    */
   onRequest?(cb: (method: string, params: unknown) => Promise<unknown>): void;
   /** 연결·핸들 정리 (세션 닫기·창 회수). 옵셔널 — WsBackend(소켓 닫기)·MockBackend(타이머)만, empty 는 없다 */

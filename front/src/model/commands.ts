@@ -15,7 +15,7 @@ import {
   toggleTerminal,
 } from './terminal';
 import { removeLegacyAgentHooks } from './agent';
-import { openSettingsJson, openSshConfig, openTmuxConf } from './configfiles';
+import { openRequestRules, openSettingsJson, openSshConfig, openTmuxConf } from './configfiles';
 import { showAllDownloads } from './downloads';
 import { refreshScm } from './scm';
 import { activeSessionEmpty, cycleSession, sessionsEnabled } from './sessions';
@@ -28,6 +28,7 @@ import { ctx } from './ctx';
 import { closeTabOrDeck } from './decks';
 import { notify } from './notifications';
 import { toggleMemos } from './memo';
+import { showNotifyWindow } from './notifyWindow';
 
 export interface Command {
   id: string;
@@ -160,6 +161,8 @@ export function setupCommands(): void {
   register({ id: 'preferences.openSettings', title: 'Preferences: Open Settings', run: () => openSettings() });
   register({ id: 'downloads.showAll', title: 'Downloads: Show All Downloads', run: () => showAllDownloads() });
   register({ id: 'preferences.openSettingsJson', title: 'Preferences: Open Settings (JSON)', run: () => openSettingsJson() });
+  // 창 요청의 허용 규칙 (ticket front-request-gate) — 원격의 `sl llm` 등을 어느 파일·card 에 허용할지의 목록 원문
+  register({ id: 'preferences.openRequestRules', title: 'Preferences: Open Request Rules (JSON)', run: () => openRequestRules() });
   register({
     id: 'workbench.action.showCommands',
     title: 'Show All Commands',
@@ -451,6 +454,8 @@ export function setupCommands(): void {
       run: openFolderDialog,
     });
   }
+  // 알림 상자 (ticket topmost-notify-window) — 우클릭 "숨기기" 로 감춘 상자를 다시 띄우는 길. 앱은 항상 위 알림 창, 웹은 본 창 안 겹침 층
+  register({ id: 'view.showNotificationWindow', title: 'View: Show Notification Window', run: showNotifyWindow });
 
   // 키 배정(사용자 확정): Ctrl+Tab = 워크스페이스 안 에디터 탭 넘기기, Ctrl+Shift+Tab =
   // 세션 탭 순환. 브라우저에서는 둘 다 예약키라 앱 전용이고 (Ctrl+PageUp/Down 이 겸용 대안),

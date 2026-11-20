@@ -1,0 +1,11 @@
+role: LLM 구조화된 출력의 스키마 (ticket llm-output-options, 사용자 결정 2026-11-20) — sl llm --schema 와 api.llm.experiment.chat 의 schema 를 공급자에게 보낼 JSON Schema 로. 글이 올바른 JSON 이면 정식 JSON Schema, 아니면 TypeScript 타입 표기 일부(string·number·boolean·integer·T[]·{…}·"a" | "b"·k?: T, 칸 구분은 , ; 줄바꿈, 칸 이름은 식별자 또는 따옴표 글). 칸 설명은 칸의 종류 뒤 같은 줄 주석(// 또는 /* */)만 — 다른 자리의 주석은 오류. JSON 짧은 표기·llm 간결 문법은 받지 않는다. 보내기 전에 strict 규칙을 채운다: 모든 객체에 additionalProperties:false(사용자가 적은 값은 둔다), required 는 모든 칸, k? 와 정식 JSON Schema 의 required 에 없던 칸은 null 도 받는 필수 칸(enum 이면 값 목록에도 null, 종류 없는 노드는 anyOf 로, 사용자 결정 2026-11-20). 순수 함수 (Node 테스트 front/test/llmSchema.test.ts)
+
+export fn schemaFromText(text) -> Schema {
+  role: 앞의 BOM 을 떼고 JSON 이면 strictSchema, 아니면 parseTypeNotation. JSON 이 아닌데 따옴표 친 "type"·"properties"·"$schema" 칸이 있으면(끝 쉼표·주석이 든 JSON Schema) TypeScript 표기로 풀지 않고 JSON 오류
+}
+export fn strictSchema(schema) -> Schema {
+  role: 정식 JSON Schema 객체(아니면 오류) 의 사본에 strict 규칙을 채운다 — properties·$defs·definitions·items·anyOf·oneOf·allOf·prefixItems 를 따라 내려간다. 판(draft)은 검사하지 않는다
+}
+export fn parseTypeNotation(text) -> Schema {
+  role: TypeScript 표기 → strict 규칙을 채운 JSON Schema. 맨 바깥은 { … } (OpenAI 가 최상위 객체만 받는다). 문법 오류는 위치를 담은 Error — 한 줄이면 (column C), 여러 줄이면 (line L, column C). 호출자가 --schema: 같은 머리를 붙인다
+}

@@ -229,6 +229,32 @@ pub fn write_settings(content: &str) -> Result<(), String> {
     std::fs::write(&p, content).map_err(|e| format!("{}: {e}", p.display()))
 }
 
+// ---- 창 요청의 허용 규칙 (ticket front-request-gate) — `config_dir()/request-rules.json`. 원격의 `sl <동사>` 요청을 창이 가리는
+// 규칙 목록이고 사용자 PC 에만 둔다 (사용자 결정 2026-11-17 — settings.json 과 섞지 않는다: 창이 줄을 더하는 기록에 가깝다).
+// settings 와 같이 relay 는 파일 IO 만 하고 형식·기본값은 프론트 model/requestGate 몫
+
+pub fn request_rules_path() -> Option<PathBuf> {
+    superlite_common::config_dir().map(|d| d.join("request-rules.json"))
+}
+
+/// 없으면 빈 문자열 (기본 규칙 = 프론트 코드), 그 외 읽기 실패는 오류
+pub fn read_request_rules() -> Result<String, String> {
+    let p = request_rules_path().ok_or("설정 폴더 없음")?;
+    match std::fs::read_to_string(&p) {
+        Ok(s) => Ok(s),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(format!("{}: {e}", p.display())),
+    }
+}
+
+/// 통째 교체 — 설정 폴더가 없으면 만든다
+pub fn write_request_rules(content: &str) -> Result<(), String> {
+    let p = request_rules_path().ok_or("설정 폴더 없음")?;
+    let dir = p.parent().unwrap();
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    std::fs::write(&p, content).map_err(|e| format!("{}: {e}", p.display()))
+}
+
 // ---- 플러그인 (ticket plugin-core) — `config_dir()/plugins/<폴더>/` 마다 plugin.json + main.js. relay 는 목록(매니페스트
 // 원문·mtime)과 파일 서빙, 플러그인별 storage 파일 IO 만 하고 내용은 해석하지 않는다 (로더·매니페스트 검증은 프론트
 // model/plugin). 개발 폴더는 프론트가 settings 에서 읽어 절대 경로로 넘긴다 — 폴더 하나가 플러그인 하나(plugin.json 보유)

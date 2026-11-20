@@ -1,0 +1,30 @@
+role: 창 요청의 허용 규칙 (ticket front-request-gate) — request-rules.json 의 형식과 대조, 순수 함수만 (Node 로 검증 — front/test/requestRules.test.ts). 규칙은 방화벽 식: 위에서부터 보고 처음 맞는 규칙의 action(allow·ask·deny), 맞는 규칙이 없으면 deny, 기본은 맨 아래의 "모든 동사 ask" 한 줄 (사용자 결정 2026-11-16). 디스크 형식 {rules: [{verb, machine?, slview?, card?, created?, action}]} 은 사용자 확정 2026-11-17 — 바꾸면 사용자 파일이 깨진다. 읽기·쓰기·ask 창은 requestGate
+
+// 'allow' | 'ask' | 'deny'
+export type RuleAction
+// 규칙 한 줄 — verb(`*` 는 판정 대상 전부)·machine?('' 이 PC, 원격은 ssh 접속 이름)·slview?(그 머신의 절대 경로)·card?+created?(보존 터미널 card 의 tmux 세션 id 와 생성 시각 — id 가 다시 쓰여도 다른 card 가 물려받지 않게 둘을 함께 대조)·action. slview·card 가 없으면 모든 자리
+export type RequestRule
+// 데몬이 조사한 요청자 (와이어 v56 request params.caller) — term(plain 터미널 id)·tmux(세션 id)·processes[{pid, name, cmdline}], 조사 못 하면 null
+export type Caller
+// 요청이 온 자리 — machine, slview 또는 card+created(+cardName 표시용). 둘 다 없으면 위치를 모르는 요청
+export type Place
+// 기본 규칙 — 모든 동사 ask 한 줄
+export val DEFAULT_RULES
+// 파일이 없을 때 원문 탭이 보이는 내용
+export val DEFAULT_RULES_TEXT
+
+export fn judge(rules, verb, place) -> RuleAction {
+  role: 위에서부터 처음 맞는 규칙의 action — 없으면 deny. 규칙의 machine·slview·card(+created)는 적힌 것만 대조한다
+}
+fn ruleOf(v) -> RequestRule? {
+  role: 원문의 한 줄 검증 — verb·action 필수, 선택 칸의 타입, card 와 created 는 함께만, 모르는 칸이 있으면 틀린 줄 (조건 칸의 오타를 무시하면 모든 자리에 맞는 허용이 된다)
+}
+export fn parseRules(text) -> rules_and_bad {
+  role: 원문 → 규칙과 버린 줄 수. 빈 원문(파일 없음)은 기본 규칙. JSON 이 아니거나 rules 배열이 없으면 throw
+}
+export fn withRule(text, rule) -> text {
+  role: 규칙 한 줄을 맨 위에 더한 새 원문 — 같은 줄이 있으면 그대로, rules 밖의 키는 지킨다. 원문이 객체가 아니면 throw
+}
+export fn askText(verb, argv, place, caller?) -> message_and_detail {
+  role: ask 창의 글 — 명령줄(300자), 자리(파일 경로·card 이름·an unknown terminal + 머신), 프로세스 사슬(바깥 → 안, 가장 안쪽만 명령줄). 값마다 줄바꿈·제어 문자를 공백으로 바꾼다 — 원격의 프로세스가 다른 줄을 흉내 내지 못하게
+}

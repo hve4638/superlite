@@ -157,6 +157,7 @@ pub async fn serve(listener: TcpListener, roots: SessionRoots, password: Option<
         .route("/tmux-conf/profiles", get(tmux_profiles_get).post(tmux_profiles_post))
         .route("/ssh-config", get(ssh_config_get).put(ssh_config_put).options(conf_options))
         .route("/settings", get(settings_get).put(settings_put).options(conf_options))
+        .route("/request-rules", get(request_rules_get).put(request_rules_put).options(conf_options))
         .route("/plugins", get(plugins_get))
         .route("/plugins/file", get(plugin_file_get))
         .route("/plugins/uninstall", axum::routing::post(plugin_uninstall_post))
@@ -472,6 +473,37 @@ async fn settings_put(
         return cors(StatusCode::FORBIDDEN.into_response());
     }
     cors(match conf::write_settings(&body) {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    })
+}
+
+/// GET /request-rules — 이 머신의 창 요청 허용 규칙 request-rules.json 원문 (없으면 빈 본문, ticket front-request-gate)
+async fn request_rules_get(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    cors(match conf::read_request_rules() {
+        Ok(text) => text.into_response(),
+        Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
+    })
+}
+
+/// PUT /request-rules — 본문으로 통째 교체. 내용 해석은 프론트 몫 (relay 는 파일 IO 만)
+async fn request_rules_put(
+    State(app): State<App>,
+    Query(query): Query<std::collections::HashMap<String, String>>,
+    headers: HeaderMap,
+    body: String,
+) -> Response {
+    if !authed(&app, &query, &headers) {
+        return cors(StatusCode::FORBIDDEN.into_response());
+    }
+    cors(match conf::write_request_rules(&body) {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(e) => (StatusCode::INTERNAL_SERVER_ERROR, e).into_response(),
     })

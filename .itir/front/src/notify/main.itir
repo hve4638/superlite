@@ -1,0 +1,5 @@
+import { tauri } from '../model/tauri'
+import { mountNotifyBox } from './box'
+import { GO_EVENT, ITEM_EVENT, NotifyItem } from './shared'
+
+role: 항상 위 알림 창 페이지 진입 — 상자(box)를 창 전체로 쓴다. ITEM_EVENT 로 항목을 받는다. 끌기는 직접(notify_window_drag_start·move·end — OS 끌기는 웹뷰에 포커스를 줘 창이 앞으로 온다), 우클릭은 Windows 메뉴의 숨기기(notify_window_menu), 가기는 출처 창 label 에 GO_EVENT + notify_window_go. 창 크기는 상자에 맞춘다(notify_window_fit — 투명한 빈 곳을 만들지 않는다). 스크립트 오류는 app_log 로

@@ -4,14 +4,14 @@ role: 확인 다이얼로그의 단일 진입점 (ticket native-confirm-dialog) 
 
 // 'confirm' | 'secondary' | 'cancel'
 export type ConfirmChoice
-// message·detail?·confirmLabel·secondaryLabel?
+// message·detail?·confirmLabel·secondaryLabel?·cancelLabel?(없으면 Cancel — 취소가 곧 거부인 물음이 Deny 로 쓴다)·defaultCancel?(기본 버튼 — 포커스·Enter — 을 취소로: 사용자의 동작 없이 뜨는 물음에서 입력 중이던 Enter 가 확인이 되지 않게, 웹 내장 창만)
 export type ConfirmOpts
 
 // pending: 웹 내장 창 요청 (message·detail·confirmLabel·secondaryLabel + resolve) — null 이면 창 없음
 export val dialog
 
 export fn confirm(opts) -> choice {
-  role: 확인을 묻고 답('confirm' | 'secondary' | 'cancel')을 기다린다 — 앱은 invoke confirm_dialog (buttons = [confirmLabel, secondaryLabel?, 'Cancel'], index → choice), 웹은 pending 에 걸고 answerConfirm 을 기다린다. 웹에서 이미 하나가 떠 있으면 cancel (모달 하나)
+  role: 확인을 묻고 답('confirm' | 'secondary' | 'cancel')을 기다린다 — 앱은 invoke confirm_dialog (buttons = [confirmLabel, secondaryLabel?, cancelLabel ?? 'Cancel'], index → choice), 웹은 pending 에 걸고 answerConfirm 을 기다린다. 웹에서 이미 하나가 떠 있으면 cancel (모달 하나)
 }
 export fn answerConfirm(choice) {
   role: 웹 내장 창의 답 (ConfirmDialog 의 confirm·secondary·cancel 이벤트) — pending 을 지우고 resolve

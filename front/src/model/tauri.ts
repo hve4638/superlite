@@ -29,6 +29,7 @@ export type Tauri = {
       cb: (e: { payload: unknown }) => void,
       options?: { target: string },
     ) => Promise<() => void>;
+    emitTo: (target: string, name: string, payload?: unknown) => Promise<void>;
   };
   window: { getCurrentWindow(): TauriWindow };
 };

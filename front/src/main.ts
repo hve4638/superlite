@@ -18,6 +18,7 @@ import { flushAllWorkspaces } from './model/workspaceState';
 import { loadSettings } from './model/settings';
 import { loadPlugins } from './model/plugin';
 import { setupMemos } from './model/memo';
+import { setupNotifyWindow } from './model/notifyWindow';
 
 setupCommands();
 // 사용자 설정(ticket user-settings) — 도착 전까지는 코드 기본값으로 동작한다
@@ -29,6 +30,7 @@ initSessions();
 initDownloads();
 initRecents();
 setupMemos();
+setupNotifyWindow();
 
 // WHY: Ctrl+W 등 브라우저 예약 키는 페이지가 가로챌 수 없다 — 미저장 변경이 있으면
 //      탭이 닫히기 직전의 확인 대화상자가 마지막 안전망이다. 배경 세션 탭의 dirty 도 지킨다

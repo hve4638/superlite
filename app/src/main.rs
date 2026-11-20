@@ -54,6 +54,8 @@ use superlite_backend::SessionRoots;
 use tauri::{Emitter, Manager};
 
 mod linked;
+// 항상 위 알림 창 (ticket topmost-notify-window)
+mod notify_win;
 
 /// 세션 레지스트리 — 순서가 곧 탭 순서 (relay 의 SessionRoots::Registry 와 공유).
 /// root None = 루트 없는 빈 세션 (시작 페이지 탭, ticket app-empty-session) —
@@ -203,6 +205,9 @@ struct Persisted {
     /// 시작 때 비어 있지 않으면 지난 실행이 비정상 종료된 것 — 설정 restoreWindows 대로 되살린다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     open: Vec<OpenWindow>,
+    /// 항상 위 알림 창의 마지막 사각형(물리 px, ticket topmost-notify-window) — 없으면 주 모니터 오른쪽 아래
+    #[serde(rename = "notifyWindow", default, skip_serializing_if = "Option::is_none")]
+    notify_window: Option<notify_win::NotifyRect>,
 }
 
 /// 열려 있는 메인 창 하나 — 세션 탭 root 들(빈 세션 제외, 서브 창 미러 제외)과 활성 탭 인덱스
@@ -2267,7 +2272,7 @@ fn take_handoff(state: tauri::State<AppState>, window: tauri::WebviewWindow) -> 
 #[tauri::command]
 fn list_windows(app: tauri::AppHandle, state: tauri::State<AppState>) -> Vec<WindowInfo> {
     let subs: Vec<String> = state.groups.lock().unwrap().subs.keys().cloned().collect();
-    let mut labels: Vec<String> = app.webview_windows().keys().filter(|l| !subs.contains(l)).cloned().collect();
+    let mut labels: Vec<String> = app.webview_windows().keys().filter(|l| !subs.contains(l) && l.as_str() != notify_win::LABEL).cloned().collect();
     labels.sort();
     labels
         .into_iter()
@@ -3015,13 +3020,25 @@ fn main() {
             linked::linked_read,
             linked::linked_snapshot,
             linked::open_externally,
-            linked::readonly_file
+            linked::readonly_file,
+            notify_win::notify_window_open,
+            notify_win::notify_window_menu,
+            notify_win::notify_window_drag_start,
+            notify_win::notify_window_drag_move,
+            notify_win::notify_window_drag_end,
+            notify_win::notify_window_fit,
+            notify_win::notify_window_go
         ])
         // 창 닫힘(X·close_if_empty) = 그 창의 세션만 정리 (메인 창이면 서브 창도 함께 닫는다)
         .on_window_event(|window, event| {
             let app = window.app_handle();
+            // 알림 창은 세션·포커스 순서 밖이다
+            if window.label() == notify_win::LABEL {
+                return;
+            }
             match event {
                 tauri::WindowEvent::Destroyed => {
+                    notify_win::close_if_alone(app, window.label());
                     let state = app.state::<AppState>();
                     drop_window(app, &state, window.label());
                 }
@@ -3333,18 +3350,22 @@ mod tests {
             recents: paths(&["/a"]),
             pinned: vec![PinGroup { alias: Some("g".into()), roots: paths(&["/a", "/b"]) }],
             zoom: 2,
+            notify_window: Some(notify_win::NotifyRect { x: -1650, y: 900, width: 420, height: 48 }),
             ..Default::default()
         };
         save_state(Some(&path), &p);
+        assert!(std::fs::read_to_string(&path).unwrap().contains(r#""notifyWindow":{"x":-1650,"y":900,"width":420,"height":48}"#));
         let back = load_state(Some(&path));
         assert_eq!(back.recents, p.recents);
         assert_eq!(back.pinned, p.pinned);
         assert_eq!(back.zoom, 2);
+        assert_eq!(back.notify_window, p.notify_window);
         // zoom·pinned 필드가 없는 기존 version 2 파일은 기본값, 옛 bundles 는 무시 (필드 추가가
         // version 을 올리지 않는다)
         std::fs::write(&path, r#"{"version":2,"recents":["/a"],"bundles":[["/a","/b"]]}"#).unwrap();
         assert_eq!(load_state(Some(&path)).zoom, 0);
         assert!(load_state(Some(&path)).pinned.is_empty());
+        assert!(load_state(Some(&path)).notify_window.is_none());
         std::fs::write(&path, r#"{"version":1,"workspaces":[{"root":"/a"}]}"#).unwrap();
         assert!(load_state(Some(&path)).recents.is_empty());
         let _ = std::fs::remove_file(&path);

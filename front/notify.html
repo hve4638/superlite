@@ -1,0 +1,16 @@
+<!doctype html>
+<!-- 항상 위 알림 창 (ticket topmost-notify-window) — 창이 투명이라 배경도 투명이어야 상자 밖이 비친다. 창 크기는 #root(상자)에 맞춘다 -->
+<html lang="ko" style="background: transparent">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Superlite Notifications</title>
+    <style>
+      html, body { margin: 0; background: transparent; overflow: hidden; user-select: none; cursor: default; }
+      #root { display: inline-block; vertical-align: top; }
+    </style>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/notify/main.ts"></script>
+  </body>
+</html>

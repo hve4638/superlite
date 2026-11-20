@@ -1,0 +1,29 @@
+role: 요청자 조사 (와이어 v56, ticket front-request-gate) — frontRequest 를 보낸 프로세스가 어느 터미널에서 왔는지를 심이 적어 보낸 tty 가 아니라 접속 프로세스의 pid(unix SO_PEERCRED — main 의 accept)에서 직접 찾는다. 창이 허용 판정(allow·ask·deny)의 위치로 쓰므로 요청자가 꾸밀 수 없는 값이어야 한다. /proc 을 읽는 Linux 만 구현한다 — 다른 OS 와 pid 를 얻지 못한 연결은 None 이고 창은 "알 수 없는 터미널" 로 다룬다. 원격 머신의 데몬은 믿는다 (그 머신 관리자 권한의 조작은 막지 않는다)
+
+// 사슬에 싣는 프로세스 수 상한 16
+val MAX_PROCS
+// 명령줄 글자 수 상한 512
+val MAX_CMDLINE
+// 프로세스 하나의 사실 — 부모 pid, 제어 터미널(/dev/pts/N, 없으면 None), 이름, 명령줄
+type Proc
+// 조사 결과 — 요청자의 제어 터미널과 부모 사슬(JSON {pid, name, cmdline})
+type Found
+
+export fn stamp(pid) -> pid_and_start? {
+  role: 접속 시점의 요청자 — pid 와 그 프로세스의 시작 시각 (main 의 accept 가 부른다). pid 만 기억하면 접속한 프로세스가 소켓을 자식에게 넘기고 끝난 뒤 그 pid 가 허용된 자리의 프로세스에 다시 쓰이기를 기다릴 수 있어, 조사할 때 시작 시각이 같은지 본다. Linux 가 아니면 None
+}
+export fn inspect(peer) -> Found? {
+  role: 접속 프로세스(셸 심)의 부모 사슬을 /proc 에서 따라 올라간다. Linux 가 아니면 None
+}
+fn walk(peer, own, read) -> Found? {
+  role: 사슬 본체 (읽기를 주입받아 테스트한다) — 접속 때와 시작 시각이 다르면(pid 재사용) None. 데몬 자신(own)에 닿으면 멈춘다 (데몬을 띄운 터미널은 요청자의 자리가 아니다). 심 자신은 싣지 않고 부모부터. 제어 터미널은 심의 것, 없으면(에이전트 훅처럼 setsid 한 프로세스) 사슬에서 처음 만나는 것. 터미널이 정해진 뒤 제어 터미널이 다른 조상(tmux 서버·데몬)을 만나면 멈춘다 — 사슬은 그 터미널의 첫 프로세스까지다. 끝까지 터미널을 못 찾으면 None. 싣는 것은 가까운 쪽 MAX_PROCS 개
+}
+fn parse_stat(stat) -> fields? {
+  role: /proc/<pid>/stat 원문 → (이름, 부모 pid, 제어 터미널, 시작 시각) — comm 에 공백·괄호가 올 수 있어 첫 '(' 와 마지막 ')' 로 가른다
+}
+fn read_proc(pid) -> Proc? {
+  role: /proc/<pid>/stat·cmdline 읽기 — cmdline 의 NUL 은 공백으로, MAX_CMDLINE 글자에서 자른다
+}
+export fn json(found?, term?, tmux?) -> Value {
+  role: request params 의 caller — {term, tmux, processes}. 조사에 실패했거나 그 터미널이 이 세션의 plain 터미널도 tmux 세션도 아니면 null
+}

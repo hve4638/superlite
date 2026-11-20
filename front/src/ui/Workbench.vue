@@ -32,6 +32,7 @@ import AboutDialog from './widgets/AboutDialog.vue';
 import ConflictToast from './widgets/ConflictToast.vue';
 import NotificationToasts from './widgets/NotificationToasts.vue';
 import MemoLayer from './memo/MemoLayer.vue';
+import NotifyOverlay from './NotifyOverlay.vue';
 
 const SIDEBAR_MIN = 170;
 /** 플로팅 사이드바의 왼쪽 여백(px) — 카드처럼 떠 보이게. CSS 의 .sidebar-slot.floating padding-left 와 같은 값 */
@@ -135,6 +136,8 @@ const editorAreas = stableOrder(
     <StatusBar />
     <!-- 스티커 메모 층 (Ctrl+M, ticket sticky-memo) -->
     <MemoLayer />
+    <!-- 웹의 알림 상자 (ticket topmost-notify-window) — 앱은 항상 위 알림 창을 따로 띄운다 -->
+    <NotifyOverlay />
     <QuickInput v-if="workbench.quickInput.open" />
     <ContextMenu v-if="workbench.contextMenu.open" />
     <!-- 웹 전용 확인 창 — model/dialog.confirm 의 웹 경로 (앱은 OS 다이얼로그, ticket native-confirm-dialog) -->
@@ -144,6 +147,8 @@ const editorAreas = stableOrder(
       :detail="dialog.pending.detail"
       :confirm-label="dialog.pending.confirmLabel"
       :secondary-label="dialog.pending.secondaryLabel"
+      :cancel-label="dialog.pending.cancelLabel"
+      :default-cancel="dialog.pending.defaultCancel"
       @confirm="answerConfirm('confirm')"
       @secondary="answerConfirm('secondary')"
       @cancel="answerConfirm('cancel')"

@@ -1,5 +1,6 @@
 import { LlmChatOptions, LlmChatResult, LlmMessage } from '../../../plugin-api'
 import { backendApiUrl } from './host'
+import { schemaFromText, strictSchema } from './llmSchema'
 
 role: LLM 모델 연결 (ticket llm-model-config, 사용자 확정 2026-10-19) — 설정의 OpenAI 호환 Chat Completions 끝점 하나에 relay /llm/chat 으로 묻는다. 주소·모델은 settings.llm(settings.json), API 키는 relay 가 이 머신의 OS 자격 증명 저장소(없으면 relay 메모리)에 둔다 — 창은 키를 받지 않고 저장 여부만 본다. 플러그인 api.llm.experiment.chat(ui·기존 방식 api, 새 방식 renderer·화면 — main 은 없다)이 이 모듈의 chat 이다. 실험 API — 언제든 바뀔 수 있다. 스트리밍 없음. 사용자 확인 없음
 
@@ -10,6 +11,9 @@ export fn refreshLlmKey() {
 export fn setLlmKey(key) {
   role: POST /llm/key set (빈 값이면 delete) 뒤 상태 재조회
 }
+export class LlmTruncatedJson {
+  role: 스키마 답이 토큰 상한에 걸려 JSON 이 끝나지 않았다는 거부 — 동사 llm 이 --max-tokens 를 붙여 다시 쓴다
+}
 export fn chat(input, opts) -> LlmChatResult {
-  role: input 을 user 메시지로 붙여 묻는다 — opts.past(지난 결과, messages 검사)가 있으면 그 뒤에, 없으면 opts.system 이 있을 때 system 메시지 하나로 시작. 응답의 choices[0].message.content 가 text, messages 는 assistant 답까지 붙인 대화 전체 (다음 past). 본문은 text/plain (앱 출처에서 preflight 없음)
+  role: [구조화된 출력과 토큰 상한 (ticket llm-output-options): opts.schema(글이면 llmSchema.schemaFromText, 객체면 strictSchema — 오류는 `chat: schema: ` 머리)·maxTokens(양의 정수) 를 relay 본문 schema·maxTokens 로. truncated 는 choices[0].finish_reason 이 length 일 때만. schema 가 있으면 잘린 답은 LlmTruncatedJson, JSON.parse 가 실패하면 거부 (스키마 일치는 검사하지 않는다)] input 을 user 메시지로 붙여 묻는다 — opts.past(지난 결과, messages 검사)가 있으면 그 뒤에, 없으면 opts.system 이 있을 때 system 메시지 하나로 시작. 응답의 choices[0].message.content 가 text, messages 는 assistant 답까지 붙인 대화 전체 (다음 past). 본문은 text/plain (앱 출처에서 preflight 없음)
 }

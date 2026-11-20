@@ -1,0 +1,28 @@
+role: 항상 위 알림 창 (ticket topmost-notify-window, 조사 docs/report/topmost-notify-window-research.md) — 앱 전체에 하나인 창(label notify, front notify.html): 장식 없음·투명·항상 위·작업 표시줄 밖·활성화하지 않음(focused·focusable false), Windows 그림자와 창 효과는 끈다(그림자는 보이지 않는 테두리로 흰 띠, Acrylic 은 비활성 창에서 단색 — 실기 2026-11-18). 본 창과 같은 browser_args() 를 반드시 준다(다르면 WebView2 환경 생성이 조용히 실패). 보이기·숨기기는 SW_SHOWNOACTIVATE·SW_HIDE. 클릭 때 WebView2 가 포커스를 가져가는 것은 막을 수 없어, 알림 창이 앞 창이 되면 SetWinEventHook(EVENT_SYSTEM_FOREGROUND) 로 알아채 마우스 단추를 모두 뗀 뒤 원래 앞 창으로 되돌린다. 우클릭은 Win32 TrackPopupMenu 의 "숨기기"(메뉴 동안 잠시 앞으로, 닫히면 되돌림). 자리는 state.json 의 notifyWindow(물리 px 사각형 x·y·width·height) — 끌기 끝·크기 맞춤 때 쓰고, 다시 만들 때 사각형 가운데가 어느 모니터 작업 영역에도 없으면 주 모니터 오른쪽 아래. 세션·포커스 순서·창 목록(list_windows)에서 빠지고, 마지막 본 창이 닫히면 같이 닫힌다(close_if_alone)
+
+export val LABEL
+export type NotifyRect
+export fn notify_window_open() {
+  role: Tauri command — 알림 창 열기. 이미 있으면 활성화 없이 다시 보이고, 없으면 저장된 사각형(또는 기본 자리)으로 만든다. async — 창을 만드는 커맨드는 메인 스레드를 피한다
+}
+export fn notify_window_drag_start() {
+  role: Tauri command — 직접 끌기 시작. 커서가 잡은 자리를 창 크기에 대한 비율로 기억한다(배율이 다른 모니터로 넘어가도 잡은 자리가 지켜진다)
+}
+export fn notify_window_drag_move() {
+  role: Tauri command — 실제 커서 자리(cursor_position, 물리 px)에서 잡은 비율만큼 뺀 곳으로 창을 옮긴다
+}
+export fn notify_window_drag_end() {
+  role: Tauri command — 끌기 끝, 자리를 state.json 에
+}
+export fn notify_window_menu() {
+  role: Tauri command — 우클릭 "숨기기" 메뉴 (메인 스레드에서 TrackPopupMenu)
+}
+export fn notify_window_fit(width, height) {
+  role: Tauri command — 내용 크기(논리 px)에 창을 맞춘다. 화면 아래쪽 절반이면 아래 끝을, 오른쪽 절반이면 오른쪽 끝을 고정하고, 바뀌었으면 자리를 state.json 에
+}
+export fn notify_window_go(label) {
+  role: Tauri command — 가기: 출처 창을 최소화 해제 후 앞으로 (포커스를 옮긴다)
+}
+export fn close_if_alone(app, closing) {
+  role: 창 Destroyed 때 — 남은 본 창이 없으면 알림 창도 닫는다 (남겨 두면 프로세스가 끝나지 않는다)
+}

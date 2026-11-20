@@ -46,6 +46,7 @@ use tokio::net::UnixListener;
 use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
 
 mod agent;
+mod caller;
 mod clean;
 #[cfg(unix)]
 mod demo;
@@ -549,6 +550,11 @@ async fn main() {
                     };
                     std::mem::replace(&mut listener, next)
                 };
+                // 접속 프로세스의 pid (와이어 v56, ticket front-request-gate) — 요청자 조사(caller)의 출발점. Windows 는 조사하지 않는다
+                #[cfg(unix)]
+                let peer = stream.peer_cred().ok().and_then(|c| c.pid()).and_then(caller::stamp);
+                #[cfg(windows)]
+                let peer = None;
                 let conns = conns.clone();
                 let sessions = sessions.clone();
                 conns.fetch_add(1, Ordering::SeqCst);
@@ -556,7 +562,7 @@ async fn main() {
                     // 감소는 drop guard 로 — handle_conn 이 panic 하면 이 뒤 코드는 실행되지 않아
                     // 카운터가 새고, 유휴 종료(연결 0 판정)가 영구히 막힌다
                     let _count = ConnCount(conns);
-                    handle_conn(stream, sessions, Duration::from_secs(session_grace)).await;
+                    handle_conn(stream, peer, sessions, Duration::from_secs(session_grace)).await;
                 });
             }
         });
@@ -1016,6 +1022,7 @@ async fn conn_writer(
 
 async fn handle_conn(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + 'static,
+    peer: Option<(i32, u64)>,
     sessions: Sessions,
     default_grace: Duration,
 ) {
@@ -1083,6 +1090,7 @@ async fn handle_conn(
                         return;
                     }
                     let s2 = sessions.clone();
+                    let shim_tty = tty.clone();
                     let target = tokio::task::spawn_blocking(move || resolve_requester(&s2, tty.as_deref(), sid.as_deref()))
                         .await
                         .ok()
@@ -1092,8 +1100,24 @@ async fn handle_conn(
                     match target {
                         Some((s, tmux)) => {
                             let mut params = p["params"].clone();
+                            // 요청자 (와이어 v56, ticket front-request-gate) — 창의 허용 판정이 쓰는 위치. 위의 tmux 와 달리 심이 적어 보낸
+                            // tty 가 아니라 접속 pid 에서 조사한다 (caller). 같은 tty 면 위에서 얻은 tmux 세션 id 를 그대로 쓴다
+                            let (terms, tmux2) = (s.terms.clone(), tmux.clone());
+                            let caller = tokio::task::spawn_blocking(move || {
+                                let found = peer.and_then(caller::inspect);
+                                let term = found.as_ref().and_then(|f| term::plain_id_of(&terms, &f.tty));
+                                let tmux = match (&found, crate::tmux::mode()) {
+                                    (Some(f), _) if Some(&f.tty) == shim_tty.as_ref() => tmux2,
+                                    (Some(f), crate::tmux::Mode::Tmux { bin }) => crate::tmux::session_of_pane(bin, &f.tty),
+                                    _ => None,
+                                };
+                                caller::json(found, term, tmux)
+                            })
+                            .await
+                            .unwrap_or(Value::Null);
                             if let Value::Object(m) = &mut params {
                                 m.insert("tmux".into(), json!(tmux));
+                                m.insert("caller".into(), caller);
                                 // credential 요청(와이어 v18)에는 판정 재료를 더 싣는다 (와이어 v32, ticket git-auth-link-toggle):
                                 // terminal(tty 가 있으면 터미널의 git — 데몬이 띄운 SCM 뷰 git 은 tty 가 없어 false)과 요청자
                                 // 카드의 모드 gitAuth(원본은 보관소 — store::git_auth, deny|ask, 없으면 null=allow). 보관소에 닿지 못하면

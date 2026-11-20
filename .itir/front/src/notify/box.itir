@@ -1,0 +1,8 @@
+import { NotifyItem } from './shared'
+
+role: 알림 상자 (ticket topmost-notify-window, 사용자 확정 모양 — 조사 보고서 6절) — 앱의 알림 창 페이지(main)와 웹 본 창의 겹침 층(ui/NotifyOverlay)이 같이 쓴다. 항목을 맨 위에 쌓고(최대 6줄, 넘치면 오래된 것부터 버린다) A2 상자로 그린다(색 점·이름·메시지 한 줄, 시각 없음). 새 항목은 상자 안쪽 빛 E6-35(종류 색, 1.8초), 비면 W1(폭 그대로 한 줄 높이, 흐린 회색 로고 — 마우스에 반응하지 않는다). 줄 휠 클릭은 지우기, 올린 줄에만 보이는 끝 체크는 가기. 자리를 모른다 — 끌기·우클릭·가기는 쓰는 쪽(host)이 처리한다. CSS(notify.css)는 .nw 아래로 한정한다 — 본 창의 전역 규칙과 흔한 클래스 이름을 피한다
+
+export type NotifyBoxHost
+export fn mountNotifyBox(root, host) {
+  role: root 안에 상자를 그리고 조작을 건다. 항목을 맨 위에 더하는 함수를 돌려준다
+}

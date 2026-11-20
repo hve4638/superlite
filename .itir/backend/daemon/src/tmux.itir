@@ -37,7 +37,7 @@ export fn new_session(bin, cwd, env) -> id_and_name {
   role: 새 tmux 세션 detached 로 — 이름은 `terminal <n>` (충돌 시 n 증가; 서버가 워크스페이스 공용이라 번호는 서버 전체 고유, 소속은 ENV_ROOT 가 안다 — 사용자 결정 2026-09-14, 종전 <폴더명>-<n> 은 탭·목록에 너무 길었다), 첫 pane 의 cwd 는 cwd (보통 root — 카드 생성 `superlite card new --cwd` 만 워크트리를 준다, 와이어 v25), -e 로 세션 환경변수(셸 심 좌표·ENV_ROOT·카드면 ENV_HOST). PATH 만은 new-session 클라이언트(이 프로세스) env 에도 싣는다 — tmux 는 새 pane 의 PATH 를 세션 환경이 아니라 부른 클라이언트 환경에서 가져온다 (3.7b 실측, -e PATH 무시). -P -F 로 session_id 를 받아 돌려준다. 명령의 cwd 는 / 로 고정 — 서버가 여기서 처음 뜨면 이 cwd 를 물려받아 데몬보다 오래 살고, 워크트리에서 뜬 서버는 폴더 삭제 뒤 -c 를 무시한다 (tmux 3.7b, ticket tmux-server-cwd-utf8)
 }
 export fn session_of_pane(bin, tty) -> id? {
-  role: pane tty → 그 pane 이 속한 세션 id (list-panes -a) — askpass 요청자 좌표 해석 (와이어 v18). 요청자는 tmux 안의 셸 자식이라 자기 tty 만 안다. 서버 부재·미발견은 None
+  role: pane tty → 그 pane 이 속한 세션 id (list-panes -a) — askpass 요청자 좌표 해석 (와이어 v18). 요청자는 tmux 안의 셸 자식이라 자기 tty 만 안다. 죽은 pane(remain-on-exit)은 뺀다 — 옛 tty 를 들고 있어 그 번호가 다시 쓰인 새 터미널의 요청이 이 세션으로 잡힌다 (ticket front-request-gate). 서버 부재·미발견은 None
 }
 export fn pane_cwd(bin, id) -> path {
   role: 세션 활성 pane 의 현재 디렉토리 (와이어 v21 termCwd) — display-message '#{pane_current_path}' 한 줄, 셸 통합 없이 전경 프로세스 cwd (실측 약 1.5ms). 분할 pane 은 활성 pane

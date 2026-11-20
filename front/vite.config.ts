@@ -29,7 +29,7 @@ export default defineConfig({
   // vendor-vue(플러그인용 /vue.js, 위 import map)
   build: {
     rollupOptions: {
-      input: { main: 'index.html', mobile: 'mobile.html', vue: 'src/vendor-vue.ts' },
+      input: { main: 'index.html', mobile: 'mobile.html', notify: 'notify.html', vue: 'src/vendor-vue.ts' },
       // 진입의 export 를 그대로 남긴다 — 기본(앱 빌드)은 진입 export 를 버려 /vue.js 가 빈 모듈이 된다
       preserveEntrySignatures: 'strict',
       output: { entryFileNames: (c: { name: string }) => (c.name === 'vue' ? 'vue.js' : 'assets/[name]-[hash].js') },

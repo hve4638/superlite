@@ -48,6 +48,15 @@ fn read_settings() -> content {
 fn write_settings(content) {
   role: 통째 교체 — 설정 폴더가 없으면 만든다
 }
+fn request_rules_path() -> path? {
+  role: 창 요청의 허용 규칙 `config_dir()/request-rules.json` (ticket front-request-gate) — 원격의 `sl <동사>` 요청을 창이 가리는 규칙 목록, 사용자 PC 에만 둔다 (settings.json 과 섞지 않는다 — 사용자 결정 2026-11-17)
+}
+fn read_request_rules() -> content {
+  role: 없으면 빈 문자열 (기본 규칙은 프론트 model/requestGate), 그 외 읽기 실패는 오류. 내용은 해석하지 않는다
+}
+fn write_request_rules(content) {
+  role: 통째 교체 — 설정 폴더가 없으면 만든다
+}
 fn plugins_dir() -> path? {
   role: 플러그인 설치 폴더 `config_dir()/plugins` (ticket plugin-core) — 채널별 분리는 config_dir 규칙 그대로
 }

@@ -360,9 +360,11 @@ pub(crate) fn session_of_pane(bin: &Path, tty: &str) -> Option<String> {
     // spawn_blocking 에서만 불린다 — 서버가 느려도 프로세스가 쌓이지 않게 하나씩 (TMUX_PROCS 의 동기판)
     static ONE: Mutex<()> = Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let out = command(bin).ok()?.args(["list-panes", "-a", "-F", "#{pane_tty}\t#{session_id}"]).output().ok()?;
+    // 죽은 pane(remain-on-exit)은 뺀다 — 옛 tty 를 그대로 들고 있어, 그 pts 번호가 새 터미널에 다시 쓰이면 거기서 온 요청이 이
+    // 세션의 것으로 잡힌다 (ticket front-request-gate 리뷰)
+    let out = command(bin).ok()?.args(["list-panes", "-a", "-F", "#{pane_dead}\t#{pane_tty}\t#{session_id}"]).output().ok()?;
     out_text(out).ok()?.lines().find_map(|l| {
-        let (t, sid) = l.split_once('\t')?;
+        let (t, sid) = l.strip_prefix("0\t")?.split_once('\t')?;
         (t == tty).then(|| sid.to_string())
     })
 }

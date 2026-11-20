@@ -19,6 +19,11 @@ export interface ConfirmOpts {
   confirmLabel: string;
   /** 있으면 3버튼 (Save / Don't Save / Cancel 류) */
   secondaryLabel?: string;
+  /** 취소 버튼 라벨 — 없으면 Cancel. 취소가 곧 거부인 물음(창 요청의 허용 판정 — Deny)이 쓴다 */
+  cancelLabel?: string;
+  /** 기본 버튼(포커스·Enter)을 취소로 — 사용자의 동작 없이 뜨는 물음(창 요청의 허용 판정)이 쓴다: 입력 중이던 Enter 가 확인이 되지
+   *  않게. 웹 내장 창만 따른다 (앱의 OS 창은 기본 버튼을 정할 수 없다) */
+  defaultCancel?: boolean;
 }
 
 /** 웹 내장 창의 상태 — pending 이 있으면 Workbench 가 ConfirmDialog 를 띄운다 (모달 하나) */
@@ -29,7 +34,7 @@ export const dialog = shallowReactive({
 /** 확인을 묻고 답을 기다린다 — 앱은 OS 창, 웹은 내장 창. 웹에서 이미 하나가 떠 있으면 cancel */
 export async function confirm(opts: ConfirmOpts): Promise<ConfirmChoice> {
   if (tauri) {
-    const buttons = [opts.confirmLabel, ...(opts.secondaryLabel ? [opts.secondaryLabel] : []), 'Cancel'];
+    const buttons = [opts.confirmLabel, ...(opts.secondaryLabel ? [opts.secondaryLabel] : []), opts.cancelLabel ?? 'Cancel'];
     const idx = (await tauri.core.invoke('confirm_dialog', { message: opts.message, detail: opts.detail ?? null, buttons })) as number;
     if (idx === 0) return 'confirm';
     if (idx === 1 && opts.secondaryLabel) return 'secondary';

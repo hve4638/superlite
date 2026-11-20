@@ -5,10 +5,13 @@
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 
 // secondaryLabel 이 있으면 3버튼 (Save / Don't Save / Cancel 류 — 에디터 닫기 확인).
-defineProps<{ message: string; detail?: string; confirmLabel: string; secondaryLabel?: string }>();
+// defaultCancel 이면 포커스와 Enter 가 취소 버튼으로 간다 — 사용자의 동작 없이 뜨는 물음에서 입력 중이던 Enter 가 확인이 되지 않게
+// (그때 확인은 클릭, 또는 Tab 으로 옮긴 뒤 Space).
+const props = defineProps<{ message: string; detail?: string; confirmLabel: string; secondaryLabel?: string; cancelLabel?: string; defaultCancel?: boolean }>();
 const emit = defineEmits<{ confirm: []; secondary: []; cancel: [] }>();
 
 const confirmBtn = ref<HTMLButtonElement | null>(null);
+const cancelBtn = ref<HTMLButtonElement | null>(null);
 
 function onKeydown(e: KeyboardEvent): void {
   if (e.key === 'Escape') {
@@ -18,13 +21,14 @@ function onKeydown(e: KeyboardEvent): void {
   } else if (e.key === 'Enter') {
     e.preventDefault();
     e.stopPropagation();
-    emit('confirm');
+    if (props.defaultCancel) emit('cancel');
+    else emit('confirm');
   }
 }
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown, true);
-  confirmBtn.value?.focus();
+  (props.defaultCancel ? cancelBtn : confirmBtn).value?.focus();
 });
 onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true));
 </script>
@@ -46,7 +50,7 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onKeydown, true));
         <button v-if="secondaryLabel" class="dialog-button" @click="emit('secondary')">
           {{ secondaryLabel }}
         </button>
-        <button class="dialog-button" @click="emit('cancel')">Cancel</button>
+        <button ref="cancelBtn" class="dialog-button" @click="emit('cancel')">{{ cancelLabel ?? 'Cancel' }}</button>
       </div>
     </div>
   </div>

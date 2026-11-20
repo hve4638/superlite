@@ -12,11 +12,16 @@ import { allSessionCtxs } from './sessions';
 import { refreshHosts } from './remote';
 import { errText, notify } from './notifications';
 import { applySettingsText, setSettingsSaved } from './settings';
+import { setRulesSaved } from './requestGate';
+import { DEFAULT_RULES_TEXT, parseRules } from './requestRules';
 
 const PREFIX = 'superlite:/';
 const TMUX_PREFIX = `${PREFIX}tmux/`;
 export const SSH_CONFIG_PATH = `${PREFIX}ssh/config`;
 export const SETTINGS_PATH = `${PREFIX}settings.json`;
+/** 창 요청의 허용 규칙 원문 (ticket front-request-gate, relay /request-rules) — 저장하면 다음 판정부터 적용된다 (model/requestGate 가
+ *  판정마다 새로 읽는다) */
+export const REQUEST_RULES_PATH = `${PREFIX}request-rules.json`;
 
 export function tmuxProfilePath(name: string): string {
   return `${TMUX_PREFIX}${name}.conf`;
@@ -59,7 +64,8 @@ export function configEnabled(): boolean {
 function urlOf(path: string): string {
   const prof = tmuxProfileOf(path);
   const url = prof !== null ? backendApiUrl('/tmux-conf', { profile: prof })
-    : path === SETTINGS_PATH ? backendApiUrl('/settings') : backendApiUrl('/ssh-config');
+    : path === SETTINGS_PATH ? backendApiUrl('/settings')
+    : path === REQUEST_RULES_PATH ? backendApiUrl('/request-rules') : backendApiUrl('/ssh-config');
   if (url === null) throw new Error('backend config files are not available here');
   return url;
 }
@@ -67,7 +73,9 @@ function urlOf(path: string): string {
 export async function readConfig(path: string): Promise<string> {
   const res = await fetch(urlOf(path));
   if (!res.ok) throw new Error(`${res.status} ${await res.text()}`);
-  return res.text();
+  const text = await res.text();
+  // 규칙 파일이 아직 없으면 기본 규칙을 보인다 — 빈 탭에서는 무엇을 적어야 하는지 알 수 없다
+  return path === REQUEST_RULES_PATH && text.trim() === '' ? DEFAULT_RULES_TEXT : text;
 }
 
 /** 저장 뒤 후속: active tmux 프로필이면 접속 중인 모든 데몬에 즉시 적용, ssh config 면 호스트 목록 갱신,
@@ -78,6 +86,14 @@ export async function writeConfig(path: string, content: string): Promise<void> 
   const prof = tmuxProfileOf(path);
   if (path === SETTINGS_PATH) {
     applySettingsText(content);
+  } else if (path === REQUEST_RULES_PATH) {
+    // 적용은 판정이 그때그때 읽어서 한다 — 여기서는 틀린 원문을 저장 시점에 알린다
+    try {
+      const { bad } = parseRules(content);
+      if (bad > 0) notify('warning', `request-rules.json: ${bad} invalid rule(s) will be ignored`);
+    } catch (e) {
+      notify('warning', `request-rules.json is not usable, every request will be asked: ${errText(e)}`);
+    }
   } else if (prof === null) {
     void refreshHosts();
   } else if (prof === tmuxProfiles.active) {
@@ -88,6 +104,11 @@ export async function writeConfig(path: string, content: string): Promise<void> 
 // 설정 폼이 저장하면 열린 원문 탭(어느 세션이든)을 새 원문으로 — 미저장 편집 중인 탭은 건드리지 않는다 (reloadDocFromDisk 규칙)
 setSettingsSaved((text) => {
   for (const c of allSessionCtxs()) c.editors.reloadDocFromDisk(SETTINGS_PATH, { content: text, etag: '' });
+});
+
+// ask 창의 "항상 허용" 이 규칙을 더하면 열린 원문 탭을 따라 맞춘다 — 옛 원문으로 저장해 그 줄을 지우지 않게
+setRulesSaved((text) => {
+  for (const c of allSessionCtxs()) c.editors.reloadDocFromDisk(REQUEST_RULES_PATH, { content: text, etag: '' });
 });
 
 // ---- tmux 프로필 폼 (사이드바 터미널 뷰)
@@ -169,6 +190,12 @@ export function openSshConfig(): void {
   if (!configEnabled()) return notify('warning', 'SSH config is not editable in this window');
   void ensureProfiles();
   void ctx().editors.openFile(SSH_CONFIG_PATH);
+}
+/** "Preferences: Open Request Rules (JSON)" — 창 요청의 허용 규칙 원문 탭 (ticket front-request-gate) */
+export function openRequestRules(): void {
+  if (!configEnabled()) return notify('warning', 'Request rules are not editable in this window');
+  void ensureProfiles();
+  void ctx().editors.openFile(REQUEST_RULES_PATH);
 }
 /** "Preferences: Open Settings (JSON)" — 사용자 설정 원문 탭 (폼은 editors.openSettings) */
 export function openSettingsJson(): void {

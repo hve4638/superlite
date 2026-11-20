@@ -693,15 +693,23 @@ export interface LlmMessage {
 }
 /** chat 결과 — messages 는 이번 답까지 담은 대화 전체(JSON 값)라 다음 chat 의 past 로 넣으면 이어진다. 저장했다가 넣어도 된다 */
 export interface LlmChatResult {
-  /** 모델의 답 (choices[0].message.content) */
+  /** 모델의 답 (choices[0].message.content). schema 를 줬으면 그 꼴의 JSON 글 (JSON.parse 로 확인한 것, 스키마 일치는 검사하지 않는다) */
   text: string;
   messages: LlmMessage[];
+  /** 답이 토큰 상한(maxTokens 또는 서비스 기본값)에 걸려 잘렸다 (finish_reason length). schema 가 있으면 잘린 답 대신 거부한다 */
+  truncated: boolean;
 }
 export interface LlmChatOptions {
   /** 이어 갈 대화 — 지난 chat 의 결과 (messages 를 가진 객체면 된다) */
   past?: { messages: LlmMessage[] } | null;
   /** 새 대화의 system 메시지 — past 가 있으면 무시한다 (past 에 이미 들어 있다) */
   system?: string;
+  /** 구조화된 출력 — 답을 이 꼴의 JSON 으로 받는다. 객체면 JSON Schema, 글이면 올바른 JSON 일 때 JSON Schema 글, 아니면 TypeScript 타입
+   *  표기 일부: string·number·boolean·integer·T[]·{ k: T }·"a" | "b"·k?: T(null 도 받는 칸), 칸 설명은 종류 뒤 주석(// 또는 /* *\/).
+   *  맨 바깥은 객체. 보낼 때 모든 객체에 additionalProperties:false, 모든 칸을 required 로 채운다 (strict). 표기 오류는 위치를 담아 거부 */
+  schema?: string | Record<string, unknown>;
+  /** 답의 토큰 상한 (양의 정수) — 넘으면 잘리고 truncated 가 true */
+  maxTokens?: number;
 }
 /** api.llm — experiment 아래가 전부 실험 API 다 */
 export interface PluginLlm {

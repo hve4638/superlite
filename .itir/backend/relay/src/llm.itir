@@ -14,6 +14,24 @@ fn delete_key() {
 fn target(settings) -> target {
   role: settings.json 원문의 llm.url·llm.model — 빈 값은 사유 문장으로 거부, 주소 끝이 /chat/completions 가 아니면 붙인다
 }
+class Request {
+  role: 본문에서 읽는 칸 messages·schema(원문 RawValue — Value 로 풀면 칸 이름이 정렬되는데 칸 순서는 모델이 답을 쓰는 순서다)·maxTokens — 본문을 그대로 넘기지 않는다 (요청자가 model·stream·n 으로 요금과 응답 처리를 바꿀 수 있다)
+}
+fn parse_request(body) -> Request {
+  role: messages 는 배열 필수, schema 는 객체, maxTokens 는 양의 정수. null 은 없는 것
+}
+fn payload(model, req, token_field) -> String {
+  role: 공급자 본문 — schema 는 response_format{type:json_schema, json_schema:{name:"output", schema, strict:true}}, maxTokens 는 token_field(max_tokens 또는 max_completion_tokens)
+}
+fn first_token_field(url) -> str {
+  role: 첫 요청의 상한 칸 이름 — 주소의 host 가 MAX_COMPLETION_TOKENS_HOSTS(그 칸을 쓰는 것이 명백한 곳, 지금은 api.openai.com)면 max_completion_tokens, 아니면 max_tokens (Ollama 등은 max_completion_tokens 를 조용히 무시한다). 사용자 결정 2026-11-20
+}
+fn rejects_max_tokens(status, text) -> bool {
+  role: max_tokens 때문에 거부된 것이 확실한가 — 400 이고 오류 글에 max_tokens 와 max_completion_tokens 가 다 있다. 값 오류(max_tokens must be <= N)는 아니다: 다시 보내면 상한이 말없이 빠질 수 있다
+}
+fn send(url, model, key, req) -> Value {
+  role: POST. 상한 칸은 first_token_field. max_tokens 로 보냈고 rejects_max_tokens 면 max_completion_tokens 로 한 번만 다시 보낸다
+}
 fn chat(body) -> Value {
-  role: 본문의 messages(배열 필수)와 설정의 model 로 POST, 키가 있으면 Bearer (없으면 그대로 — 인증 없는 로컬 서버). 접속 30초·전체 300초. 실패는 (상태, 사유): 본문 오류 400, 설정 빈 값 400, 접속 실패·공급자 비 2xx(상태 + 본문 앞 500자)·JSON 아님 502. 성공은 공급자 응답 JSON 그대로
+  role: [ticket llm-output-options: parse_request → payload → send] 본문의 messages(배열 필수)와 설정의 model 로 POST, 키가 있으면 Bearer (없으면 그대로 — 인증 없는 로컬 서버). 접속 30초·전체 300초. 실패는 (상태, 사유): 본문 오류 400, 설정 빈 값 400, 접속 실패·공급자 비 2xx(상태 + 본문 앞 500자)·JSON 아님 502. 성공은 공급자 응답 JSON 그대로
 }

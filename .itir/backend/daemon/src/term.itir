@@ -10,6 +10,9 @@ export fn owner_of(terms, tty, tmux_id?) -> attached_at? {
 export fn tmux_terms(terms) -> TmuxAt[] {
   role: 이 세션에 붙어 있는 tmux 세션 id 와 붙은 시각 — 메인 창(mainwin)이 그 카드를 연 창을 센다
 }
+export fn plain_id_of(terms, tty) -> id? {
+  role: 그 tty 를 pty 로 쓰는 plain 터미널의 id (와이어 v56 caller.term, ticket front-request-gate) — tmux 터미널은 pane 의 tty 가 따로라 걸리지 않는다
+}
 export fn tmux_id_of(terms, id) -> tmux_id? {
   role: 터미널 id 로 붙어 있는 tmux 세션 id (와이어 v21 termCwd) — plain 이거나 없는 터미널이면 None
 }

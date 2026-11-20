@@ -1,7 +1,7 @@
 import { EmptyBackend } from '../backend/empty';
 import { MockBackend } from '../backend/mock';
 import { WsBackend } from '../backend/ws';
-import type { AgentInfo, ThinBackend } from '../backend/types';
+import type { AgentInfo, FileContent, ThinBackend } from '../backend/types';
 import { ensureWebAuth } from './auth';
 import { boot } from './boot';
 import { ctx, viewOf } from './ctx';
@@ -9,8 +9,9 @@ import { daemonClean } from './daemon';
 import { requestDownload } from './downloads';
 import { credential, type CredentialGate, type CredentialRequest } from './gitauth';
 import { dismissNotification, errText, notify, notifyWithId } from './notifications';
-import { chat } from './llm';
-import type { LlmMessage } from '../../../plugin-api';
+import { chat, LlmTruncatedJson } from './llm';
+import { schemaFromText } from './llmSchema';
+import type { LlmChatOptions, LlmMessage } from '../../../plugin-api';
 import { configureNvim } from './nvim';
 import { mobileShell } from './shell';
 import { loadMobileSessions } from './mobileSessions';
@@ -382,24 +383,43 @@ const TARGET_HELP = '@N (card id), @this, @parent, or a name (registered agent, 
 // stdout 으로. 질문은 인자와 표준 입력을 이어 붙인 것 (`sl llm --system "번역해" < a.md`, `cat a.md | sl llm "요약해"`). 표준 입력은
 // 심이 넘겨야 온다 — 원하면 `{$stdin: true}` 를 돌려주고 심이 읽어 다시 보낸다 (backend/cli). 사람이 치는 터미널에서 질문을
 // 인자로 줬으면 표준 입력을 기다리지 않는다. --messages 는 표준 입력이 [{role, content}, …] JSON 대화 전체 (마지막은 user)
-// WHY: 지금은 막아 둔다 — 누가 불렀는지 가리는 허용 판정(ticket front-request-gate)이 서기 전에는 사용자의 API 요금을 쓰는 길을
-//      열지 않는다 (사용자 결정 2026-11-16). 판정이 서면 LLM_VERB_OPEN 을 지운다
-const LLM_VERB_OPEN: boolean = false;
+// 사용자의 API 요금을 쓰는 길이라 허용 판정을 거친다 (gated — ticket front-request-gate, model/requestGate)
+// --schema <글>·--schema-file <파일>(요청자 cwd 기준, 세션 머신에서 읽는다)·--max-tokens <N> 은 창의 chat 에 넘긴다 — 표기 해석과 strict 규칙은
+// model/llmSchema (ticket llm-output-options, 사용자 결정 2026-11-20). 텍스트 답이 잘리면 잘린 답을 내고 0 (심은 stdout 과 stderr 경고를 함께
+// 낼 수 없다), 스키마 답이 잘리면 읽을 수 없는 JSON 이라 오류
 registerVerb({
   name: 'llm',
-  help: 'Ask the configured AI model; the prompt is the arguments followed by standard input (not implemented yet)',
+  help: 'Ask the configured AI model; the prompt is the arguments followed by standard input',
   args: [
     { name: 'system', kind: 'option', value: 'text', help: 'system message' },
     { name: 'messages', kind: 'flag', help: 'standard input is a JSON array of {role, content} messages ending with a user message' },
+    { name: 'schema', kind: 'option', value: 'type', help: 'answer as JSON of this shape: a TypeScript type like \'{ title: string, tags?: string[] }\' or a JSON Schema' },
+    { name: 'schema-file', kind: 'option', value: 'file', help: 'read --schema from a file' },
+    { name: 'max-tokens', kind: 'option', value: 'N', help: 'limit the answer length in tokens' },
     { name: 'prompt', kind: 'positional', variadic: true },
   ],
+  gated: true,
+  stdin: (a, raw) => a.messages === true || (Array.isArray(a.prompt) ? a.prompt.join(' ') : '') === '' || raw.stdinTty !== true,
   async run(a, v) {
-    if (!LLM_VERB_OPEN) throw new Error('llm: not implemented yet');
     const prompt = Array.isArray(a.prompt) ? a.prompt.join(' ') : '';
-    if (!('stdin' in v.raw)) throw new Error('this superlite CLI is too old for llm — update the CLI next to the daemon');
     const stdin = typeof v.raw.stdin === 'string' ? v.raw.stdin : null;
-    if (stdin === null && (a.messages === true || prompt === '' || v.raw.stdinTty !== true)) return { $stdin: true };
     const system = typeof a.system === 'string' ? a.system : undefined;
+    const opts: LlmChatOptions = {};
+    if (a['max-tokens'] !== undefined) {
+      const n = /^\d+$/.test(a['max-tokens'] as string) ? Number(a['max-tokens']) : 0;
+      if (!(Number.isSafeInteger(n) && n > 0)) throw new Error('--max-tokens: expected a positive integer');
+      opts.maxTokens = n;
+    }
+    if (a.schema !== undefined && a['schema-file'] !== undefined) throw new Error('--schema and --schema-file cannot be used together');
+    if (a.schema !== undefined || a['schema-file'] !== undefined) {
+      const [flag, text] = a.schema !== undefined ? ['--schema', a.schema as string] : ['--schema-file', await readSchemaFile(v, a['schema-file'] as string)];
+      try {
+        opts.schema = schemaFromText(text);
+      } catch (e) {
+        throw new Error(`${flag}: ${(e as Error).message}`);
+      }
+    }
+    let input: string;
     if (a.messages === true) {
       if (prompt !== '' || system !== undefined) throw new Error('--messages takes the whole conversation from standard input (no prompt, no --system)');
       let all: unknown;
@@ -410,13 +430,33 @@ registerVerb({
       }
       const last = Array.isArray(all) ? (all[all.length - 1] as { role?: unknown; content?: unknown } | undefined) : undefined;
       if (last?.role !== 'user' || typeof last.content !== 'string') throw new Error('--messages: expected an array of {role, content} ending with a user message');
-      return (await chat(last.content, { past: { messages: (all as LlmMessage[]).slice(0, -1) } })).text;
+      input = last.content;
+      opts.past = { messages: (all as LlmMessage[]).slice(0, -1) };
+    } else {
+      input = [prompt, stdin ?? ''].filter((x) => x.trim() !== '').join('\n\n');
+      if (input === '') throw new Error('llm: empty prompt');
+      if (system !== undefined) opts.system = system;
     }
-    const input = [prompt, stdin ?? ''].filter((x) => x.trim() !== '').join('\n\n');
-    if (input === '') throw new Error('llm: empty prompt');
-    return (await chat(input, system !== undefined ? { system } : {})).text;
+    try {
+      return (await chat(input, opts)).text;
+    } catch (e) {
+      if (e instanceof LlmTruncatedJson) throw new Error(`llm: ${e.message}${opts.maxTokens !== undefined ? ` (--max-tokens ${opts.maxTokens})` : ''}`);
+      throw e;
+    }
   },
 });
+
+/** --schema-file — 요청자 cwd 기준, 그 터미널의 세션 머신에서 읽는다 */
+async function readSchemaFile(v: VerbCtx, file: string): Promise<string> {
+  let r: FileContent;
+  try {
+    r = await v.ctx.backend.readFile(resolveAgainst(v.cwd, file));
+  } catch (e) {
+    throw new Error(`--schema-file: ${file}: ${(e as Error).message}`);
+  }
+  if (r.unopenable !== undefined) throw new Error(`--schema-file: ${file}: ${r.unopenable.kind === 'binary' ? 'not a text file' : 'too large'}`);
+  return r.content;
+}
 
 /**
  * 연결 확인 (사용자 결정 2026-09-24) — 훅·스크립트가 "superlite 안인가" 를 한 줄로 판정한다: `superlite ping >/dev/null 2>&1`.

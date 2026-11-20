@@ -51,6 +51,8 @@ export function createSlviews(
   backend: ThinBackend, editorsM: ReturnType<typeof createEditors>, termsM: ReturnType<typeof createTerminals>, root: string | null,
 ) {
   const states = reactive(new Map<string, SlviewState>());
+  /** 도는 trigger 명령의 터미널 id → 그 덱 — fileOfTerm 이 요청자를 구성 파일로 잇는다 */
+  const runTerms = new Map<number, DeckTab>();
   const queues = new Map<string, Promise<void>>();
   const trustKey = (path: string) => `${root ?? ''}\n${path}`;
 
@@ -196,6 +198,7 @@ export function createSlviews(
       return;
     }
     const session = backend.createTerminal(200, 50, undefined, cwd, undefined, true, call);
+    runTerms.set(session.id, deck);
     let out = '';
     session.onData((d, done) => {
       out = (out + d).slice(-20000);
@@ -203,6 +206,7 @@ export function createSlviews(
     });
     session.onExit((code) => {
       session.dispose();
+      runTerms.delete(session.id);
       if (code === 0) st.runs = st.runs.filter((x) => x !== r);
       else {
         r.state = 'failed';
@@ -224,5 +228,18 @@ export function createSlviews(
     if (st) st.runs = st.runs.filter((r) => r !== run);
   }
 
-  return { stateOf, sync, trust, rerun, dismissRun };
+  /** 그 터미널(데몬의 term id)을 띄운 구성 파일의 절대 경로 — 터미널 칸이거나 trigger 실행이면. 아니면 null. 창 요청의 허용 판정
+   *  (model/requestGate)이 요청이 온 자리를 정하는 데 쓴다: trigger 의 요청도 그 파일의 요청이다 (사용자 결정 2026-11-17) */
+  async function fileOfTerm(term: number): Promise<string | null> {
+    let deck = runTerms.get(term);
+    if (deck === undefined) {
+      const inst = termsM.terminals.list.find((t) => t.session.id === term && t.tmux === undefined);
+      if (inst !== undefined) deck = decks().find((o) => Object.values(states.get(o.deck.id)?.cards ?? {}).includes(`terminal:${inst.id}`))?.deck;
+    }
+    if (deck === undefined) return null;
+    const path = deck.slview!;
+    return `${await cwdOf(path)}/${path.slice(path.lastIndexOf('/') + 1)}`;
+  }
+
+  return { stateOf, sync, trust, rerun, dismissRun, fileOfTerm };
 }

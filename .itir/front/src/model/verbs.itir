@@ -1,6 +1,7 @@
 import { PluginVerbs, VerbArg, VerbArgs, VerbContext, VerbDef } from '../../../plugin-api'
 import { inScope, instanceKey, machineOf, onPluginDeactivate, plugins, PluginRecord } from './plugin'
 import { wakePlugins } from './pluginBus'
+import { gate } from './requestGate'
 import { SessionCtx } from './session'
 import { activeSessionCtx, sessions, SessionTab } from './sessions'
 
@@ -16,7 +17,7 @@ export fn createVerbsApi(rec) -> PluginVerbs {
   role: 플러그인 api.verbs — register 는 그 인스턴스(키·id·머신·이 PC 의 ui 인지)를 owner 로 등록(충돌 throw → activate 실패로 남는다), run(name, argv, as?) 은 활성 세션(activeSessionCtx·sessions.activeId)으로 dispatch — as(자기 동사의 run 이 받은 VerbContext)가 있으면 그 요청자의 cwd·tmux 로 (card.new 처럼 요청자 tmux 가 필요한 동사를 플러그인 동사가 이어 부른다, ticket orchestration-plugin), 없으면 cwd 는 워크스페이스 루트·tmux null
 }
 export fn dispatch(tab, ctx, method, p) -> result {
-  role: 요청 하나의 처리 — host.handleRequest 가 부른다. method 'help' → 전체 사용법. 항목 해석(resolve → 없으면 wakePlugins 뒤 재시도 → 그룹 사용법 에러 또는 unknown verb 에러) → `--help` 면 helpOf → parseArgs → run(args, VerbCtx{tab, ctx, cwd, tmux, raw: params 원본})
+  role: 요청 하나의 처리 — host.handleRequest 가 부른다. method 'help' → 전체 사용법. 항목 해석(resolve → 없으면 wakePlugins 뒤 재시도 → 그룹 사용법 에러 또는 unknown verb 에러) → `--help` 면 helpOf → parseArgs → 항목에 stdin 이 있으면 표준 입력 단계(심이 stdin 칸을 싣지 않았으면 'too old' 에러, 아직 넘기지 않았고 stdin(args, raw) 가 true 면 `{$stdin: true}` — 와이어 v55) → 항목이 gated 면 requestGate.gate(ctx, 이름, 인자, params.caller) 로 허용 판정(ticket front-request-gate — 모든 판정 대상 동사의 공통 단계, 거부면 throw. 표준 입력 뒤라 같은 요청을 두 번 묻지 않는다. 동사별로 인자를 보는 판정도 이 자리에 더한다) → run(args, VerbCtx{tab, ctx, cwd, tmux, raw: params 원본})
 }
 export fn parseArgs(entry, argv) -> VerbArgs {
   role: 스키마로 argv 해석 — `--` 앞은 `--name [값]`(스키마의 option·flag 만, 미지 옵션·값 없는 option 은 에러)과 위치 인자, 뒤는 rest. flag 는 없으면 false. positional 은 순서대로, variadic 은 남은 전부. rest 는 `--` 뒤(없으면 남는 위치 인자). required 가 비면·남는 위치 인자가 있으면·rest 없는데 `--` 뒤가 있으면 사용법을 담은 에러

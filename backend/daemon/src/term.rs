@@ -54,6 +54,12 @@ pub(crate) fn owner_of(terms: &Terms, tty: &str, tmux_id: Option<&str>) -> Optio
         .max()
 }
 
+/// 그 tty 를 pty 로 쓰는 plain 터미널의 id (와이어 v56 caller.term, ticket front-request-gate) — tmux 터미널은 pane 의 tty 가
+/// 따로라 여기에 걸리지 않는다
+pub(crate) fn plain_id_of(terms: &Terms, tty: &str) -> Option<u64> {
+    terms.lock().unwrap().iter().find(|(_, t)| t.tmux_id.is_none() && t.tty.as_deref() == Some(tty)).map(|(id, _)| *id)
+}
+
 /// master pty 의 슬레이브 tty 경로 (detach-client -t 대상) — ptsname 은 정적 버퍼라 직렬화한다.
 /// unix 전용 (Windows 는 tmux 가 없어 detach 대상도 없다)
 #[cfg(unix)]

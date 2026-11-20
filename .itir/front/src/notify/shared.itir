@@ -1,0 +1,7 @@
+role: 본 창↔알림 창 공용 정의 (ticket topmost-notify-window) — 항목 형식(NotifyItem: id·출처 창 label src·kind·title·message·go), 알림 창 label, Tauri 이벤트 이름(ITEM_EVENT 본 창 → 알림 창, GO_EVENT 알림 창 → 출처 창)
+
+export type NotifyKind
+export type NotifyItem
+export val NOTIFY_LABEL
+export val ITEM_EVENT
+export val GO_EVENT

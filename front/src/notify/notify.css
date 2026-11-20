@@ -1,0 +1,33 @@
+/* 알림 상자 모양 (ticket topmost-notify-window, 사용자 확정 — 조사 보고서 6절의 A2·E6-35·W1). 앱의 알림 창 페이지와 웹 본 창의 겹침 층이
+   같이 쓰므로 모두 .nw 아래로 한정한다 — 본 창에는 전역 규칙(* border-box)과 흔한 클래스 이름(.row 등)이 있다.
+   앱의 알림 창은 완전히 투명하고 창 효과·Windows 그림자를 쓰지 않는다. 반투명 상자·테두리·둥근 모서리는 여기서 그린다 */
+.nw * { box-sizing: content-box; }
+
+/* A2 상자 — 숯색 80%, 흰 테두리 12%, 폭 280px */
+.nw { width: 280px; box-sizing: border-box; color: #f0f0f0; background: rgba(28, 28, 32, .8); border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: 10px; padding: 3px; font: 13px/1.5 'Segoe UI Variable', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+  user-select: none; cursor: default; }
+
+/* 줄 하나 = 색 점 · 이름 · 메시지 · (올린 줄에만) 가기 체크. 시각은 두지 않는다 */
+.nw .row { display: flex; align-items: center; gap: 8px; padding: 3px 5px 3px 9px; min-height: 20px; border-radius: 7px; }
+.nw .row:hover { background: rgba(255, 255, 255, .07); }
+.nw .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.nw .dot.done { background: #3fb950; } .nw .dot.input { background: #f2c14e; } .nw .dot.error { background: #f85149; } .nw .dot.info { background: #58a6ff; }
+.nw .txt { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.nw .t1 { flex: none; max-width: 48%; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nw .t2 { flex: 1; min-width: 0; font-size: 11.5px; opacity: .78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nw .go { flex: none; margin: 0; font: inherit; cursor: pointer; background: none; border: 0; color: rgba(255, 255, 255, .7); padding: 3px 4px; border-radius: 4px; }
+.nw .go svg { display: block; }
+.nw .go:hover { color: #fff; background: rgba(255, 255, 255, .12); }
+.nw .row:not(:hover) .go { visibility: hidden; }
+
+/* 새 항목 — 상자 안쪽 빛 E6-35: 종류 색(--k)을 진하기 35% 로 12px 번지게, 테두리에 70% 섞고 1.8초 동안 사라진다 */
+.nw.glow { animation: nw-glow 1.8s ease-out; }
+@keyframes nw-glow {
+  0%, 15% { border-color: color-mix(in srgb, var(--k) 70%, rgba(255, 255, 255, .12)); box-shadow: inset 0 0 12px color-mix(in srgb, var(--k) 35%, transparent); }
+  100% { box-shadow: inset 0 0 12px transparent; }
+}
+
+/* 알림이 없을 때 W1 — 폭 그대로, 높이 한 줄(32px), 가운데에 회색조·밝기 60%·진하기 30% 로고. 배경 무늬라 마우스에 반응하지 않는다 */
+.nw.empty { display: flex; justify-content: center; padding: 5px; }
+.nw.empty svg { display: block; width: 20px; height: 20px; filter: grayscale(1) brightness(.6); opacity: .3; pointer-events: none; }
