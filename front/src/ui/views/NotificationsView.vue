@@ -5,7 +5,7 @@ import { onBeforeUnmount, ref } from 'vue';
 import { notifyFeed, removeNotice, setNotifySetting, type Notice } from '../../model/notifyFeed';
 import { settings, type Settings } from '../../model/settings';
 import { inApp } from '../../model/window';
-import { COLOR_HEX } from '../../notify/shared';
+import { dotHex } from '../../notify/shared';
 
 type NW = Settings['notifyWindow'];
 const DISMISS: [number, string][] = [[0, 'When the card is viewed'], [30, 'After 30 s'], [60, 'After 1 min'], [300, 'After 5 min'], [900, 'After 15 min']];
@@ -50,7 +50,7 @@ const checked = (e: Event): boolean => (e.target as HTMLInputElement).checked;
         :title="`${n.message}\n${n.title}`"
         @click="open(n)"
       >
-        <span class="dot" :style="{ background: COLOR_HEX[n.color] }" />
+        <span class="dot" :style="{ background: dotHex(n.color) }" />
         <span class="message">{{ n.message }}</span>
         <span class="title">{{ n.title }}</span>
         <span class="time">{{ time(n.at) }}</span>

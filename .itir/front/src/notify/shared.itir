@@ -1,8 +1,11 @@
-role: 본 창↔알림 창 공용 정의 (ticket topmost-notify-window) — 항목 형식(NotifyItem: id·출처 창 label src·color·title(보낸 카드 이름)·message·go, 그리고 card(보낸 카드의 tmux 세션 id — 그 카드를 보면 지워진다)·key(같은 key 는 덮어쓴다)·ttl(ms 뒤 저절로 사라진다)), 지우기(NotifyDrop — card 또는 key), 모양(NotifyLook — 불투명도·폭·밀도), 알림 창 label, Tauri 이벤트 이름(ITEM_EVENT·DROP_EVENT·LOOK_EVENT 본 창 → 알림 창, GO_EVENT 알림 창 → 출처 창, READY_EVENT 알림 창 페이지가 뜨면 모든 창에 — 본 창들이 모양을 다시 보낸다). 점 색은 뜻 없는 이름 일곱(NOTIFY_COLORS red·orange·yellow·green·blue·purple·gray, COLOR_HEX) — 무엇에 어느 색을 쓸지는 보내는 쪽이 정한다 (ticket topmost-notify-window-usage, 사용자 결정 2026-11-21)
+role: 본 창↔알림 창 공용 정의 (ticket topmost-notify-window) — 항목 형식(NotifyItem: id·출처 창 label src·color(없으면 색 없음)·title(보낸 카드 이름)·message·go, 그리고 card(보낸 카드의 tmux 세션 id — 그 카드를 보면 지워진다)·key(같은 key 는 덮어쓴다)·ttl(ms 뒤 저절로 사라진다)), 지우기(NotifyDrop — card 또는 key), 모양(NotifyLook — 불투명도·폭·밀도), 알림 창 label, Tauri 이벤트 이름(ITEM_EVENT·DROP_EVENT·LOOK_EVENT 본 창 → 알림 창, GO_EVENT 알림 창 → 출처 창, READY_EVENT 알림 창 페이지가 뜨면 모든 창에 — 본 창들이 모양을 다시 보낸다). 점 색은 뜻 없는 이름 일곱(NOTIFY_COLORS red·orange·yellow·green·blue·purple·gray, COLOR_HEX). 색 없음은 dotHex 가 회색으로 그릴 뿐 gray 와 다른 값이다 (사용자 결정 2026-11-21) — 무엇에 어느 색을 쓸지는 보내는 쪽이 정한다 (ticket topmost-notify-window-usage, 사용자 결정 2026-11-21)
 
 export val NOTIFY_COLORS
 export type NotifyColor
 export val COLOR_HEX
+export fn dotHex(c) {
+  role: 그리는 점 색 — 색 없음이면 gray 의 hex
+}
 export type NotifyItem
 export type NotifyDrop
 export type NotifyLook

@@ -52,6 +52,7 @@ function ctxFor(): PluginViewCtx {
     setIcon() {},
     setBadge() {},
     setTopInset() {},
+    notifyBox() {},
     close() {
       void closeFloat(decks.sharedFor(props.card), e);
     },

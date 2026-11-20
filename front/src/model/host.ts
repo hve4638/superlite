@@ -173,12 +173,12 @@ registerVerb({
   name: 'notify',
   help: 'Show a notification as a toast and in the notification box',
   args: [
-    { name: 'color', kind: 'option', value: 'red|orange|yellow|green|blue|purple|gray', help: 'dot color in the notification box (default gray)' },
+    { name: 'color', kind: 'option', value: 'red|orange|yellow|green|blue|purple|gray', help: 'dot color in the notification box (none if omitted)' },
     { name: 'message', kind: 'positional', variadic: true, required: true },
   ],
   run(a, v) {
-    const color = (a.color ?? 'gray') as NotifyColor;
-    if (!NOTIFY_COLORS.includes(color)) throw new Error(`unknown color: ${String(a.color)} (${NOTIFY_COLORS.join(', ')})`);
+    const color = a.color as NotifyColor | undefined;
+    if (color !== undefined && !NOTIFY_COLORS.includes(color)) throw new Error(`unknown color: ${String(a.color)} (${NOTIFY_COLORS.join(', ')})`);
     const message = (a.message as string[]).join(' ');
     notify('info', message);
     noticeFromShell(v.tab, v.ctx, v.tmux, color, message);

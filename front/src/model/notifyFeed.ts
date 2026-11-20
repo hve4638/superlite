@@ -1,5 +1,6 @@
 /**
- * 알림 상자에 무엇을 올리는가 (ticket topmost-notify-window-usage) — 에이전트 끝남(running → idle)·입력 대기(needsInput)·`sl notify`.
+ * 알림 상자에 무엇을 올리는가 (ticket topmost-notify-window-usage) — 에이전트 끝남(running → idle)·입력 대기(needsInput)·`sl notify`,
+ * 그리고 플러그인 카드 화면의 ctx.notifyBox (ticket plugin-card-agent-notify — sl notify 와 같되 토스트 없이).
  * 받은 알림은 모두 이 창의 보관 목록(사이드바 종 뷰)에 쌓이고, 설정(settings.notifyWindow)이 허락하면 상자(model/notifyWindow)에도 오른다.
  *
  * - 줄에는 보낸 카드 이름이 붙는다. 그 카드를 보고 있으면(창 포커스 + 보이는 카드) 상자에 올리지 않는다.
@@ -20,7 +21,7 @@ import {
   dropFromNotifyWindow, forwardToNotifyWindow, hideNotifyWindow, notifyOverlay, setNotifyFullscreenHide, setNotifyLook, showNotifyWindow,
 } from './notifyWindow';
 import { tauri } from './tauri';
-import type { NotifyColor } from '../notify/shared';
+import { NOTIFY_COLORS, type NotifyColor } from '../notify/shared';
 
 /** 알림 종류 — 거르기(settings.notifyWindow.show)와 다시 띄우기(reshow)의 단위 */
 export type NoticeKind = 'done' | 'input' | 'notify';
@@ -28,11 +29,12 @@ export type NoticeKind = 'done' | 'input' | 'notify';
 export interface Notice {
   id: number;
   kind: NoticeKind;
-  color: NotifyColor;
+  /** 없으면 색 없음 (회색으로 그린다) */
+  color?: NotifyColor;
   title: string;
   message: string;
   at: number;
-  /** 보낸 카드의 tmux 세션 id — 그 카드를 보면 seen */
+  /** 보낸 카드의 보관소 id (터미널은 tmux 세션 id, 플러그인 카드는 card id — 비보존이면 탭 id) — 그 카드를 보면 seen */
   card?: string;
   seen: boolean;
   go?: () => void;
@@ -53,7 +55,7 @@ function bellViewShown(): boolean {
 
 interface Post {
   kind: NoticeKind;
-  color: NotifyColor;
+  color?: NotifyColor;
   title: string;
   message: string;
   card?: string;
@@ -141,7 +143,7 @@ function cardSeen(tmuxId: string): void {
 }
 
 /** `sl notify [--color C] 메시지` — 요청자 카드(tmux)가 있으면 그 카드 이름으로, 없으면 세션 이름으로 */
-export function noticeFromShell(tab: SessionTab, ctx: SessionCtx, tmux: string | null, color: NotifyColor, message: string): void {
+export function noticeFromShell(tab: SessionTab, ctx: SessionCtx, tmux: string | null, color: NotifyColor | undefined, message: string): void {
   const card = tmux === null ? null : cardOf(tab, ctx, tmux);
   post({
     kind: 'notify', color, message,
@@ -150,6 +152,57 @@ export function noticeFromShell(tab: SessionTab, ctx: SessionCtx, tmux: string |
     watching: tmux !== null && ctx.terminals.agent.watchingTmux(tmux),
     go: card?.go ?? (() => activateSession(tab.id)),
   });
+}
+
+/** 플러그인 카드의 줄 열쇠 — 보관소 id 라 다른 창의 같은 카드와 같고 카드를 옮겨도 그대로다 */
+function cardKey(at: SessionCtx, t: Tab): string {
+  return (t.kind === 'plugin' ? at.decks.sidOf(t) : undefined) ?? t.id;
+}
+
+/** 이 세션에서 본문에 보이는 탭·카드 — 그룹마다 활성 탭(덱이면 활성 카드) */
+function visibleLeaves(at: SessionCtx): Tab[] {
+  return at.editors.editors.groups.flatMap((g) => {
+    const t = g.tabs.find((t) => t.id === g.activeTabId);
+    if (!t) return [];
+    return [t.kind === 'deck' ? t.cards.tabs.find((c) => c.id === t.cards.activeTabId) ?? t : t];
+  });
+}
+
+/** ctx.notifyBox — at 은 그 화면이 든 세션(배경이어도), tabId 는 그 탭·카드. 줄 제목은 그 카드 이름, 가기는 그 세션 탭 + 그 카드.
+ *  그 카드를 보고 있으면(창 포커스 + 활성 세션 + 보이는 카드) 보관만 한다. 색을 빼면 색 없음 */
+export function noticeFromView(at: SessionCtx, tabId: string, color: NotifyColor | undefined, message: string): void {
+  if (color !== undefined && !NOTIFY_COLORS.includes(color)) throw new Error(`unknown color: ${String(color)} (${NOTIFY_COLORS.join(', ')})`);
+  const tab = sessions.list.find((t) => sessionCtxOf(t.id) === at);
+  const leaf = at.editors.locate(tabId)?.tab;
+  if (!tab || !leaf) return;
+  post({
+    kind: 'notify', color, message,
+    title: cardLabel(leaf),
+    card: cardKey(at, leaf),
+    watching: document.hasFocus() && sessions.activeId === tab.id && visibleLeaves(at).includes(leaf),
+    go: () => {
+      activateSession(tab.id);
+      // 누를 때 다시 찾는다 — 그 사이 다른 덱·그룹으로 옮겨졌을 수 있다
+      const now = at.editors.locate(tabId);
+      if (!now) return;
+      if (now.deck) at.editors.setActiveCard(now.group.id, now.deck.id, tabId);
+      else at.editors.setActiveTab(now.group.id, tabId);
+      at.editors.requestFocus();
+    },
+  });
+}
+
+/** 그 플러그인 카드를 봤다 — 화면 안을 눌렀을 때 (PluginView) */
+export function viewSeen(at: SessionCtx, tabId: string): void {
+  const leaf = at.editors.locate(tabId)?.tab;
+  if (leaf) cardSeen(cardKey(at, leaf));
+}
+
+/** 보이는 플러그인 카드는 본 것 — 보이는 카드가 바뀌거나 창이 포커스를 받을 때. 터미널 카드는 model/agent 의 seenVisible 이 한다 */
+function seenVisibleViews(): void {
+  const at = sessionCtxOf(sessions.activeId);
+  if (!at || !document.hasFocus()) return;
+  for (const t of visibleLeaves(at)) if (t.kind === 'plugin') cardSeen(cardKey(at, t));
 }
 
 /** 종 뷰를 열면 다 읽은 것 */
@@ -189,6 +242,11 @@ export function initNotifyFeed(): void {
   }, setNotifyLook, { immediate: true, deep: true });
   watch(() => settings.notifyWindow.hideInFullscreen, setNotifyFullscreenHide, { immediate: true });
   watch(bellViewShown, (on) => { if (on) markNoticesRead(); });
+  watch(() => {
+    const at = sessionCtxOf(sessions.activeId);
+    return at ? visibleLeaves(at).map((t) => t.id).join(',') : '';
+  }, seenVisibleViews);
+  window.addEventListener('focus', seenVisibleViews);
   if (!settings.notifyWindow.enabled) return;
   if (tauri) void tauri.core.invoke('notify_window_open', { reveal: false });
   else notifyOverlay.shown = true;

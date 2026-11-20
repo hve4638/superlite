@@ -11,12 +11,17 @@ export type NotifyColor = (typeof NOTIFY_COLORS)[number];
 export const COLOR_HEX: Record<NotifyColor, string> = {
   red: '#f85149', orange: '#f0883e', yellow: '#f2c14e', green: '#3fb950', blue: '#58a6ff', purple: '#bc8cff', gray: '#8b949e',
 };
+/** 그리는 점 색 — 색 없음(보낸 쪽이 색을 주지 않음)은 회색으로 그릴 뿐 gray 와 다른 값이다 (사용자 결정 2026-11-21) */
+export function dotHex(c: NotifyColor | undefined): string {
+  return COLOR_HEX[c ?? 'gray'];
+}
 
 export interface NotifyItem {
   id: string;
   /** 출처 창 label — "가기" 를 이 창에 돌려보낸다 */
   src: string;
-  color: NotifyColor;
+  /** 없으면 색 없음 */
+  color?: NotifyColor;
   /** 보낸 카드 이름 (카드가 아니면 세션 이름) */
   title: string;
   message: string;

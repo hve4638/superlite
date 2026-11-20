@@ -5,7 +5,7 @@
  * 같은 key 의 줄은 덮어쓰고, ttl 이 지난 줄은 저절로 사라진다 — 포인터가 상자 위에 있는 동안은 기다린다 (ticket topmost-notify-window-usage).
  */
 import './notify.css';
-import { COLOR_HEX, type NotifyDrop, type NotifyItem, type NotifyLook } from './shared';
+import { dotHex, type NotifyDrop, type NotifyItem, type NotifyLook } from './shared';
 
 export interface NotifyBoxHost {
   /** 왼쪽 단추로 상자(단추 밖)를 눌렀다 — 끌기 시작. 포인터는 상자가 잡는다 */
@@ -28,7 +28,7 @@ function esc(s: string): string {
 const CHECK = '<svg viewBox="0 0 12 12" width="12" height="12"><path d="M2.5 6.5l2.5 2.5 4.5-5" fill="none" stroke="currentColor" ' +
   'stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>';
 function row(it: NotifyItem): string {
-  return `<div class="row" data-id="${esc(it.id)}"><span class="dot" style="background: ${COLOR_HEX[it.color]}"></span>` +
+  return `<div class="row" data-id="${esc(it.id)}"><span class="dot" style="background: ${dotHex(it.color)}"></span>` +
     `<div class="txt"><div class="t1">${esc(it.message)}</div><div class="t2">${esc(it.title)}</div></div>` +
     (it.go ? `<button class="go" data-go="${esc(it.id)}" title="가기">${CHECK}</button>` : '') + '</div>';
 }
@@ -54,9 +54,9 @@ export function mountNotifyBox(root: HTMLElement, host: NotifyBoxHost): NotifyBo
   const expires = new Map<string, number>();
   let look: NotifyLook = { opacity: 80, width: 280, density: 'normal' };
 
-  /** glow = 새 항목의 색 — 상자를 새로 그리므로 안쪽 빛 애니메이션이 처음부터 돈다 */
-  function render(glow?: NotifyItem['color']): void {
-    const style = `--nw-a: ${look.opacity / 100}; --nw-w: ${look.width}px${glow ? `; --k: ${COLOR_HEX[glow]}` : ''}`;
+  /** glow = 새 항목의 점 색(hex) — 상자를 새로 그리므로 안쪽 빛 애니메이션이 처음부터 돈다 */
+  function render(glow?: string): void {
+    const style = `--nw-a: ${look.opacity / 100}; --nw-w: ${look.width}px${glow ? `; --k: ${glow}` : ''}`;
     const cls = `nw ${look.density}${items.length ? '' : ' empty'}${glow ? ' glow' : ''}`;
     root.innerHTML = `<div class="${cls}" style="${style}">${items.length ? items.map(row).join('') : LOGO}</div>`;
   }
@@ -130,7 +130,7 @@ export function mountNotifyBox(root: HTMLElement, host: NotifyBoxHost): NotifyBo
       items.unshift(it);
       for (const old of items.splice(MAX_ROWS)) expires.delete(old.id);
       if (it.ttl) expires.set(it.id, Date.now() + it.ttl);
-      render(it.color);
+      render(dotHex(it.color));
     },
     drop(d) {
       if (remove((x) => ('card' in d ? x.card !== d.card : x.key !== d.key))) render();

@@ -276,7 +276,7 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
   put(m, 'services', ctx.services, ['start', 'stop', 'list', 'send', 'connect', 'open', 'onMessage']);
   putFolder(m, ctx.folder);
   m.set('platform', loose(ctx.platform));
-  for (const n of ['setState', 'setTitle', 'setIcon', 'setBadge', 'setTopInset', 'commitReplace', 'cancelReplace', 'cancelStaged', 'close', 'onOutside'] as const) m.set(n, loose(ctx[n], ctx));
+  for (const n of ['setState', 'setTitle', 'setIcon', 'setBadge', 'setTopInset', 'notifyBox', 'commitReplace', 'cancelReplace', 'cancelStaged', 'close', 'onOutside'] as const) m.set(n, loose(ctx[n], ctx));
   if (ctx.shared !== null) put(m, 'shared', ctx.shared, ['get', 'all', 'set', 'on']);
   m.set('notify', (severity, message, action, opts) => notifyFromPlugin(rec.id, severity as never, String(message), action as never, opts as never));
   m.set('main.call', (iface, method, ...args) => mainCall(rec, iface, method, args));

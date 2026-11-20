@@ -239,6 +239,9 @@ export interface PluginServices {
 
 export type Severity = 'info' | 'warning' | 'error';
 
+/** 알림 상자의 점 색 (ctx.notifyBox) — `sl notify --color` 와 같은 일곱. 뜻 없는 이름이라 무엇에 어느 색을 쓸지는 보내는 쪽이 정한다 */
+export type NotifyColor = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple' | 'gray';
+
 export interface NotifyAction {
   label: string;
   run: () => void;
@@ -353,6 +356,11 @@ export interface PluginViewCtx {
    *  선 아래에 그린다 (ticket card-corner-placement). 기본 0(본문 맨 위). 화면이 있는 동안만 유지되므로 mount 때와 높이가 바뀔 때 알린다.
    *  사이드바·떠 있는 창 자리에서는 무동작 */
   setTopInset(px: number): void;
+  /** 알림 상자(항상 위)와 사이드바 종 뷰에 한 줄 — 그 card 안에서 친 `sl notify [--color C] 메시지` 와 같고 토스트는 없다 (ticket
+   *  plugin-card-agent-notify). 줄 제목은 이 card 의 이름, 가기는 이 card 로 (배경 세션이어도 그 세션의 이 card). 사용자가 이 card 를 보고
+   *  있으면(창 포커스 + 보이는 card) 종 뷰에만 쌓고, 이 card 를 보거나 화면 안을 누르면 이 card 의 줄이 상자에서 사라진다. 보낼 때마다 새 줄이다.
+   *  color 를 빼면 색 없음(회색으로 그린다). 모르는 color 면 throw. 사이드바·떠 있는 창 자리에서는 무동작 */
+  notifyBox(message: string, opts?: { color?: NotifyColor }): void;
   /** 이 뷰가 든 card 의 창과 무관한 id (ticket deck-card-model) — 보존 card 는 보관소가 발급한 id, 비보존은 탭 id. api.services 의
    *  owner 와 같은 값이라 그대로 넘기면 card 가 제거될 때 그 서비스가 끝난다. 보존 card 는 등록이 끝나기 전 mount 되면 탭 id 일 수 있다.
    *  사이드바는 null */
@@ -946,6 +954,7 @@ export interface ViewCtx {
   setTitle(title: string): Promise<void>;
   setIcon(codicon: string): Promise<void>;
   setBadge(badge: string | number | null): Promise<void>;
+  notifyBox(message: string, opts?: { color?: NotifyColor }): Promise<void>;
   shared: Async<SharedState> | null;
   staged: boolean;
   commitReplace(): Promise<void>;

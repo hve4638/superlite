@@ -7,6 +7,7 @@ import { frameEntry, openFrameView } from '../../model/pluginRenderer';
 import type { PluginFrame } from '../../model/pluginFrame';
 import { activeMachine, copyToRemote, machineOf, viewSessionApi } from '../../model/plugin';
 import { hideFloatingSideBar } from '../../model/workbench';
+import { noticeFromView, viewSeen } from '../../model/notifyFeed';
 import { errText, notify } from '../../model/notifications';
 import { CODE_KEYS, priorityChords, runKeybinding } from '../../model/commands';
 import { guardFrameKeys } from '../../model/frameKeys';
@@ -91,6 +92,10 @@ function ctxFor(): PluginViewCtx {
     setTopInset(px) {
       if (tab) setCardTopInset(tab.id, px);
     },
+    // 알림 상자 (ticket plugin-card-agent-notify) — 이 카드가 든 세션에 묶는다. verbs.run('notify') 는 활성 세션으로 간다
+    notifyBox(message, opts) {
+      if (tab && scope) noticeFromView(scope.ctx, tab.id, opts?.color, String(message));
+    },
     // 떠 있는 창 자리(FloatView)만의 것
     close() {},
     onOutside: () => () => {},
@@ -101,6 +106,8 @@ function ctxFor(): PluginViewCtx {
 // 못 잡는다. 포커스가 아니라 누름으로만 접는다 (카드가 스스로 포커스를 가져가도 접히면 안 된다, 사용자 결정 2026-10-21). 사이드바 안 뷰는 접지 않는다
 function onFrameDown(): void {
   if (props.where !== 'sidebar') hideFloatingSideBar();
+  // 화면 안을 누르면 그 카드를 본 것 — 알림 상자의 그 카드 줄을 지운다
+  if (props.tab && scope) viewSeen(scope.ctx, props.tab.id);
 }
 
 async function mountFrame(d: PluginViewDef): Promise<void> {
