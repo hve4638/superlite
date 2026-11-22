@@ -2,11 +2,12 @@
  * 항상 위 알림 창 페이지 (ticket topmost-notify-window) — 상자(notify/box)를 창 전체로 쓴다. Vue 없이 DOM 만 쓴다.
  * 항목은 ITEM_EVENT 로 받는다. 끌기 = 포인터를 따라 notify_window_drag_*, 우클릭 = Windows 메뉴의 "숨기기"(notify_window_menu),
  * 가기 = 출처 창에 GO_EVENT + 그 창을 앞으로(notify_window_go). 창 크기는 상자에 맞춘다(notify_window_fit).
- * 지우기는 DROP_EVENT, 모양은 LOOK_EVENT 로 받는다 — 뜨자마자 READY_EVENT 를 본 창들에 내 모양을 받는다.
+ * 지우기는 DROP_EVENT, 모양은 LOOK_EVENT 로 받는다 — 뜨자마자 READY_EVENT 를 본 창들에 내 모양을 받는다. 숨긴 창을 다시 보이면 앱이
+ * CLEAR_EVENT 를 보낸다 (ticket notify-options).
  */
 import { tauri } from '../model/tauri';
 import { mountNotifyBox } from './box';
-import { DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, READY_EVENT, type NotifyDrop, type NotifyItem, type NotifyLook } from './shared';
+import { CLEAR_EVENT, DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, READY_EVENT, type NotifyDrop, type NotifyItem, type NotifyLook } from './shared';
 
 const invoke = (cmd: string, args?: Record<string, unknown>): Promise<unknown> =>
   tauri ? tauri.core.invoke(cmd, args) : Promise.resolve(null);
@@ -46,5 +47,6 @@ if (tauri) {
     tauri.event.listen(ITEM_EVENT, (e) => box.add(e.payload as NotifyItem), target),
     tauri.event.listen(DROP_EVENT, (e) => box.drop(e.payload as NotifyDrop), target),
     tauri.event.listen(LOOK_EVENT, (e) => box.look(e.payload as NotifyLook), target),
+    tauri.event.listen(CLEAR_EVENT, () => box.clear(), target),
   ]).then(() => tauri?.event.emit(READY_EVENT));
 }

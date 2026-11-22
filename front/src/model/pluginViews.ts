@@ -1,4 +1,4 @@
-// 플러그인 화면 (ticket plugin-views, decision/plugin-architecture C·D). api.views·sidebar·settings·commands 와 notify 의 카드 대상을
+// 플러그인 화면 (ticket plugin-views, decision/plugin-architecture C·D). api.views·sidebar·settings·commands 와 notify 를
 // 채운다 — plugin.ts createApi 가 여기의 create*Api(id) 를 붙인다. 뷰 레지스트리는 플러그인 id → 뷰 id → 정의(mount/unmount/files)
 // 이고, 탭은 kind 'plugin' 하나(editors.PluginTab — pluginId·viewId·state 만 기억)라 플러그인마다 kind 가 늘지 않는다. 그리는 것은
 // ui/editor/PluginView(Shadow DOM 슬롯, 탭·카드·사이드바 공용)이며 레지스트리가 반응형이라 플러그인이 늦게(복원 뒤·재로드 뒤)
@@ -12,7 +12,7 @@
 // 사이드바 뷰릿 id 는 머신과 무관해서 세션을 바꾸면 같은 자리에 그 머신의 인스턴스가 그린다.
 import { reactive, toRaw, watch } from '@vue/reactivity';
 import type {
-  NotifyAction, OpenViewOpts, PluginCommands, PluginViewCtx, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, Severity, SettingItem, SettingsSection, SidebarItem,
+  NotifyOptions, OpenViewOpts, PluginCommands, PluginNotify, PluginViewCtx, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, SettingItem, SettingsSection, SidebarItem,
 } from '../../../plugin-api';
 import { activeMachine, createStorage, inScope, instanceKey, machineOf, minimalMachine, onPluginDeactivate, plugins, recordOf, scopeSessions, sessionFor, type PluginRecord } from './plugin';
 import { activeCtx, ctx } from './ctx';
@@ -23,8 +23,10 @@ import { registerCommand, unregisterCommands } from './commands';
 import { globToRegExp } from './glob';
 import { showViewlet, workbench } from './workbench';
 import { errText, notify } from './notifications';
-import { pushCardNotice, type CardNotice, type CardNoticeAction } from './terminal';
+import type { CardNotice, CardNoticeAction } from './terminal';
 import { activateSession, allSessionCtxs, sessionCtxOf, sessions } from './sessions';
+import { clearFromPlugin, noticeFromPlugin } from './notifyFeed';
+import { resolvePluginNotifyOpts } from './notifyOptions';
 import { freshCardId } from './decks';
 
 // ---- 뷰 레지스트리
@@ -455,39 +457,16 @@ export async function runPluginCardNotice(cardId: string, noticeId: number, acti
   if (action) await action.run();
 }
 
-/** 그 탭·카드가 든 세션 탭 id — 배경 세션 포함. 없으면 null */
-function sessionOfTab(id: string): string | null {
-  return sessions.list.find((t) => {
-    const c = sessionCtxOf(t.id);
-    return c !== null && findTab(id, c.editors.editors.groups) !== null;
-  })?.id ?? null;
-}
-
-/** api.notify — opts.card 가 살아 있는 탭·카드면 그 알림 센터에 항목으로 (터미널 카드는 terminal.ts 의 목록), 아니면 토스트.
- *  플러그인 탭·카드가 배경 세션에 있으면 토스트도 — 지금 보는 세션에서 알아채게, 액션은 그 세션으로 옮긴 뒤 부른다
- *  (ticket plugin-api-card-session, 사용자 확정 2026-10-09) */
-export function notifyFromPlugin(pluginId: string, severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): void {
-  const card = opts?.card;
-  if (card !== undefined) {
-    const notice: Omit<CardNotice, 'id'> = {
-      kind: `plugin:${pluginId}`, title: pluginId, message,
-      actions: action ? [{ label: action.label, primary: true, run: action.run }] : [],
-    };
-    if (card.startsWith('terminal:')) {
-      if (pushCardNotice(Number(card.slice('terminal:'.length)), notice)) return;
-    } else {
-      const sid = sessionOfTab(card);
-      if (sid !== null) {
-        notices.set(card, [...(notices.get(card) ?? []), { id: nextNoticeId++, ...notice }]);
-        noticesCollapsed.delete(card);
-        if (sid !== sessions.activeId) {
-          notify(severity, message, action && { label: action.label, run: () => { activateSession(sid); action.run(); } });
-        }
-        return;
-      }
-    }
-  }
-  notify(severity, message, action);
+/** 플러그인 알림 (ticket notify-options) — 카드가 아닌 곳(api.notify, 사이드바·떠 있는 창의 ctx.notify)의 notify. 줄 제목은 플러그인 id,
+ *  옵션은 model/notifyOptions — 틀리면 throw. alive 가 false 면(내려간 인스턴스의 남은 작업) 버린다. 토스트는 없다 */
+export function pluginNotify(pluginId: string, alive: () => boolean = () => true): PluginNotify {
+  return Object.assign(
+    (message: string, opts?: NotifyOptions) => {
+      const o = resolvePluginNotifyOpts(opts);
+      if (alive()) noticeFromPlugin(pluginId, o, String(message));
+    },
+    { clear: (id?: string) => { if (alive()) clearFromPlugin(pluginId, id); } },
+  );
 }
 
 /** 그 탭·카드가 든 세션과 자리 — 배경 세션 포함. 숨긴 deck 은 열지 않는다 */

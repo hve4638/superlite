@@ -2,6 +2,6 @@
 // 설정 탭의 개발 폴더에 이 폴더 경로를 적으면 로드된다. 타입은 @superlite/plugin (repo 의 plugin-api/).
 /** @param {import('@superlite/plugin').PluginApi} api */
 export function activate(api) {
-  api.notify('info', 'hello plugin activated');
+  api.notify('hello plugin activated');
   return { greet: (name) => `hello, ${name}` };
 }

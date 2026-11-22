@@ -2,7 +2,7 @@ import { hasAnyDirty, allSessionCtxs, allTerminals, activeSessionCtx, sessions, 
 import { trackMobileSessions } from '../../model/mobileSessions'
 import { flushAllWorkspaces } from '../../model/workspaceState'
 import { terminalState, attachTerminal, createTerminal, killDeckListed, refreshTerminals, TerminalInstance } from '../../model/terminal'
-import { listedDot } from '../../model/agent'
+import { listedDot } from '../../model/notifyFeed'
 import { workbench } from '../../model/workbench'
 import { connection } from '../../model/watch'
 import { files, toggleDir, visibleNodes, TreeNode } from '../../model/files'

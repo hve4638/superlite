@@ -1,6 +1,6 @@
 // 순수 DOM 플러그인 예시 (ticket plugin-views) — .csv 를 표로 보는 뷰. 프레임워크 없음.
 // 보여 주는 것: views.register 의 files(확장자 대응), 탭·카드·사이드바 세 자리, ctx.setState/setTitle/setBadge, settings 절,
-// commands 팔레트 명령, notify 의 카드 대상. 이 폴더를 설정 탭의 개발 폴더에 적으면 로드된다.
+// commands 팔레트 명령, 카드의 알림(ctx.notify). 이 폴더를 설정 탭의 개발 폴더에 적으면 로드된다.
 /** @param {import('@superlite/plugin').PluginApi} api */
 export function activate(api) {
   api.settings.register({
@@ -60,7 +60,7 @@ export function activate(api) {
         info.textContent = `${state.path ?? 'inline'} — ${total} rows (${ctx.slot})`;
         const btn = document.createElement('button');
         btn.textContent = 'Notify here';
-        btn.onclick = () => api.notify('info', `Selected row: ${selected < 0 ? 'none' : selected + 1}`, { label: 'Clear', run: () => { selected = -1; ctx.setState({ ...state, selected }); void render(); } }, { card: ctx.tabId ?? undefined });
+        btn.onclick = () => ctx.notify(`Selected row: ${selected < 0 ? 'none' : selected + 1}`, { color: 'blue', id: 'selected' });
         bar.append(info, btn);
         thead.innerHTML = '';
         if (head.length) {
@@ -131,7 +131,7 @@ export function activate(api) {
     run: () => {
       const p = api.editor.active();
       if (p) api.views.open('table', { path: p }, { key: p, title: p.split('/').pop() });
-      else api.notify('warning', 'No active file tab');
+      else api.notify('No active file tab', { color: 'orange' });
     },
   });
   api.settings.onChange(() => {

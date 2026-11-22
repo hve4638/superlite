@@ -4,9 +4,11 @@
 //! 항목은 본 창 front 가 Tauri 이벤트로 보내고, "가기" 는 알림 창 페이지가 출처 창에 이벤트를 돌려보낸 뒤 notify_window_go 로 그 창을 앞으로 가져온다.
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub const LABEL: &str = "notify";
+/// 상자 비우기 — front/src/notify/shared.ts CLEAR_EVENT 와 같은 이름
+const CLEAR_EVENT: &str = "notify-window-clear";
 /// 처음 띄울 때의 논리 크기 — 페이지의 A2 상자 폭과 빈 상태(W1) 높이. 페이지가 그린 뒤 notify_window_fit 이 맞춘다
 const WIDTH: f64 = 280.0;
 const HEIGHT: f64 = 32.0;
@@ -68,6 +70,10 @@ fn initial_rect(app: &tauri::AppHandle) -> Option<(NotifyRect, f64)> {
 pub async fn notify_window_open(app: tauri::AppHandle, reveal: Option<bool>) -> Result<(), String> {
     if let Some(w) = app.get_webview_window(LABEL) {
         if reveal != Some(false) && !FS_HIDDEN.load(Ordering::Relaxed) {
+            // 숨겼던 상자는 빈 채로 다시 보인다 — 그 뒤의 알림만 담는다 (ticket notify-options)
+            if !w.is_visible().unwrap_or(true) {
+                let _ = w.emit_to(LABEL, CLEAR_EVENT, ());
+            }
             win::show_no_activate(&w);
         }
         return Ok(());

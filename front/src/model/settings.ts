@@ -7,6 +7,7 @@ import { reactive } from '@vue/reactivity';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
 import { urlTarget, type UrlTarget } from './urlRules';
+import { NOTIFY_COLORS, NOTIFY_PRIORITIES, type DotColor, type NotifyPriority } from '../notify/shared';
 
 export interface Settings {
   /** URL 열기 분기 — 한 줄에 host 하나 (urlRules 규칙). 내부 = URL 탭, 외부 = OS 브라우저(웹은 새 탭) */
@@ -41,16 +42,21 @@ export interface Settings {
    *  사라진다(카드를 보면 늘 사라진다). reshow 는 우클릭으로 숨긴 동안 새 알림이 오면 다시 띄울지. 모양은 opacity(%)·width(px)·density */
   notifyWindow: {
     enabled: boolean;
-    show: { done: boolean; input: boolean; notify: boolean };
+    /** 색마다 상자에 보일지(show) 무시할지(ignore) — 'none' 은 색 없음. 무시한 알림은 종 뷰의 "무시된 알림" 에만 (ticket notify-options) */
+    colors: Record<DotColor, NotifyColorMode>;
+    /** 이 우선순위 이상만 상자에 */
+    minPriority: NotifyPriority;
+    /** 상자에서 내리는 시간(초) — 상자에서만 내리고 종 뷰에서는 활성으로 남는다. 0 은 그 카드를 볼 때까지 */
     dismissSeconds: number;
-    reshow: NotifyReshow;
+    /** 삭제 정책 — 비활성 알림이 이보다 많으면 오래된 비활성부터 지운다 */
+    keepInactive: number;
     hideInFullscreen: boolean;
     opacity: number;
     width: number;
     density: 'compact' | 'normal' | 'roomy';
   };
 }
-export type NotifyReshow = 'off' | 'input' | 'all';
+export type NotifyColorMode = 'show' | 'ignore';
 export type RestoreWindows = 'none' | 'one' | 'all';
 export type HtmlOpen = 'preview' | 'source';
 
@@ -66,9 +72,10 @@ export const DEFAULTS: Settings = {
   statusBar: { cpu: true, mem: true, disk: true },
   notifyWindow: {
     enabled: true,
-    show: { done: true, input: true, notify: true },
+    colors: Object.fromEntries([...NOTIFY_COLORS, 'none'].map((c) => [c, 'show'])) as Record<DotColor, NotifyColorMode>,
+    minPriority: 'idle',
     dismissSeconds: 0,
-    reshow: 'input',
+    keepInactive: 200,
     hideInFullscreen: false,
     opacity: 80,
     width: 280,
@@ -132,12 +139,13 @@ export function applySettingsText(text: string): void {
   const dn = d.notifyWindow;
   const bool = (v: unknown, def: boolean): boolean => (typeof v === 'boolean' ? v : def);
   const num = (v: unknown, def: number, min: number, max: number): number => (typeof v === 'number' && v >= min && v <= max ? v : def);
-  const ns = (nw.show ?? {}) as Record<string, unknown>;
+  const nc = (nw.colors ?? {}) as Record<string, unknown>;
   settings.notifyWindow = {
     enabled: bool(nw.enabled, dn.enabled),
-    show: { done: bool(ns.done, dn.show.done), input: bool(ns.input, dn.show.input), notify: bool(ns.notify, dn.show.notify) },
+    colors: Object.fromEntries(Object.entries(dn.colors).map(([c, def]) => [c, nc[c] === 'show' || nc[c] === 'ignore' ? nc[c] : def])) as Record<DotColor, NotifyColorMode>,
+    minPriority: (NOTIFY_PRIORITIES as readonly unknown[]).includes(nw.minPriority) ? (nw.minPriority as NotifyPriority) : dn.minPriority,
     dismissSeconds: num(nw.dismissSeconds, dn.dismissSeconds, 0, 86400),
-    reshow: nw.reshow === 'off' || nw.reshow === 'input' || nw.reshow === 'all' ? nw.reshow : dn.reshow,
+    keepInactive: num(nw.keepInactive, dn.keepInactive, 0, 100000),
     hideInFullscreen: bool(nw.hideInFullscreen, dn.hideInFullscreen),
     opacity: num(nw.opacity, dn.opacity, 30, 100),
     width: num(nw.width, dn.width, 200, 480),

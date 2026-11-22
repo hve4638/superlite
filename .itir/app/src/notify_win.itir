@@ -3,7 +3,7 @@ role: 항상 위 알림 창 (ticket topmost-notify-window, 조사 docs/report/to
 export val LABEL
 export type NotifyRect
 export fn notify_window_open(reveal) {
-  role: Tauri command — 알림 창 열기. 없으면 저장된 사각형(또는 기본 자리)으로 만든다. 이미 있으면 reveal(기본 true)일 때 활성화 없이 다시 보인다 — 본 창 부팅은 false 로 불러 숨긴 창을 그대로 둔다. 전체 화면이라 숨긴 동안은 다시 보이지 않는다. async — 창을 만드는 커맨드는 메인 스레드를 피한다
+  role: Tauri command — 알림 창 열기. 없으면 저장된 사각형(또는 기본 자리)으로 만든다. 이미 있으면 reveal(기본 true)일 때 활성화 없이 다시 보인다 — 숨겨져 있었으면 먼저 페이지에 notify-window-clear 를 보내 상자를 비운다(다시 띄운 상자는 그 뒤의 알림만 담는다, ticket notify-options) — 본 창 부팅은 false 로 불러 숨긴 창을 그대로 둔다. 전체 화면이라 숨긴 동안은 다시 보이지 않는다. async — 창을 만드는 커맨드는 메인 스레드를 피한다
 }
 export fn notify_window_hide() {
   role: Tauri command — 알림 창 감추기(종 뷰에서 끌 때). 닫지 않으므로 줄과 자리가 남는다

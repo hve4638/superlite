@@ -22,17 +22,25 @@ import type { createEditors, Tab } from './editors';
 import { errText, notify } from './notifications';
 import type { TerminalInstance } from './terminal';
 import { emitEvent } from './pluginBus';
+import type { DotSpec } from '../notify/shared';
 
 /** running·needsInput 이 이보다 오래 갱신되지 않으면 unknown — orca AGENT_STATUS_STALE_AFTER_MS 와 같은 30분 */
 const STALE_MS = 30 * 60_000;
 /** pane_current_command 가 이것이면 에이전트가 셸로 돌아온 것 — running·needsInput·idle 을 exited 로 */
 const SHELLS = new Set(['bash', 'zsh', 'fish', 'sh', 'dash', 'ksh', 'tcsh', 'csh']);
 
-/** 상태 점의 색 (사용자 결정 2026-09-14): blue = running, yellow = needsInput, green = stopped(응답 마침, 아직 안 봄),
- *  gray = idle(봄), red = 닫기 요청(`superlite card close`). exited·unknown 은 점 없음. 점 하나(a) 또는 30도 경계로 반
- *  갈린 둘(a/b) */
-export type DotColor = 'yellow' | 'green' | 'red' | 'blue' | 'gray';
-export type DotSpec = { a: DotColor; b?: DotColor };
+/** 상태 점의 색 (사용자 결정 2026-09-14): blue = running(숨쉬기), yellow = needsInput, green = stopped(응답 마침, 아직 안 봄),
+ *  gray = idle(봄), red = 닫기 요청(`superlite card close`). exited·unknown 은 점 없음. 점 하나 또는 반 갈린 둘.
+ *  카드에 활성 알림이 있으면 model/notifyFeed 의 알림 동그라미가 이 점 대신 그려진다 (ticket notify-options) */
+type AgentDotColor = 'yellow' | 'green' | 'red' | 'blue' | 'gray';
+const DOT_LABEL: Record<AgentDotColor, string> = { yellow: 'needs input', green: 'stopped (not seen)', red: 'close requested', blue: 'running', gray: 'idle' };
+function spec(a: AgentDotColor, b?: AgentDotColor): DotSpec {
+  return {
+    colors: b ? [a, b] : [a],
+    effect: !b && a === 'blue' ? 'breathe' : 'none',
+    label: b ? `${DOT_LABEL[a]} / ${DOT_LABEL[b]}` : DOT_LABEL[a],
+  };
+}
 
 export type AgentModule = ReturnType<typeof createAgentStatus>;
 /** 알림 상자 (ticket topmost-notify-window-usage) — 상태가 바뀌거나 카드를 보면 model/notifyFeed 가 받는다. 이 모듈이 그쪽(sessions 를
@@ -59,7 +67,7 @@ export function createAgentStatus(
   const seen = reactive(new Set<string>());
   const self = {
     agents, stateOf, statusOf, noteOutput, noteBell, noteInput, reconcile, removeLegacyHooks,
-    dotOfTmux, dotOfInstance, dotOfTab, dotOfSession, watchingTmux,
+    dotOfTmux, dotOfInstance, dotOfTab, dotOfSession, watchingTmux, closing,
   };
 
   /** 이 모듈이 활성 세션의 것이고 창이 포커스돼 있으며 그 터미널이 지금 보이는가 — 바닥 신호(활동·벨) 판정 조건 */
@@ -99,7 +107,7 @@ export function createAgentStatus(
   // ---- 점 (사용자 결정 2026-09-14). 터미널 하나(카드 행·사이드바 행)는 온전한 점 — 닫기 요청이면 빨강 우선, 아니면
   //      상태색(파랑·회색 포함). 탭·세션 요약은 노랑/초록만 모은다 — 둘 다면 반반, 하나면 단색, 둘 다 없고 닫기 요청이
   //      있으면 빨강 단색(급하지 않아 섞지 않는다), 그 밖(running·idle·exited 만)은 점 없음
-  function colorOf(tmuxId: string): DotColor | null {
+  function colorOf(tmuxId: string): AgentDotColor | null {
     switch (agents.get(tmuxId)?.state) {
       case 'needsInput': return 'yellow';
       case 'idle': return seen.has(tmuxId) ? 'gray' : 'green';
@@ -107,10 +115,14 @@ export function createAgentStatus(
       default: return null;
     }
   }
+  /** 닫기 요청 표시가 붙은 터미널 — 알림 동그라미보다 먼저 빨강 */
+  function closing(tmuxId: string): boolean {
+    return closeRequested().has(tmuxId);
+  }
   function dotOfTmux(tmuxId: string): DotSpec | null {
-    if (closeRequested().has(tmuxId)) return { a: 'red' };
+    if (closing(tmuxId)) return spec('red');
     const c = colorOf(tmuxId);
-    return c ? { a: c } : null;
+    return c ? spec(c) : null;
   }
   function dotOfInstance(instId: number): DotSpec | null {
     const t = terminals.list.find((t) => t.id === instId);
@@ -124,10 +136,10 @@ export function createAgentStatus(
       if (c === 'yellow') yellow = true;
       else if (c === 'green') green = true;
     }
-    if (yellow && green) return { a: 'yellow', b: 'green' };
-    if (yellow) return { a: 'yellow' };
-    if (green) return { a: 'green' };
-    return red ? { a: 'red' } : null;
+    if (yellow && green) return spec('yellow', 'green');
+    if (yellow) return spec('yellow');
+    if (green) return spec('green');
+    return red ? spec('red') : null;
   }
   /** 탭의 터미널들 — 탭 자신(터미널 탭이면)과 붙은 터미널 카드 */
   function tmuxOfTab(tab: Tab): string[] {
@@ -253,8 +265,6 @@ export function createAgentStatus(
 export const removeLegacyAgentHooks = (): Promise<void> => ctx().terminals.agent.removeLegacyHooks();
 /** 카드 행의 점 — 터미널 하나 (tmux 없는 plain 터미널은 null) */
 export const instanceDot = (instId: number): DotSpec | null => ctx().terminals.agent.dotOfInstance(instId);
-/** 사이드바 행의 점 — tmux 세션 하나 */
-export const listedDot = (tmuxId: string): DotSpec | null => ctx().terminals.agent.dotOfTmux(tmuxId);
 /** 에디터 탭의 요약 점 — 탭 자신 + 카드들의 노랑/초록 */
 export const tabDot = (tab: Tab): DotSpec | null => ctx().terminals.agent.dotOfTab(tab);
 export function agentStateOfListed(tmuxId: string): AgentState | null {

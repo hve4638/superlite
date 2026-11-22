@@ -208,10 +208,12 @@ and the text after `--` passes as is. \
 /// 인자 하나의 사용법 표기 — 창 front/src/model/verbs.ts argSyntax 와 같은 규칙
 fn arg_syntax(a: &serde_json::Value) -> String {
     let name = a["name"].as_str().unwrap_or("");
+    // 한 글자 이름은 대시 하나 (`-o`)
+    let dashes = if name.chars().count() == 1 { "-" } else { "--" };
     let inner = match a["kind"].as_str().unwrap_or("") {
         "positional" => format!("<{name}{}>", if a["variadic"].as_bool() == Some(true) { "..." } else { "" }),
-        "option" => format!("--{name} <{}>", a["value"].as_str().unwrap_or(name)),
-        "flag" => format!("--{name}"),
+        "option" => format!("{dashes}{name} <{}>", a["value"].as_str().unwrap_or(name)),
+        "flag" => format!("{dashes}{name}"),
         _ => format!("-- <{name}...>"),
     };
     if a["required"].as_bool() == Some(true) { inner } else { format!("[{inner}]") }

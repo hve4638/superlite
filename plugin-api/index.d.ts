@@ -239,12 +239,41 @@ export interface PluginServices {
 
 export type Severity = 'info' | 'warning' | 'error';
 
-/** 알림 상자의 점 색 (ctx.notifyBox) — `sl notify --color` 와 같은 일곱. 뜻 없는 이름이라 무엇에 어느 색을 쓸지는 보내는 쪽이 정한다 */
+/** 알림의 점 색 — `sl notify --color` 와 같은 일곱. 뜻 없는 이름이라 무엇에 어느 색을 쓸지는 보내는 쪽이 정한다 */
 export type NotifyColor = 'red' | 'orange' | 'yellow' | 'green' | 'blue' | 'purple' | 'gray';
+/** 높은 것부터. idle 은 low 보다 낮다. 그 자체로는 동작이 없다 — 받는 쪽이 상자 거르기와 동그라미에 쓴다 */
+export type NotifyPriority = 'high' | 'default' | 'low' | 'idle';
 
-export interface NotifyAction {
-  label: string;
-  run: () => void;
+/** 알림 옵션 (ticket notify-options) — `sl notify` 의 이름 옵션(--idle·--running)·--color·-o 와 같은 체계. preset 은 아래 키의 기본값 묶음이고
+ *  다른 키가 언제나 이긴다: idle = gray·priority idle·silent·keep, running = blue·priority low·silent·keep·yield·breathe. 모르는 키·값이면 throw.
+ *
+ *  알림은 활성·비활성 둘이다. 그 카드를 보거나(keep 이 아니면), duration 이 지나거나, yield 로 밀리거나, clear 하면 비활성이 되어 종 뷰에
+ *  흐리게 남는다. 카드·탭·세션 탭의 동그라미는 그 카드의 활성 알림 가운데 최고 우선순위 알림의 색이다 (같은 우선순위가 여럿이면 색을 나눠
+ *  그리고 effect 는 끈다). 토스트는 띄우지 않는다 */
+export interface NotifyOptions {
+  preset?: 'idle' | 'running';
+  /** 빼면 색 없음(회색으로 그린다). null 은 preset 의 색을 지운다 */
+  color?: NotifyColor | null;
+  /** 상자에 올리지 않고 종 뷰에만 */
+  silent?: boolean;
+  /** 기본 default */
+  priority?: NotifyPriority;
+  /** 그 카드를 봐도 비활성이 되지 않는다 */
+  keep?: boolean;
+  /** 이 초가 지나면 비활성. 기본 null(무제한) */
+  duration?: number | null;
+  /** 같은 카드에서 우선순위가 같거나 높은 알림이 오면 비활성 — 진행 중 표시에 쓴다 */
+  yield?: boolean;
+  /** 동그라미의 시각 효과 — 기본 none */
+  effect?: 'none' | 'breathe';
+  /** 보낸 카드(카드가 아닌 곳이면 그 플러그인) 안에서만 고유 — 같은 id 로 다시 보내면 덮어쓰고, 비활성이었으면 다시 활성이 된다 */
+  id?: string;
+}
+
+/** notify(message, opts) 와 clear(id?) — clear 는 보낸 카드(카드가 아닌 곳이면 그 플러그인)의 알림을, id 를 주면 그 알림만 비활성으로 */
+export interface PluginNotify {
+  (message: string, opts?: NotifyOptions): void;
+  clear(id?: string): void;
 }
 
 export interface FileStat {
@@ -338,7 +367,7 @@ export interface PluginViewCtx {
   /** 이 뷰의 세션 데몬 머신 OS·아키텍처 */
   platform(): Promise<PluginPlatform>;
   slot: ViewSlot;
-  /** 이 뷰가 든 탭·카드의 id — notify 의 card 대상, views.open 의 opener, 내장 동사 card.close 의 대상
+  /** 이 뷰가 든 탭·카드의 id — views.open 의 opener, 내장 동사 card.close 의 대상
    *  (`api.verbs.run('card.close', [ctx.tabId])` — [D] 표시와 삭제/거부 확인) 등에 쓴다. 사이드바는 null */
   tabId: string | null;
   /** 열 때 준 state (복원이면 저장돼 있던 것). 없으면 undefined */
@@ -356,11 +385,10 @@ export interface PluginViewCtx {
    *  선 아래에 그린다 (ticket card-corner-placement). 기본 0(본문 맨 위). 화면이 있는 동안만 유지되므로 mount 때와 높이가 바뀔 때 알린다.
    *  사이드바·떠 있는 창 자리에서는 무동작 */
   setTopInset(px: number): void;
-  /** 알림 상자(항상 위)와 사이드바 종 뷰에 한 줄 — 그 card 안에서 친 `sl notify [--color C] 메시지` 와 같고 토스트는 없다 (ticket
-   *  plugin-card-agent-notify). 줄 제목은 이 card 의 이름, 가기는 이 card 로 (배경 세션이어도 그 세션의 이 card). 사용자가 이 card 를 보고
-   *  있으면(창 포커스 + 보이는 card) 종 뷰에만 쌓고, 이 card 를 보거나 화면 안을 누르면 이 card 의 줄이 상자에서 사라진다. 보낼 때마다 새 줄이다.
-   *  color 를 빼면 색 없음(회색으로 그린다). 모르는 color 면 throw. 사이드바·떠 있는 창 자리에서는 무동작 */
-  notifyBox(message: string, opts?: { color?: NotifyColor }): void;
+  /** 이 card 의 알림 — 그 card 안에서 친 `sl notify` 와 같다 (ticket notify-options, NotifyOptions). 줄 제목은 이 card 의 이름, 가기는 이 card 로
+   *  (배경 세션이어도 그 세션의 이 card). 사용자가 이 card 를 보고 있으면(창 포커스 + 보이는 card) 상자에 올리지 않고 keep 이 아니면 곧바로
+   *  비활성이다. 이 card 를 보거나 화면 안을 누르면 keep 이 아닌 알림이 비활성이 된다. 사이드바·떠 있는 창 자리에서는 api.notify 와 같다 */
+  notify: PluginNotify;
   /** 이 뷰가 든 card 의 창과 무관한 id (ticket deck-card-model) — 보존 card 는 보관소가 발급한 id, 비보존은 탭 id. api.services 의
    *  owner 와 같은 값이라 그대로 넘기면 card 가 제거될 때 그 서비스가 끝난다. 보존 card 는 등록이 끝나기 전 mount 되면 탭 id 일 수 있다.
    *  사이드바는 null */
@@ -537,6 +565,7 @@ export interface PluginSettings {
  *  option 은 `--name <value>`, flag 는 값 없는 `--name`, rest 는 `--` 뒤 전부(string[] — `--` 가 없으면 남은 위치 인자). 스키마에 없는
  *  `--x` 는 사용법 에러다 */
 export interface VerbArg {
+  /** 한 글자 이름이면 `-o` 로도 쓴다 (사용법에도 `-o`). 그 밖은 `--name` */
   name: string;
   kind: 'positional' | 'option' | 'flag' | 'rest';
   /** 없으면 사용법 에러 (positional·option·rest). 사용법에 <name> 으로, 아니면 [<name>] 으로 표시 */
@@ -734,10 +763,9 @@ export interface PluginApi {
   /** 다른 플러그인의 activate 반환값 — depends 에 적은 플러그인만 보장된다 (같은 머신의 것, 없으면 이 PC 의 ui 플러그인). 없으면 undefined */
   plugins: { get<T = unknown>(id: string): T | undefined };
   storage: PluginStorage;
-  /** 토스트 알림. opts.card 가 있으면 토스트 대신 그 탭·카드(id — ctx.tabId 또는 터미널 카드 'terminal:N')의 알림 센터에 항목으로
-   *  (ticket card-notification-center). 없는 id 면 토스트. 그 탭·카드가 다른 세션(배경)에 있으면 알림 센터에 넣고 토스트도 띄운다 —
-   *  토스트의 action 은 그 세션으로 옮긴 뒤 불린다 (ticket plugin-api-card-session) */
-  notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): void;
+  /** 카드가 아닌 곳의 알림 (ticket notify-options, NotifyOptions) — 알림 상자와 종 뷰에 줄 제목이 이 플러그인 id 인 줄로. 동그라미는 없다.
+   *  카드의 알림은 화면의 ctx.notify 로 보낸다 */
+  notify: PluginNotify;
   fs: PluginFs;
   editor: PluginEditor;
   /** 코어 사건 구독 (ticket plugin-event-bus) — 활성 세션의 사건만 */
@@ -835,8 +863,13 @@ export interface MainApi {
   storage: PluginStorage;
   settings: MainSettings;
   verbs: MainVerbs;
-  /** 토스트 알림 — opts.tmux 가 있으면 그 터미널의 메인 창, 없으면 이 머신의 메인 창에 */
-  notify(severity: Severity, message: string, opts?: { tmux?: string }): void;
+  /** 알림 (ticket notify-options, NotifyOptions) — opts.tmux 가 있으면 그 터미널 card 의 알림(그 card 안에서 친 `sl notify` 와 같다, 동사 run 이
+   *  받은 VerbContext.tmux 를 넘긴다), 없으면 카드가 아닌 이 플러그인의 알림. 그 터미널의 메인 창(없으면 이 머신의 메인 창)이 받는다.
+   *  옵션이 틀렸거나 붙은 창이 없으면 거부(reject). clear 는 그 card(tmux 가 없으면 이 플러그인)의 알림을, id 를 주면 그 알림만 비활성으로 */
+  notify: {
+    (message: string, opts?: NotifyOptions & { tmux?: string }): Promise<void>;
+    clear(id?: string, opts?: { tmux?: string }): Promise<void>;
+  };
   window: MainWindows;
   proc: PluginProc;
   fs: PluginFs;
@@ -887,13 +920,19 @@ type Async<T> = {
     : T[K] extends (...a: infer A) => infer R ? (...a: A) => R extends Promise<unknown> ? R : Promise<R> : T[K] extends object ? Async<T[K]> : T[K];
 };
 
+/** sandbox 의 PluginNotify — 틀린 옵션은 거부(reject) */
+export interface AsyncNotify {
+  (message: string, opts?: NotifyOptions): Promise<void>;
+  clear(id?: string): Promise<void>;
+}
+
 /** renderer 가 받는 api — ui 플러그인 api 와 같은 이름이되 모두 비동기. 없는 것: plugins.get(다른 플러그인 코드의 메모리 — 공개
  *  인터페이스로 주고받는다. 다른 플러그인에 내놓을 함수는 main 의 activate 반환값에 두고(같은 머신 main 의 plugins.get), 창에서 할 일은
  *  main 이 window.main()·all 로 이 renderer 의 expose 를 부른다 — ticket plugin-v2-slcode-api (f)), views.register(매니페스트 views), verbs.register(매니페스트 verbs — main 이 처리), settings.register(매니페스트
  *  settings). storage·settings 값은 세션 머신에 있다 (main 과 같은 값). folder 의 경로 인자는 플러그인 폴더 안만 */
 export interface RendererApi {
   storage: Async<PluginStorage>;
-  notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): Promise<void>;
+  notify: AsyncNotify;
   fs: Async<PluginFs>;
   editor: Async<PluginEditor>;
   events: PluginEvents;
@@ -954,7 +993,6 @@ export interface ViewCtx {
   setTitle(title: string): Promise<void>;
   setIcon(codicon: string): Promise<void>;
   setBadge(badge: string | number | null): Promise<void>;
-  notifyBox(message: string, opts?: { color?: NotifyColor }): Promise<void>;
   shared: Async<SharedState> | null;
   staged: boolean;
   commitReplace(): Promise<void>;
@@ -962,7 +1000,8 @@ export interface ViewCtx {
   cancelStaged(): Promise<void>;
   close(): Promise<void>;
   onOutside(cb: () => void): () => void;
-  notify(severity: Severity, message: string, action?: NotifyAction, opts?: { card?: string }): Promise<void>;
+  /** PluginViewCtx.notify 와 같다 */
+  notify: AsyncNotify;
   main: { call<T = unknown>(name: string, method: string, ...args: unknown[]): Promise<T> };
   /** renderer 에 메시지 (RendererApi.views.onMessage) — renderer 가 없으면 버려진다 */
   post(message: unknown): Promise<void>;

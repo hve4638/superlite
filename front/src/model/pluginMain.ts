@@ -3,18 +3,20 @@
  * 창이 아니라 세션 머신의 데몬이 node 하나에서 켠다 (backend/daemon/src/pluginhost.rs). 창이 맡는 것:
  * - 세션 연결마다 데몬의 mainPlugins 를 받아 머신별로 두고(mainStates), 그 머신의 main 레코드(plugin.ts rec.main)의 상태·사유를 맞춘다
  * - 매니페스트 settings 로 설정 탭의 절을 만든다 — 값은 그 머신에 (mainData). 다른 PC 가 바꾼 값도 mainSetting 으로 온다
- * - 데몬이 창에 보내는 내부 요청 — `$node`(node 설치를 relay 에 맡긴다)·`$notify`(main 의 알림)·`$iface`(main 이 부르는 공개 인터페이스)·
+ * - 데몬이 창에 보내는 내부 요청 — `$node`(node 설치를 relay 에 맡긴다)·`$notify`(main 의 알림, 와이어 v57)·`$iface`(main 이 부르는 공개 인터페이스)·
  *   `$fetch`(main 의 folder.fetch, 와이어 v45)
  * - 창의 플러그인이 공개한 인터페이스(api.expose)를 세션 연결마다 winIfaces 로 알린다 (ui 플러그인은 모든 데몬, workspace 는 그 머신의 데몬)
  * 모듈 최상위 부작용 없음 — initPluginMain 은 host.ts 끝에서 부른다 (plugin 모듈 순환, 메모 plugin-module-cycle-tdz)
  */
 import { reactive, watch } from '@vue/reactivity';
 import type { IfaceDecl, MainHostState, ThinBackend } from '../backend/types';
-import type { PluginApi, Severity } from '../../../plugin-api';
+import type { PluginApi } from '../../../plugin-api';
 import { machineOf, onPluginDeactivate, plugins, type PluginRecord } from './plugin';
-import { activeSessionCtx, allSessionCtxs, sessions } from './sessions';
+import { activeSessionCtx, allSessionCtxs, sessionCtxOf, sessions } from './sessions';
 import type { SessionCtx } from './session';
-import { notifyFromPlugin, settingsSections, type PluginSettingsEntry } from './pluginViews';
+import { settingsSections, type PluginSettingsEntry } from './pluginViews';
+import { clearFromPlugin, clearFromShell, noticeFromPlugin, noticeFromShell } from './notifyFeed';
+import { resolvePluginNotifyOpts } from './notifyOptions';
 import { fetchFolder, readNdjson } from './pluginApps';
 import { backendApiUrl } from './host';
 import { dismissNotification, errText, notify, notifyWithId } from './notifications';
@@ -207,13 +209,25 @@ export function mainChanged(machine: string): void {
 
 // ---- 데몬의 내부 요청 ($ 로 시작 — 셸이 흉내 내지 못한다)
 
-const SEVERITIES: Severity[] = ['info', 'warning', 'error'];
-
 export async function handleMainRequest(ctx: SessionCtx, method: string, p: Record<string, unknown>): Promise<unknown> {
   switch (method) {
+    // main 의 api.notify (ticket notify-options, 와이어 v57) — tmux 가 있고 이 창의 세션이면 그 카드의 알림(sl notify 와 같다), 아니면
+    // 카드가 아닌 플러그인 알림. clear 면 비활성으로. 틀린 옵션은 throw — 데몬이 main 에 돌려준다
     case '$notify': {
-      const sev = SEVERITIES.includes(p.severity as Severity) ? (p.severity as Severity) : 'info';
-      notifyFromPlugin(String(p.plugin ?? ''), sev, String(p.message ?? ''));
+      const plugin = String(p.plugin ?? '');
+      const tmux = typeof p.tmux === 'string' ? p.tmux : null;
+      const tab = sessions.list.find((t) => sessionCtxOf(t.id) === ctx);
+      const clear = p.clear as { id?: unknown } | undefined;
+      if (clear) {
+        const id = typeof clear.id === 'string' ? clear.id : undefined;
+        if (tab && tmux !== null) clearFromShell(tab, tmux, id);
+        else clearFromPlugin(plugin, id);
+        return null;
+      }
+      const opts = resolvePluginNotifyOpts(p.opts);
+      const message = String(p.message ?? '');
+      if (tab && tmux !== null) noticeFromShell(tab, ctx, tmux, opts, message);
+      else noticeFromPlugin(plugin, opts, message);
       return null;
     }
     case '$iface':

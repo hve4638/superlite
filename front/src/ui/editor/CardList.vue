@@ -10,6 +10,7 @@ import { errText, notify } from '../../model/notifications';
 import FileIcon from '../widgets/FileIcon.vue';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import TerminalBadge from './TerminalBadge.vue';
+import { cardDot } from '../../model/notifyFeed';
 import { DND_CARD, cardDrag, editorDrag, endEditorDrag, hasCard, tabDragCard } from './tabDnd';
 
 // 덱의 오른쪽 세로 목록 = card 바 (ticket terminal-tab-panes·deck-unify-all-tabs) — 한 탭 = 덱 하나, 행은 덱의 card 이고 전부 동등하다
@@ -25,7 +26,7 @@ const {
   terminals, state: terminalState, groupListed: groupListedTerminal, groupListedMany: groupListedTerminals, killDeck: killDeckListed,
   requestKill: requestKillTerminal, gitAuthListed: gitAuthListedTerminal,
 } = scope.ctx.terminals;
-const instanceDot = (id: number) => scope.ctx.terminals.agent.dotOfInstance(id);
+const rowDot = (t: Tab) => cardDot(scope.ctx, t);
 
 /** 표시 행 (ticket card-hierarchy) — 그룹 없는 것(탭 자신 포함)들, 그 뒤 그룹마다 헤더 + 그 그룹의 터미널 카드(탭 자신 포함). 그룹은
  *  tmux 세션의 group(와이어 v28, `superlite group`)으로만 정해지고 터미널 아닌 카드는 늘 그룹 없음. 부모·자식 관계는 없다 */
@@ -518,7 +519,7 @@ function onClose(card: Tab) {
         />
         <span v-else class="card-label" :class="{ 'close-requested': row.item.closeRequested === true }">{{ labelOf(row.item) }}</span>
         <span v-if="row.item.kind === 'plugin' && row.item.badge" class="card-badge">{{ row.item.badge }}</span>
-        <TerminalBadge v-if="row.term !== undefined" :inst="terminals.list.find((t) => t.id === row.term)" :dot="instanceDot(row.term)" />
+        <TerminalBadge :inst="row.term !== undefined ? terminals.list.find((t) => t.id === row.term) : undefined" :dot="rowDot(row.item)" />
         <span class="card-close" :title="row.item.kind === 'terminal' ? 'Kill Terminal' : 'Close'" @click.stop="onClose(row.item)">
           <span class="codicon" :class="row.item.dirty ? 'codicon-circle-filled' : 'codicon-close'" />
         </span>

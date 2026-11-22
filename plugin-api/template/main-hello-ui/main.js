@@ -4,7 +4,7 @@
 export function activate(api) {
   api.expose('greeter', {
     show(text) {
-      api.notify('info', text);
+      api.notify(text);
       return true;
     },
   });

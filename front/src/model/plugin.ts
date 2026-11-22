@@ -21,7 +21,7 @@ import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson
 import { checkSourceUpdates, installMarketDepends, loadMarket, marketList, updateMarketDepends, type SourceRecord } from './pluginSources';
 import { parseDep, satisfies } from './pluginVersion';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
-import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews';
+import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, pluginNotify } from './pluginViews';
 import { createFloatsApi } from './pluginFloats';
 import { createExpose, mainChanged, uninstallMain } from './pluginMain';
 import { activeCtx, ctx } from './ctx';
@@ -825,9 +825,7 @@ export function createApi(rec: PluginRecord): PluginApi {
     plugins: { get: <T>(other: string) => loaded.get(instanceKey(other, rec.machine) ?? '')?.exports as T | undefined },
     storage: createStorage(id),
     // 내려간 인스턴스(원격 제거·재로드)의 남은 비동기 작업이 내는 알림은 버린다 — 등록부가 지워진 뒤라 대개 그 때문에 난 오류다
-    notify: (severity, message, action, opts) => {
-      if (records.get(rec.key) === rec) notifyFromPlugin(id, severity, message, action, opts);
-    },
+    notify: pluginNotify(id, () => records.get(rec.key) === rec),
     ...sessionApi(rec, () => sessionFor(rec)),
     editor,
     events: createEvents(rec.key),

@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import type { PluginViewCtx, PluginViewDef, ViewSlot } from '../../../../plugin-api';
+import type { NotifyOptions, PluginViewCtx, PluginViewDef, ViewSlot } from '../../../../plugin-api';
 import type { PluginTab } from '../../model/editors';
-import { missingOnRemote, missingViewNote, replaceCtx, viewDef } from '../../model/pluginViews';
+import { missingOnRemote, missingViewNote, pluginNotify, replaceCtx, viewDef } from '../../model/pluginViews';
 import { frameEntry, openFrameView } from '../../model/pluginRenderer';
 import type { PluginFrame } from '../../model/pluginFrame';
 import { activeMachine, copyToRemote, machineOf, viewSessionApi } from '../../model/plugin';
 import { hideFloatingSideBar } from '../../model/workbench';
-import { noticeFromView, viewSeen } from '../../model/notifyFeed';
+import { clearFromView, noticeFromView, viewSeen } from '../../model/notifyFeed';
+import { resolvePluginNotifyOpts } from '../../model/notifyOptions';
 import { errText, notify } from '../../model/notifications';
 import { CODE_KEYS, priorityChords, runKeybinding } from '../../model/commands';
 import { guardFrameKeys } from '../../model/frameKeys';
@@ -92,10 +93,13 @@ function ctxFor(): PluginViewCtx {
     setTopInset(px) {
       if (tab) setCardTopInset(tab.id, px);
     },
-    // 알림 상자 (ticket plugin-card-agent-notify) — 이 카드가 든 세션에 묶는다. verbs.run('notify') 는 활성 세션으로 간다
-    notifyBox(message, opts) {
-      if (tab && scope) noticeFromView(scope.ctx, tab.id, opts?.color, String(message));
-    },
+    // 알림 (ticket notify-options) — 탭·카드면 이 카드의 알림(이 카드가 든 세션에 묶는다, verbs.run('notify') 는 활성 세션으로 간다),
+    // 사이드바면 카드가 아닌 플러그인 알림
+    notify: tab && scope
+      ? Object.assign((message: string, opts?: NotifyOptions) => noticeFromView(scope.ctx, tab.id, resolvePluginNotifyOpts(opts), String(message)), {
+        clear: (id?: string) => clearFromView(scope.ctx, tab.id, id),
+      })
+      : pluginNotify(pluginId.value),
     // 떠 있는 창 자리(FloatView)만의 것
     close() {},
     onOutside: () => () => {},

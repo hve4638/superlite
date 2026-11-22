@@ -980,12 +980,16 @@ async fn on_call(method: &str, p: &Value) -> Result<Value, String> {
             let caller = caller.to_string();
             fetch_once(key, move || fetch_via_window(sessions, caller, dir, sub, url)).await
         }
+        // 알림 (ticket notify-options, 와이어 v57) — 옵션 검사와 보낸 카드 찾기는 창이 한다. 답을 기다려 틀린 옵션을 main 에 돌려준다.
+        // clear 가 있으면 그 main(tmux 를 주면 그 카드)의 알림을 비활성으로
         "notify" => {
-            let (_, s) = main_or_any(sessions, p["tmux"].as_str()).ok_or("no window is connected")?;
-            let params = json!({"plugin": caller, "severity": p["severity"], "message": p["message"]});
-            let (tx, _rx) = mpsc::unbounded_channel();
-            front::request(&s.pending, &s.sink, &tx, json!(0), "$notify", params);
-            Ok(Value::Null)
+            let tmux = p["tmux"].as_str();
+            let (_, s) = main_or_any(sessions, tmux).ok_or("no window is connected")?;
+            let params = match p.get("clear").filter(|c| !c.is_null()) {
+                Some(c) => json!({"plugin": caller, "tmux": tmux, "clear": c}),
+                None => json!({"plugin": caller, "tmux": tmux, "message": p["message"], "opts": p["opts"]}),
+            };
+            ask_front(&s, "$notify", params).await.map(|_| Value::Null)
         }
         // 이 호스트에 없는 동사 — 내장(창 기능)·기존 방식 플러그인의 동사. tmux 를 주면 그 터미널을 연 창 가운데 메인 창만 — 다른
         // 워크스페이스 창으로 넘기면 card.new 같은 동사가 엉뚱한 곳에 연다 (셸 동사와 같은 규칙, 4단계). 없으면 데몬 전체의 메인 창

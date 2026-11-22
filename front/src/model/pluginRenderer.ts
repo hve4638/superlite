@@ -19,7 +19,7 @@ import type { ThinBackend } from '../backend/types';
 import { PluginFrame } from './pluginFrame';
 import { createApi, dropRegistrations, fileText, instanceKey, plugins, recordOf, sessionFor, type PluginRecord } from './plugin';
 import { mainStates, onMainSettingChange } from './pluginMain';
-import { notifyFromPlugin, viewRegistry } from './pluginViews';
+import { viewRegistry } from './pluginViews';
 import { CODE_KEYS, keybindingChords, priorityChords, registerCommand, runKeybinding } from './commands';
 import { errText, notify } from './notifications';
 import { tauri } from './tauri';
@@ -107,6 +107,7 @@ function rendererCalls(rec: PluginRecord, inst: Instance): Map<string, Fn> {
   const api = inst.api;
   sharedCalls(m, rec, api);
   m.set('notify', loose(api.notify));
+  m.set('notify.clear', loose(api.notify.clear));
   put(m, 'fs', api.fs, ['read', 'write', 'stat', 'readDir', 'search']);
   put(m, 'editor', api.editor, ['open', 'active', 'text']);
   put(m, 'views', api.views, ['openFor', 'active']);
@@ -276,9 +277,11 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
   put(m, 'services', ctx.services, ['start', 'stop', 'list', 'send', 'connect', 'open', 'onMessage']);
   putFolder(m, ctx.folder);
   m.set('platform', loose(ctx.platform));
-  for (const n of ['setState', 'setTitle', 'setIcon', 'setBadge', 'setTopInset', 'notifyBox', 'commitReplace', 'cancelReplace', 'cancelStaged', 'close', 'onOutside'] as const) m.set(n, loose(ctx[n], ctx));
+  for (const n of ['setState', 'setTitle', 'setIcon', 'setBadge', 'setTopInset', 'commitReplace', 'cancelReplace', 'cancelStaged', 'close', 'onOutside'] as const) m.set(n, loose(ctx[n], ctx));
   if (ctx.shared !== null) put(m, 'shared', ctx.shared, ['get', 'all', 'set', 'on']);
-  m.set('notify', (severity, message, action, opts) => notifyFromPlugin(rec.id, severity as never, String(message), action as never, opts as never));
+  // 'notify' 를 'notify.clear' 보다 먼저 — sandbox 가 이름 순서대로 함수에 clear 를 붙인다 (pluginFrame build)
+  m.set('notify', loose(ctx.notify));
+  m.set('notify.clear', loose(ctx.notify.clear));
   m.set('main.call', (iface, method, ...args) => mainCall(rec, iface, method, args));
   m.set('llm.experiment.chat', (input, opts) => chat(input as string, opts as LlmChatOptions | undefined));
   m.set('post', (message) => {

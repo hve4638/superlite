@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue';
 import type { TerminalInfo } from '../../backend/types';
-import { listedDot } from '../../model/agent';
+import { listedDot } from '../../model/notifyFeed';
 import { attachTerminal, createTerminal, killDeckListed, refreshTerminals, terminalState } from '../../model/terminal';
 import { confirm } from '../../model/dialog';
 import { workbench } from '../../model/workbench';
@@ -11,7 +11,7 @@ import { goTo } from './nav';
 import FullscreenButton from './FullscreenButton.vue';
 
 // 세션 탭 — 이 워크스페이스의 살아 있는 tmux 세션 (model 이 3초마다 갱신). 탭하면 붙어서 Editor 탭의 터미널 탭으로.
-// 에이전트 상태 점은 데스크톱 사이드바와 같은 TerminalBadge (model/agent 의 listedDot)
+// 에이전트 상태 점은 데스크톱 사이드바와 같은 TerminalBadge (model/notifyFeed 의 listedDot)
 onMounted(() => void refreshTerminals());
 // 덱이 한 행 (ticket card-hierarchy, 사용자 결정 2026-09-22) — 덱 id 가 같은 세션 중 목록 순서상 첫 카드가 대표. 카드는 덱에 종속돼
 // 따로 서지 않고, 이름은 덱 이름이 우선 (카드 하나짜리 덱은 세션 이름)

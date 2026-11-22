@@ -4,6 +4,7 @@ import type { EditorGroup, OpenPriority, Tab } from '../../model/editors';
 import { cardBarShown, cardsOf, isHtml, isMarkdown, isPdf, isSlview, reloadPreview, tabCloseRequested, tabTitle } from '../../model/editors';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import TerminalBadge from './TerminalBadge.vue';
+import { tabDot } from '../../model/notifyFeed';
 import { DND_EDITOR, deferOpenUntilMirror, detachEditorTab, multiWindow, requestTabsMove, sessionRoot } from '../../model/sessions';
 import { useSessionScope } from './sessionScope';
 import { windowLabel } from '../../model/window';
@@ -22,7 +23,7 @@ const scope = useSessionScope();
 const { editors, toggleCardBar, closeEmptyGroup, hostOf, moveCards, moveTabToGroup, openFile, openFolderTab, pinTab, setGroupOpenPriority, toggleGroupLock, toggleHtmlPreview, swapCompare, setActiveTab } = scope.ctx.editors;
 const { terminals, createTerminal, requestKill: requestKillTerminal } = scope.ctx.terminals;
 const { closeDeck, renameDeck } = scope.ctx.decks;
-const tabDot = (tab: Tab) => scope.ctx.terminals.agent.dotOfTab(tab);
+const dotOfTab = (tab: Tab) => tabDot(scope.ctx, tab);
 
 // 열기 우선순위 (ticket editor-group-open-priority) — 아이콘 클릭은 보통 → high → low → 보통 순환, 빈 영역 우클릭 메뉴는 직접 선택
 const PRIORITY_ICON: Record<'high' | 'low' | 'normal', string> = { high: 'codicon-arrow-up', low: 'codicon-arrow-down', normal: 'codicon-remove' };
@@ -412,7 +413,7 @@ function onForeignDrop(e: DragEvent) {
         <!-- 플러그인 뷰의 상태 배지 (ctx.setBadge, ticket plugin-views) — 덱은 card 의 것을 모아 (ticket agent-plugin-card) -->
         <span v-if="badgeOf(tab)" class="tab-badge">{{ badgeOf(tab) }}</span>
         <!-- 상태 점 요약 (ticket agent-hooks-status): 탭 자신 + 카드들의 노랑/초록, 바닥 신호(벨·활동)는 터미널 탭 자신 것만 -->
-        <TerminalBadge :inst="tab.kind === 'terminal' ? terminals.list.find((t) => t.id === tab.term) : deckInst(tab)" :dot="tabDot(tab)" />
+        <TerminalBadge :inst="tab.kind === 'terminal' ? terminals.list.find((t) => t.id === tab.term) : deckInst(tab)" :dot="dotOfTab(tab)" />
         <span v-if="descriptions.get(tab.id)" class="tab-description">{{ descriptions.get(tab.id) }}</span>
         <span class="tab-actions">
           <span

@@ -26,7 +26,8 @@ import {
   configEnabled, openTmuxConf, refreshTmuxProfiles, selectTmuxProfile, tmuxProfiles, updateTmuxProfiles,
 } from '../../model/configfiles';
 import { openContextMenu } from '../../model/workbench';
-import { agentStateOfListed, listedDot } from '../../model/agent';
+import { agentStateOfListed } from '../../model/agent';
+import { listedDot } from '../../model/notifyFeed';
 import TerminalBadge from '../editor/TerminalBadge.vue';
 import { errText, notify } from '../../model/notifications';
 import InlineNameInput from '../widgets/InlineNameInput.vue';

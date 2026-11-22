@@ -1,0 +1,20 @@
+import { NOTIFY_COLORS, NOTIFY_EFFECTS, NOTIFY_PRIORITIES, NotifyColor, NotifyEffect, NotifyPriority } from '../notify/shared'
+
+role: 알림 옵션 해석 (ticket notify-options) — `sl notify` 와 플러그인 notify 가 같은 체계를 쓴다. 세부 옵션 color(일곱, 빼면 색 없음, null 은 이름 옵션의 색을 지운다)·silent·priority(high·default·low·idle, 기본 default)·keep·duration(초 > 0, 기본 null 무제한)·yield·effect(none·breathe)·id(보낸 쪽 안에서 고유). 이름 옵션(preset)은 기본값 묶음이고 하나만: idle = gray·idle·silent·keep, running = blue·low·silent·keep·yield·breathe (사용자 2026-11-22). 겹치면 이름 옵션 < color(CLI --color) < 세부 옵션(-o JSON, 플러그인 opts). 모르는 키·색·값은 throw. 순수 모듈 — node 테스트(front/test/notifyOptions.test.ts)가 바로 import 하므로 상대 import 는 .ts 확장자
+
+export val NOTIFY_PRESETS
+export type NotifyPreset
+export type NotifyOpts
+export type NotifyOptsInput
+export fn checkNotifyOpts(o) -> NotifyOptsInput {
+  role: 세부 옵션 객체 검사 — 모르는 키·틀린 값이면 throw
+}
+export fn resolveNotifyOpts(preset, color, opts) -> NotifyOpts {
+  role: 이름 옵션 < color < 세부 옵션 으로 합친 해석 결과
+}
+export fn resolvePluginNotifyOpts(opts) -> NotifyOpts {
+  role: 플러그인 notify 의 opts — preset 키를 함께 받는다. 객체가 아니면(옛 notify(severity, message) 꼴) throw
+}
+export fn parseNotifyJson(text) {
+  role: `-o <JSON>` 의 글 — 틀리면 -o 를 밝힌 오류
+}

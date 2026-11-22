@@ -1,13 +1,18 @@
 /**
- * 알림 상자에 무엇을 올리는가 (ticket topmost-notify-window-usage) — 에이전트 끝남(running → idle)·입력 대기(needsInput)·`sl notify`,
- * 그리고 플러그인 카드 화면의 ctx.notifyBox (ticket plugin-card-agent-notify — sl notify 와 같되 토스트 없이).
- * 받은 알림은 모두 이 창의 보관 목록(사이드바 종 뷰)에 쌓이고, 설정(settings.notifyWindow)이 허락하면 상자(model/notifyWindow)에도 오른다.
+ * 알림 (ticket topmost-notify-window-usage → notify-options) — `sl notify`·플러그인 notify(카드 화면 ctx.notify, renderer·main 의 api.notify)와
+ * 터미널 에이전트의 옛 상태 경로(끝남·입력 대기, agent-state-retire 가 걷을 때까지)를 받아 이 창의 종 뷰 기록에 쌓고, 설정이 허락하면 알림
+ * 상자(model/notifyWindow)에 올리며, 카드·탭·세션 탭의 동그라미를 정한다. 토스트는 띄우지 않는다.
  *
- * - 줄에는 보낸 카드 이름이 붙는다. 그 카드를 보고 있으면(창 포커스 + 보이는 카드) 상자에 올리지 않는다.
- * - 그 카드를 보면(model/agent 의 markSeen — 카드로 옮기거나 입력할 때) 그 카드의 줄이 상자에서 사라진다. 설정의 시간이 지나도 사라진다.
- * - 같은 카드의 에이전트 상태는 한 줄 — 여러 창이 같은 카드를 보내도 key 가 같아 덮어쓴다. 에이전트가 다시 돌면 그 줄을 지운다.
- * - 보관 목록은 창마다, 메모리에만 있다 (앱을 끄면 비워진다). 본 알림(seen — 상자의 가기를 눌렀거나 그 카드를 봤거나 처음부터 보고 있던 것)은
- *   종 뷰에서 흐리게 그리고 한꺼번에 지울 수 있다. 상자에서 휠 클릭으로 지웠거나 시간이 지나 사라진 것은 본 것이 아니다 (사용자 지시 2026-11-21).
+ * - 알림은 활성·비활성 둘. 끄는 동작(그 카드를 봄, duration, yield, clear)은 모두 비활성으로 — 종 뷰에 흐리게 남는다. 아예 지워지는 것은
+ *   같은 id 덮어쓰기와 사용자의 지우기, 삭제 정책(비활성이 settings.notifyWindow.keepInactive 를 넘으면 오래된 비활성부터)뿐이다.
+ * - 보낸 쪽(src)은 카드면 그 카드의 열쇠(터미널은 tmux 세션 id, 플러그인 카드는 보관소 card id — 비보존이면 탭 id), 카드가 아니면
+ *   `plugin:<id>`·`session:<세션 탭 id>`. 알림 id 는 보낸 쪽 안에서만 고유하다.
+ * - 상자에 오르는 것: 상자 켜짐 + silent 아님 + 그 색을 무시하지 않음 + 설정한 우선순위 이상 + 그 카드를 지금 보고 있지 않음.
+ *   상자의 사라지는 시간(dismissSeconds)은 상자에서만 내린다. 비활성이 되면 상자에서도 내린다.
+ * - 무시한 색의 알림은 종 뷰의 "무시된 알림" 에만 보이고 안 읽은 수에 세지 않는다. silent 도 세지 않는다. 동그라미에는 영향이 없다 (사용자 2026-11-22).
+ * - 동그라미: 그 카드(탭·세션이면 그 안의 카드들)의 활성 알림 가운데 최고 우선순위의 색. 여럿이면 색을 나눠 그리고 effect 는 끈다.
+ *   활성 알림이 없으면 옛 에이전트 상태 점(model/agent)을 그린다.
+ * - 기록은 창마다, 메모리에만 있다 (앱을 끄면 비워진다, 사용자 2026-11-22).
  */
 import { reactive, watch } from '@vue/reactivity';
 import type { AgentStatus } from '../backend/types';
@@ -21,72 +26,122 @@ import {
   dropFromNotifyWindow, forwardToNotifyWindow, hideNotifyWindow, notifyOverlay, setNotifyFullscreenHide, setNotifyLook, showNotifyWindow,
 } from './notifyWindow';
 import { tauri } from './tauri';
-import { NOTIFY_COLORS, type NotifyColor } from '../notify/shared';
-
-/** 알림 종류 — 거르기(settings.notifyWindow.show)와 다시 띄우기(reshow)의 단위 */
-export type NoticeKind = 'done' | 'input' | 'notify';
+import { NOTIFY_COLORS, priorityRank, type DotColor, type DotSpec } from '../notify/shared';
+import { resolveNotifyOpts, type NotifyOpts } from './notifyOptions';
 
 export interface Notice {
-  id: number;
-  kind: NoticeKind;
-  /** 없으면 색 없음 (회색으로 그린다) */
-  color?: NotifyColor;
+  /** 종 뷰 줄 열쇠 */
+  seq: number;
+  /** 상자 줄 열쇠 — 보낸 쪽 + 알림 id (id 가 없으면 이 창에서 고유한 값) */
+  key: string;
+  src: string;
+  /** 보낸 카드 — 동그라미와 "카드를 봄" 의 단위. 카드가 아닌 곳에서 온 알림은 없다 */
+  card?: string;
   title: string;
   message: string;
   at: number;
-  /** 보낸 카드의 보관소 id (터미널은 tmux 세션 id, 플러그인 카드는 card id — 비보존이면 탭 id) — 그 카드를 보면 seen */
-  card?: string;
-  seen: boolean;
+  opts: NotifyOpts;
+  active: boolean;
+  /** duration 이 끝나는 시각 */
+  until?: number;
   go?: () => void;
 }
-
-/** 보관 목록이 넘치면 오래된 것부터 버린다 */
-const MAX_ARCHIVE = 200;
 
 /** 사이드바 종 뷰 — items 는 새것이 앞, unread 는 종 뷰를 보지 않는 동안 온 수 (액티비티 바 배지) */
 export const notifyFeed = reactive({ items: [] as Notice[], unread: 0 });
 let seq = 0;
-/** 이 창이 상자에 올린 줄이 있는 카드 — 볼 때마다(입력 한 번마다) 지우기를 보내지 않게 */
-const alive = new Set<string>();
+const win = tauri ? tauri.window.getCurrentWindow().label : '';
 
 function bellViewShown(): boolean {
   return sideBarShown() && workbench.activeViewlet === 'notifications';
 }
 
+/** 종 뷰 설정에서 무시한 색 */
+export function noticeIgnored(n: Notice): boolean {
+  return settings.notifyWindow.colors[n.opts.color ?? 'none'] === 'ignore';
+}
+
+function boxable(n: Notice): boolean {
+  const s = settings.notifyWindow;
+  return s.enabled && !n.opts.silent && !noticeIgnored(n) && priorityRank(n.opts.priority) >= priorityRank(s.minPriority);
+}
+
+function deactivate(n: Notice): void {
+  if (!n.active) return;
+  n.active = false;
+  delete n.until;
+  dropFromNotifyWindow({ key: n.key });
+}
+
+/** 삭제 정책 — 비활성이 keepInactive 를 넘으면 오래된 비활성부터. 활성은 지우지 않는다 */
+function prune(): void {
+  let inactive = notifyFeed.items.filter((n) => !n.active).length - settings.notifyWindow.keepInactive;
+  for (let i = notifyFeed.items.length - 1; i >= 0 && inactive > 0; i--) {
+    if (notifyFeed.items[i].active) continue;
+    notifyFeed.items.splice(i, 1);
+    inactive--;
+  }
+}
+
 interface Post {
-  kind: NoticeKind;
-  color?: NotifyColor;
+  src: string;
+  card?: string;
   title: string;
   message: string;
-  card?: string;
-  key?: string;
-  /** 그 카드를 지금 보고 있다 — 보관만 하고 상자에는 올리지 않는다 */
+  opts: NotifyOpts;
+  /** 그 카드를 지금 보고 있다 — 상자에 올리지 않고, keep 이 아니면 처음부터 비활성 */
   watching: boolean;
   go?: () => void;
 }
 
 function post(p: Post): void {
-  const n: Notice = { id: ++seq, kind: p.kind, color: p.color, title: p.title, message: p.message, at: Date.now(), card: p.card, seen: p.watching };
-  // 가기는 상자의 체크와 종 뷰의 줄 클릭이 같이 쓴다 — 누르면 본 것. reactive 목록에 넣은 뒤의 프록시를 고쳐야 화면이 따라온다
+  const now = Date.now();
+  const key = p.opts.id !== undefined ? `${p.src}\n${p.opts.id}` : `${p.src}\n#${win}:${seq + 1}`;
+  const items = notifyFeed.items;
+  // 같은 id 는 덮어쓴다 — 상자의 줄은 같은 key 라 상자가 덮어쓴다
+  const old = items.findIndex((n) => n.key === key);
+  const replaced = old !== -1;
+  if (replaced) items.splice(old, 1);
+  // yield — 같은 보낸 쪽에 우선순위가 같거나 높은 알림이 오면 비활성
+  const rank = priorityRank(p.opts.priority);
+  for (const n of items) if (n.src === p.src && n.active && n.opts.yield && rank >= priorityRank(n.opts.priority)) deactivate(n);
+  const n: Notice = {
+    seq: ++seq, key, src: p.src, card: p.card, title: p.title, message: p.message, at: now, opts: p.opts,
+    active: !p.watching || p.opts.keep,
+    ...(p.opts.duration !== null ? { until: now + p.opts.duration * 1000 } : {}),
+  };
+  // 가기는 상자의 체크와 종 뷰의 줄 클릭이 같이 쓴다 — keep 이 아니면 비활성. reactive 목록에 넣은 뒤의 프록시를 고쳐야 화면이 따라온다
   if (p.go) {
     const go = p.go;
     n.go = () => {
-      const it = notifyFeed.items.find((x) => x.id === n.id);
-      if (it) it.seen = true;
+      const it = notifyFeed.items.find((x) => x.seq === n.seq);
+      if (it && !it.opts.keep) deactivate(it);
       go();
     };
   }
-  notifyFeed.items.unshift(n);
-  notifyFeed.items.splice(MAX_ARCHIVE);
-  if (!bellViewShown()) notifyFeed.unread++;
-  const s = settings.notifyWindow;
-  if (!s.enabled || !s.show[p.kind] || p.watching) return;
-  forwardToNotifyWindow({
-    color: p.color, title: p.title, message: p.message, card: p.card, key: p.key, go: n.go,
-    ...(s.dismissSeconds > 0 ? { ttl: s.dismissSeconds * 1000 } : {}),
-  });
-  if (p.card !== undefined) alive.add(p.card);
-  if (s.reshow === 'all' || (s.reshow === 'input' && p.kind === 'input')) showNotifyWindow();
+  items.unshift(n);
+  prune();
+  if (!bellViewShown() && !n.opts.silent && !noticeIgnored(n)) notifyFeed.unread++;
+  if (n.active && !p.watching && boxable(n)) {
+    const s = settings.notifyWindow;
+    forwardToNotifyWindow({
+      color: n.opts.color, title: n.title, message: n.message, key, go: n.go,
+      ...(s.dismissSeconds > 0 ? { ttl: s.dismissSeconds * 1000 } : {}),
+    });
+  } else if (replaced) {
+    dropFromNotifyWindow({ key });
+  }
+}
+
+/** clean — 그 보낸 쪽의 알림(id 를 주면 그 알림만)을 비활성으로 */
+function clearFrom(src: string, id: string | undefined): void {
+  for (const n of notifyFeed.items) if (n.src === src && (id === undefined || n.opts.id === id)) deactivate(n);
+}
+
+/** duration — 1초마다 */
+function expire(): void {
+  const now = Date.now();
+  for (const n of notifyFeed.items) if (n.until !== undefined && n.until <= now) deactivate(n);
 }
 
 /** 그 세션 모듈의 세션 탭과 컨텍스트 */
@@ -121,40 +176,59 @@ function cardOf(tab: SessionTab, ctx: SessionCtx, tmuxId: string): { title: stri
   };
 }
 
+// 옛 에이전트 상태 경로 (agent-state-retire 가 걷는다) — 끝남·입력 대기를 그 카드의 id 'agent' 알림으로. 여러 창이 같은 카드를 보내도
+// 상자의 key 가 같아 한 줄이다. 다시 돌면 비활성으로
+const AGENT_ID = 'agent';
 function agentChanged(m: AgentModule, tmuxId: string, status: AgentStatus, prev: AgentStatus | null, watching: boolean): void {
-  const key = `agent:${tmuxId}`;
-  // 다시 돌면 끝남·입력 대기 줄은 낡았다 — 다른 창에서 답했을 수도 있다
-  if (status.state === 'running' && prev?.state !== 'running') dropFromNotifyWindow({ key });
+  // 다시 돌면 끝남·입력 대기 알림은 낡았다 — 다른 창에서 답했을 수도 있다
+  if (status.state === 'running' && prev?.state !== 'running') clearFrom(tmuxId, AGENT_ID);
   // 부팅·재접속 때 처음 받는 상태(prev 없음)는 지난 일이라 올리지 않는다
   if (prev === null || prev.state === status.state) return;
-  const kind: NoticeKind | null = status.state === 'needsInput' ? 'input' : status.state === 'idle' && prev.state === 'running' ? 'done' : null;
-  if (kind === null) return;
+  const input = status.state === 'needsInput';
+  if (!input && !(status.state === 'idle' && prev.state === 'running')) return;
   const s = sessionOf(m);
   if (!s) return;
   const { title, go } = cardOf(s.tab, s.ctx, tmuxId);
-  const message = kind === 'input' ? (status.detail.message ?? 'Waiting for input') : 'Finished';
-  post({ kind, color: kind === 'input' ? 'yellow' : 'green', title, message, card: tmuxId, key, watching, go });
+  post({
+    src: tmuxId, card: tmuxId, title, message: input ? (status.detail.message ?? 'Waiting for input') : 'Finished',
+    opts: resolveNotifyOpts(undefined, input ? 'yellow' : 'green', { id: AGENT_ID }), watching, go,
+  });
 }
 
-function cardSeen(tmuxId: string): void {
-  for (const n of notifyFeed.items) if (!n.seen && n.card === tmuxId) n.seen = true;
-  if (!alive.delete(tmuxId)) return;
-  dropFromNotifyWindow({ card: tmuxId });
+/** 그 카드를 봤다 — keep 이 아닌 활성 알림을 비활성으로 */
+function cardSeen(card: string): void {
+  for (const n of notifyFeed.items) if (n.card === card && n.active && !n.opts.keep) deactivate(n);
 }
 
-/** `sl notify [--color C] 메시지` — 요청자 카드(tmux)가 있으면 그 카드 이름으로, 없으면 세션 이름으로 */
-export function noticeFromShell(tab: SessionTab, ctx: SessionCtx, tmux: string | null, color: NotifyColor | undefined, message: string): void {
+/** 셸·main 의 보낸 쪽 — 요청자 카드(tmux)가 있으면 그 카드, 없으면 세션 */
+const shellSrc = (tab: SessionTab, tmux: string | null): string => tmux ?? `session:${tab.id}`;
+
+/** `sl notify` 와 main 의 api.notify({tmux}) — 요청자 카드(tmux)가 있으면 그 카드 이름·가기로, 없으면 세션 이름·세션 탭으로 */
+export function noticeFromShell(tab: SessionTab, ctx: SessionCtx, tmux: string | null, opts: NotifyOpts, message: string): void {
   const card = tmux === null ? null : cardOf(tab, ctx, tmux);
   post({
-    kind: 'notify', color, message,
+    src: shellSrc(tab, tmux), card: tmux ?? undefined, message, opts,
     title: card?.title ?? tab.name,
-    card: tmux ?? undefined,
     watching: tmux !== null && ctx.terminals.agent.watchingTmux(tmux),
     go: card?.go ?? (() => activateSession(tab.id)),
   });
 }
 
-/** 플러그인 카드의 줄 열쇠 — 보관소 id 라 다른 창의 같은 카드와 같고 카드를 옮겨도 그대로다 */
+/** `sl notify --clear [id]` */
+export function clearFromShell(tab: SessionTab, tmux: string | null, id: string | undefined): void {
+  clearFrom(shellSrc(tab, tmux), id);
+}
+
+/** 카드가 아닌 곳의 플러그인 알림 — renderer·main 의 api.notify(tmux 없이), 사이드바·떠 있는 창 자리의 ctx.notify. 줄 제목은 플러그인 id */
+export function noticeFromPlugin(pluginId: string, opts: NotifyOpts, message: string): void {
+  post({ src: `plugin:${pluginId}`, title: pluginId, message, opts, watching: false });
+}
+
+export function clearFromPlugin(pluginId: string, id: string | undefined): void {
+  clearFrom(`plugin:${pluginId}`, id);
+}
+
+/** 플러그인 카드의 열쇠 — 보관소 id 라 다른 창의 같은 카드와 같고 카드를 옮겨도 그대로다 */
 function cardKey(at: SessionCtx, t: Tab): string {
   return (t.kind === 'plugin' ? at.decks.sidOf(t) : undefined) ?? t.id;
 }
@@ -168,17 +242,16 @@ function visibleLeaves(at: SessionCtx): Tab[] {
   });
 }
 
-/** ctx.notifyBox — at 은 그 화면이 든 세션(배경이어도), tabId 는 그 탭·카드. 줄 제목은 그 카드 이름, 가기는 그 세션 탭 + 그 카드.
- *  그 카드를 보고 있으면(창 포커스 + 활성 세션 + 보이는 카드) 보관만 한다. 색을 빼면 색 없음 */
-export function noticeFromView(at: SessionCtx, tabId: string, color: NotifyColor | undefined, message: string): void {
-  if (color !== undefined && !NOTIFY_COLORS.includes(color)) throw new Error(`unknown color: ${String(color)} (${NOTIFY_COLORS.join(', ')})`);
+/** 카드 화면의 ctx.notify — at 은 그 화면이 든 세션(배경이어도), tabId 는 그 탭·카드. 줄 제목은 그 카드 이름, 가기는 그 세션 탭 + 그 카드.
+ *  그 카드를 보고 있으면(창 포커스 + 활성 세션 + 보이는 카드) 상자에 올리지 않는다 */
+export function noticeFromView(at: SessionCtx, tabId: string, opts: NotifyOpts, message: string): void {
   const tab = sessions.list.find((t) => sessionCtxOf(t.id) === at);
   const leaf = at.editors.locate(tabId)?.tab;
   if (!tab || !leaf) return;
+  const card = cardKey(at, leaf);
   post({
-    kind: 'notify', color, message,
+    src: card, card, message, opts,
     title: cardLabel(leaf),
-    card: cardKey(at, leaf),
     watching: document.hasFocus() && sessions.activeId === tab.id && visibleLeaves(at).includes(leaf),
     go: () => {
       activateSession(tab.id);
@@ -190,6 +263,12 @@ export function noticeFromView(at: SessionCtx, tabId: string, color: NotifyColor
       at.editors.requestFocus();
     },
   });
+}
+
+/** 카드 화면의 ctx.notify.clear */
+export function clearFromView(at: SessionCtx, tabId: string, id: string | undefined): void {
+  const leaf = at.editors.locate(tabId)?.tab;
+  if (leaf) clearFrom(cardKey(at, leaf), id);
 }
 
 /** 그 플러그인 카드를 봤다 — 화면 안을 눌렀을 때 (PluginView) */
@@ -205,25 +284,96 @@ function seenVisibleViews(): void {
   for (const t of visibleLeaves(at)) if (t.kind === 'plugin') cardSeen(cardKey(at, t));
 }
 
+// ---- 동그라미
+
+const COLOR_ORDER: DotColor[] = [...NOTIFY_COLORS, 'none'];
+
+/** 그 카드들의 활성 알림 가운데 최고 우선순위 — 색이 여럿이면 나눠 그리고 effect 는 끈다. 활성 알림이 없으면 null */
+function noticeDot(cards: string[]): DotSpec | null {
+  if (cards.length === 0) return null;
+  const set = new Set(cards);
+  const live = notifyFeed.items.filter((n) => n.active && n.card !== undefined && set.has(n.card));
+  if (live.length === 0) return null;
+  const top = Math.max(...live.map((n) => priorityRank(n.opts.priority)));
+  const tops = live.filter((n) => priorityRank(n.opts.priority) === top);
+  const have = new Set(tops.map((n) => n.opts.color ?? 'none'));
+  const colors = COLOR_ORDER.filter((c) => have.has(c));
+  return {
+    colors,
+    effect: colors.length === 1 && tops.every((n) => n.opts.effect === 'breathe') ? 'breathe' : 'none',
+    label: tops.map((n) => n.message).join('\n'),
+  };
+}
+
+function tmuxOfTerm(at: SessionCtx, term: number): string | undefined {
+  return at.terminals.terminals.list.find((i) => i.id === term)?.tmux?.id;
+}
+/** 탭·카드 하나의 알림 열쇠 — 터미널은 tmux 세션 id, 플러그인은 cardKey. 그 밖은 없다 */
+function leafCard(at: SessionCtx, t: Tab): string | undefined {
+  if (t.kind === 'terminal') return tmuxOfTerm(at, t.term);
+  return t.kind === 'plugin' ? cardKey(at, t) : undefined;
+}
+
+/** 터미널 하나(카드 행·사이드바 행) — 닫기 요청이면 빨강이 먼저, 다음은 알림, 없으면 옛 에이전트 상태 */
+export function terminalDot(at: SessionCtx, tmuxId: string | undefined): DotSpec | null {
+  if (tmuxId === undefined) return null;
+  const agent = at.terminals.agent;
+  if (agent.closing(tmuxId)) return agent.dotOfTmux(tmuxId);
+  return noticeDot([tmuxId]) ?? agent.dotOfTmux(tmuxId);
+}
+/** 카드 행 — 터미널 카드와 플러그인 카드 */
+export function cardDot(at: SessionCtx, t: Tab): DotSpec | null {
+  if (t.kind === 'terminal') return terminalDot(at, tmuxOfTerm(at, t.term));
+  const c = leafCard(at, t);
+  return c === undefined ? null : noticeDot([c]);
+}
+/** 에디터 탭 — 탭 자신과 덱의 카드들 */
+export function tabDot(at: SessionCtx, tab: Tab): DotSpec | null {
+  const leaves = tab.kind === 'deck' ? tab.cards.tabs : [tab];
+  return noticeDot(leaves.flatMap((t) => leafCard(at, t) ?? [])) ?? at.terminals.agent.dotOfTab(tab);
+}
+/** 세션 탭 — 그 세션의 모든 터미널과 플러그인 카드 */
+export function sessionDot(at: SessionCtx): DotSpec | null {
+  const cards = at.terminals.terminals.list.flatMap((i) => (i.tmux ? [i.tmux.id] : []));
+  for (const g of at.editors.editors.groups) {
+    for (const t of g.tabs) for (const c of t.kind === 'deck' ? t.cards.tabs : [t]) if (c.kind === 'plugin') cards.push(cardKey(at, c));
+  }
+  return noticeDot(cards) ?? at.terminals.agent.dotOfSession();
+}
+/** 사이드바 Terminals 행·모바일 세션 목록 — 활성 세션의 tmux 세션 하나 */
+export function listedDot(tmuxId: string): DotSpec | null {
+  const at = sessionCtxOf(sessions.activeId);
+  return at ? terminalDot(at, tmuxId) : null;
+}
+
+// ---- 종 뷰
+
 /** 종 뷰를 열면 다 읽은 것 */
 export function markNoticesRead(): void {
   notifyFeed.unread = 0;
 }
 
-export function clearNotices(): void {
-  notifyFeed.items.splice(0);
-  notifyFeed.unread = 0;
-}
-
-/** 본 알림만 지운다 (종 뷰 제목 줄) */
-export function clearSeenNotices(): void {
-  const keep = notifyFeed.items.filter((n) => !n.seen);
+function removeWhere(pred: (n: Notice) => boolean): void {
+  const keep: Notice[] = [];
+  for (const n of notifyFeed.items) {
+    if (!pred(n)) keep.push(n);
+    else if (n.active) dropFromNotifyWindow({ key: n.key });
+  }
   notifyFeed.items.splice(0, notifyFeed.items.length, ...keep);
 }
 
-export function removeNotice(id: number): void {
-  const i = notifyFeed.items.findIndex((n) => n.id === id);
-  if (i !== -1) notifyFeed.items.splice(i, 1);
+export function clearNotices(): void {
+  removeWhere(() => true);
+  notifyFeed.unread = 0;
+}
+
+/** 비활성 알림만 지운다 (종 뷰 제목 줄) */
+export function clearInactiveNotices(): void {
+  removeWhere((n) => !n.active);
+}
+
+export function removeNotice(seq: number): void {
+  removeWhere((n) => n.seq === seq);
 }
 
 /** 종 뷰의 설정 한 칸 — 바꾸고 settings.json 에 남긴다. 켜기·끄기는 상자를 바로 보이거나 감춘다 */
@@ -231,6 +381,7 @@ export function setNotifySetting<K extends keyof Settings['notifyWindow']>(key: 
   settings.notifyWindow[key] = value;
   void saveSettings();
   if (key === 'enabled') (value ? showNotifyWindow : hideNotifyWindow)();
+  if (key === 'keepInactive') prune();
 }
 
 /** 부팅 때 한 번, 설정이 도착한 뒤 — 켜져 있으면 상자를 띄운다(앱은 창이 이미 있으면 그대로 둔다 — 다른 창이 띄웠거나 사용자가 숨겼다) */
@@ -247,6 +398,7 @@ export function initNotifyFeed(): void {
     return at ? visibleLeaves(at).map((t) => t.id).join(',') : '';
   }, seenVisibleViews);
   window.addEventListener('focus', seenVisibleViews);
+  setInterval(expire, 1000);
   if (!settings.notifyWindow.enabled) return;
   if (tauri) void tauri.core.invoke('notify_window_open', { reveal: false });
   else notifyOverlay.shown = true;

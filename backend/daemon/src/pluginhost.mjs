@@ -43,11 +43,14 @@ function setState(p, status, error) {
 
 // ---- 동사 인자 해석 — front/src/model/verbs.ts 의 parseArgs·helpOf 와 같은 규칙 (창의 내장 동사와 같은 사용법)
 
+/** 한 글자 이름은 대시 하나 (`-o`) */
+const dashes = (name) => (name.length === 1 ? '-' : '--');
+
 function argSyntax(a) {
   const inner =
     a.kind === 'positional' ? `<${a.name}${a.variadic ? '...' : ''}>`
-    : a.kind === 'option' ? `--${a.name} <${a.value ?? a.name}>`
-    : a.kind === 'flag' ? `--${a.name}`
+    : a.kind === 'option' ? `${dashes(a.name)}${a.name} <${a.value ?? a.name}>`
+    : a.kind === 'flag' ? `${dashes(a.name)}${a.name}`
     : `-- <${a.name}...>`;
   return a.required ? inner : `[${inner}]`;
 }
@@ -75,19 +78,19 @@ function parseArgs(entry, argv) {
   const positional = [];
   for (let i = 0; i < head.length; i++) {
     const tok = head[i];
-    if (!tok.startsWith('--')) {
+    const name = tok.startsWith('--') ? tok.slice(2) : /^-[A-Za-z]$/.test(tok) ? tok.slice(1) : null;
+    if (name === null) {
       positional.push(tok);
       continue;
     }
-    const name = tok.slice(2);
     const def = args.find((a) => a.name === name && (a.kind === 'option' || a.kind === 'flag'));
-    if (def === undefined) throw usage(`unknown option --${name}`);
+    if (def === undefined) throw usage(`unknown option ${tok}`);
     if (def.kind === 'flag') {
       res[name] = true;
       continue;
     }
     const v = head[i + 1];
-    if (v === undefined || v.startsWith('--')) throw usage(`--${name} needs a value`);
+    if (v === undefined || v.startsWith('--')) throw usage(`${tok} needs a value`);
     res[name] = v;
     i++;
   }
@@ -112,7 +115,7 @@ function parseArgs(entry, argv) {
     if (tail === null) q = [];
   } else if (tail !== null && tail.length > 0) throw usage('unexpected arguments after --');
   if (q.length > 0) throw usage(`unexpected argument: ${q[0]}`);
-  for (const a of args) if (a.kind === 'option' && a.required && res[a.name] === undefined) throw usage(`missing --${a.name}`);
+  for (const a of args) if (a.kind === 'option' && a.required && res[a.name] === undefined) throw usage(`missing ${dashes(a.name)}${a.name}`);
   return res;
 }
 
@@ -219,9 +222,14 @@ function createApi(p) {
         return call('verb.run', { id, name, argv, cwd, tmux });
       },
     },
-    notify(severity, message, opts) {
-      call('notify', { id, severity, message, tmux: opts?.tmux ?? null }).catch((e) => console.error(`[${id}] notify: ${errText(e)}`));
-    },
+    // 알림 (ticket notify-options, 와이어 v57) — 옵션 검사는 창이 한다. 틀리면 거부된다
+    notify: Object.assign(
+      (message, opts) => {
+        const { tmux, ...rest } = opts ?? {};
+        return call('notify', { id, message, opts: rest, tmux: tmux ?? null });
+      },
+      { clear: (notice, opts) => call('notify', { id, clear: { id: notice ?? null }, tmux: opts?.tmux ?? null }) },
+    ),
     window: {
       async main(unit) {
         const w = await call('window.main', { id, unit: unit ?? null });

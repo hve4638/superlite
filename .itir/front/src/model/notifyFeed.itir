@@ -8,37 +8,67 @@ import { SessionCtx } from './session'
 import { workbench, sideBarShown } from './workbench'
 import { dropFromNotifyWindow, forwardToNotifyWindow, hideNotifyWindow, notifyOverlay, setNotifyFullscreenHide, setNotifyLook, showNotifyWindow } from './notifyWindow'
 import { tauri } from './tauri'
-import { NOTIFY_COLORS, NotifyColor } from '../notify/shared'
+import { NOTIFY_COLORS, priorityRank, DotColor, DotSpec } from '../notify/shared'
+import { resolveNotifyOpts, NotifyOpts } from './notifyOptions'
 
-role: 알림 상자에 무엇을 올리는가 (ticket topmost-notify-window-usage) — 에이전트 끝남(running → idle, 초록)·입력 대기(needsInput, 노랑, 메시지는 훅의 message)·`sl notify`(색은 보내는 쪽, 빼면 색 없음)·플러그인 카드 화면의 ctx.notifyBox(sl notify 와 같되 토스트 없이, ticket plugin-card-agent-notify). 받은 알림은 모두 이 창의 보관 목록(사이드바 종 뷰, 메모리에만, 최대 200)에 쌓이고, settings.notifyWindow 가 허락하면(enabled·종류별 show) 상자(model/notifyWindow)에도 오른다. 줄 제목은 보낸 카드 이름(카드 label → 사이드바 목록 이름 → tmux 이름 → 세션 이름). 그 카드를 지금 보고 있으면(창 포커스 + 보이는 카드) 상자에 올리지 않는다. 그 카드를 보면(agent markSeen) 그 카드의 줄이 상자에서 사라지고, dismissSeconds 가 있으면 그 시간 뒤에도 사라진다. 같은 카드의 에이전트 상태는 key agent:<tmuxId> 한 줄 — 여러 창이 같은 카드를 보내도 덮어쓴다, 다시 running 이 되면 지운다. 부팅·재접속 때 처음 받는 상태(prev 없음)는 올리지 않는다. reshow 가 맞으면(input 은 입력 대기만, all 은 모두) 숨긴 상자를 다시 띄운다. 가기 = 그 세션 탭 + 그 카드로(activateSession + focusTerminalTab). 보관 항목의 seen(종 뷰에서 흐리게) — 가기를 눌렀거나 그 카드를 봤거나 처음부터 보고 있던 것. 상자에서 휠 클릭으로 지웠거나 시간이 지나 사라진 것은 seen 이 아니다 (사용자 지시 2026-11-21)
+role: 알림 (ticket topmost-notify-window-usage → notify-options) — `sl notify`·플러그인 notify(카드 화면 ctx.notify, renderer·main 의 api.notify)와 터미널 에이전트의 옛 상태 경로(끝남 초록·입력 대기 노랑, 그 카드의 id 'agent' 알림 — agent-state-retire 가 걷을 때까지 함께 산다)를 받아 이 창의 종 뷰 기록(notifyFeed, 메모리에만 — 앱을 끄면 비워진다, 사용자 2026-11-22)에 쌓고, 설정이 허락하면 알림 상자(model/notifyWindow)에 올리며, 카드·탭·세션 탭의 동그라미를 정한다. 토스트는 띄우지 않는다. 알림은 활성·비활성 둘 — 끄는 동작(그 카드를 봄(keep 이 아니면 — agent markSeen·보이는 플러그인 카드·화면 안 누름), duration, yield(같은 보낸 쪽에 우선순위가 같거나 높은 알림이 오면), clear, 가기(keep 이 아니면))은 모두 비활성으로, 비활성은 종 뷰에 흐리게 남고 상자에서 내린다. 아예 지워지는 것은 같은 id 덮어쓰기(보낸 쪽 + id — 비활성이었어도 새 활성 알림이 된다)·사용자의 지우기·삭제 정책(비활성이 settings.notifyWindow.keepInactive 를 넘으면 오래된 비활성부터, 활성은 지우지 않는다)뿐. 보낸 쪽(src): 카드면 그 카드의 열쇠(터미널은 tmux 세션 id, 플러그인 카드는 보관소 card id — decks.sidOf, 비보존이면 탭 id. 다른 창의 같은 카드와 같다), 카드가 아니면 `plugin:<id>`·`session:<세션 탭 id>`. 상자의 줄 열쇠는 보낸 쪽 + 알림 id(없으면 이 창에서 고유) — 여러 창이 같은 알림을 보내도 한 줄. 상자에 오르는 것: enabled + silent 아님 + 그 색을 무시하지 않음(colors) + minPriority 이상 + 그 카드를 지금 보고 있지 않음(보고 있으면 keep 이 아닌 알림은 처음부터 비활성). 상자의 dismissSeconds 는 상자에서만 내린다. 안 읽은 수(종 뷰를 보지 않는 동안 온 수)는 silent·무시한 색을 세지 않는다. 동그라미(noticeDot): 그 카드(탭·세션이면 그 안의 터미널·플러그인 카드들)의 활성 알림 가운데 최고 우선순위의 색 — 여럿이면 색을 나눠 그리고 effect 는 끈다(같은 색 하나면 모두 breathe 일 때만 breathe), 무시한 색도 그린다(사용자 2026-11-22). 활성 알림이 없으면 옛 에이전트 상태 점(model/agent), 터미널의 닫기 요청 빨강은 알림보다 먼저. 줄 제목은 보낸 카드 이름(카드 label → 사이드바 목록 이름 → tmux 이름 → 세션 이름), 카드가 아닌 플러그인 알림은 플러그인 id. 가기 = 그 세션 탭 + 그 카드로
 
-export type NoticeKind
 export type Notice
 export val notifyFeed
-export fn noticeFromShell(tab, ctx, tmux, color, message) {
-  role: `sl notify` — 요청자 카드(tmux)가 있으면 그 카드 이름·가기로, 없으면 세션 이름·세션 탭으로
+export fn noticeIgnored(n) {
+  role: 종 뷰 설정에서 그 색(색 없음은 'none')을 무시했는가
 }
-export fn noticeFromView(at, tabId, color, message) {
-  role: ctx.notifyBox — at 은 그 화면이 든 세션(배경이어도). 줄 제목은 그 카드 이름(cardLabel), 열쇠는 그 카드의 보관소 id(decks.sidOf, 비보존이면 탭 id — 다른 창의 같은 카드와 같다), 가기는 그 세션 탭 + 그 카드(누를 때 다시 찾는다). 창 포커스 + 활성 세션 + 보이는 카드면 보관만. 모르는 색이면 throw. 보이는 플러그인 카드가 바뀌거나 창이 포커스를 받으면 그 카드는 본 것 (initNotifyFeed 가 건다)
+export fn noticeFromShell(tab, ctx, tmux, opts, message) {
+  role: `sl notify` 와 main 의 api.notify({tmux}) — 요청자 카드(tmux)가 있으면 그 카드 이름·가기·보고 있는가(agent.watchingTmux)로, 없으면 세션 이름·세션 탭으로
+}
+export fn clearFromShell(tab, tmux, id) {
+  role: `sl notify --clear [id]`·main 의 api.notify.clear({tmux}) — 그 카드(없으면 그 세션)의 알림을 비활성으로
+}
+export fn noticeFromPlugin(pluginId, opts, message) {
+  role: 카드가 아닌 곳의 플러그인 알림 — renderer·main 의 api.notify(tmux 없이), 사이드바·떠 있는 창 자리의 ctx.notify. 동그라미는 없다
+}
+export fn clearFromPlugin(pluginId, id) {
+  role: 그 플러그인의 카드가 아닌 알림을 비활성으로
+}
+export fn noticeFromView(at, tabId, opts, message) {
+  role: 카드 화면의 ctx.notify — at 은 그 화면이 든 세션(배경이어도). 줄 제목은 그 카드 이름(cardLabel), 가기는 그 세션 탭 + 그 카드(누를 때 다시 찾는다). 창 포커스 + 활성 세션 + 보이는 카드면 보고 있는 것. 보이는 플러그인 카드가 바뀌거나 창이 포커스를 받으면 그 카드는 본 것 (initNotifyFeed 가 건다)
+}
+export fn clearFromView(at, tabId, id) {
+  role: 카드 화면의 ctx.notify.clear
 }
 export fn viewSeen(at, tabId) {
-  role: 그 플러그인 카드를 봤다 — PluginView 가 화면 안을 누를 때. 그 카드의 줄을 상자에서 지우고 보관 항목을 seen 으로
+  role: 그 플러그인 카드를 봤다 — PluginView 가 화면 안을 누를 때. keep 이 아닌 활성 알림을 비활성으로
+}
+export fn terminalDot(at, tmuxId) -> DotSpec? {
+  role: 터미널 하나의 동그라미 — 닫기 요청 빨강, 알림, 옛 에이전트 상태 순
+}
+export fn cardDot(at, t) -> DotSpec? {
+  role: 카드 행(CardList) — 터미널은 terminalDot, 플러그인 카드는 그 카드의 알림
+}
+export fn tabDot(at, tab) -> DotSpec? {
+  role: 에디터 탭(TabBar) — 탭 자신과 덱의 카드들, 알림이 없으면 agent.dotOfTab
+}
+export fn sessionDot(at) -> DotSpec? {
+  role: 세션 탭(TitleBar) — 그 세션의 모든 터미널과 플러그인 카드, 알림이 없으면 agent.dotOfSession
+}
+export fn listedDot(tmuxId) -> DotSpec? {
+  role: 사이드바 Terminals 행·모바일 세션 목록 — 활성 세션의 terminalDot
 }
 export fn markNoticesRead() {
   role: 종 뷰를 보면 unread(액티비티 바 배지)를 0 으로
 }
 export fn clearNotices() {
-  role: 보관 목록 비우기 (종 뷰 제목 줄)
+  role: 기록 비우기 (종 뷰 제목 줄) — 활성 줄은 상자에서도 내린다
 }
-export fn clearSeenNotices() {
-  role: 본 알림만 보관 목록에서 지운다 (종 뷰 제목 줄)
+export fn clearInactiveNotices() {
+  role: 비활성 알림만 기록에서 지운다 (종 뷰 제목 줄)
 }
-export fn removeNotice(id) {
-  role: 보관 목록에서 한 줄 지우기
+export fn removeNotice(seq) {
+  role: 기록에서 한 줄 지우기 — 활성이면 상자에서도 내린다
 }
 export fn setNotifySetting(key, value) {
-  role: 종 뷰의 설정 한 칸 — settings.notifyWindow 를 바꾸고 saveSettings. enabled 는 상자를 바로 보이거나 감춘다
+  role: 종 뷰의 설정 한 칸 — settings.notifyWindow 를 바꾸고 saveSettings. enabled 는 상자를 바로 보이거나 감추고, keepInactive 는 바로 삭제 정책을 돌린다
 }
 export fn initNotifyFeed() {
-  role: 부팅 때 한 번, 설정이 도착한 뒤(main.ts) — agent 에 setAgentNotices, 모양·전체 화면 설정을 지켜 상자에 보내고, 종 뷰가 보이면 읽음, 활성 세션의 보이는 플러그인 카드(그룹마다 활성 탭·카드)와 창 focus 를 지켜 그 카드를 본 것으로. enabled 면 상자를 띄운다 — 앱은 notify_window_open(reveal false: 이미 있는 창은 그대로)
+  role: 부팅 때 한 번, 설정이 도착한 뒤(main.ts) — agent 에 setAgentNotices, 모양·전체 화면 설정을 지켜 상자에 보내고, 종 뷰가 보이면 읽음, 활성 세션의 보이는 플러그인 카드(그룹마다 활성 탭·카드)와 창 focus 를 지켜 그 카드를 본 것으로, 1초마다 duration 이 지난 알림을 비활성으로. enabled 면 상자를 띄운다 — 앱은 notify_window_open(reveal false: 이미 있는 창은 그대로)
 }

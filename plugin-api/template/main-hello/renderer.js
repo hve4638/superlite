@@ -18,7 +18,7 @@ export function activate(api) {
   api.views.onMessage((msg, from) => {
     if (msg?.type !== 'say') return;
     heard++;
-    api.notify('info', `Main Hello (${from.slot}): ${msg.text}`);
+    api.notify(`Main Hello (${from.slot}): ${msg.text}`);
     api.views.post({ type: 'heard', count: heard });
   });
 }

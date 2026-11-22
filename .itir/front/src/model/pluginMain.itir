@@ -1,9 +1,11 @@
 import { IfaceDecl, MainHostState, ThinBackend } from '../backend/types'
-import { PluginApi, Severity } from '../../../plugin-api'
+import { PluginApi } from '../../../plugin-api'
 import { machineOf, onPluginDeactivate, plugins, PluginRecord } from './plugin'
 import { activeSessionCtx, allSessionCtxs, sessions } from './sessions'
 import { SessionCtx } from './session'
-import { notifyFromPlugin, settingsSections, PluginSettingsEntry } from './pluginViews'
+import { settingsSections, PluginSettingsEntry } from './pluginViews'
+import { clearFromPlugin, clearFromShell, noticeFromPlugin, noticeFromShell } from './notifyFeed'
+import { resolvePluginNotifyOpts } from './notifyOptions'
 import { fetchFolder, readNdjson } from './pluginApps'
 import { backendApiUrl } from './host'
 import { dismissNotification, errText, notify, notifyWithId } from './notifications'
@@ -11,7 +13,7 @@ import { openFile } from './editors'
 import { settings } from './settings'
 import { binClash } from './pluginBin'
 
-role: 새 방식 플러그인의 main (ticket plugin-main-renderer 2단계, 와이어 v43) — plugin.json apiVersion 2 인 workspace 플러그인의 main 은 창이 아니라 세션 머신의 데몬이 node 하나에서 켠다 (backend/daemon/src/pluginhost.rs). 창이 맡는 것: 세션 연결마다 데몬의 mainPlugins 를 받아 머신별로 두고(mainStates) 그 머신의 main 레코드(plugin.ts rec.main)의 status·error·note 를 맞춘다. 매니페스트 settings 로 설정 탭의 절을 만든다(PluginSettingsEntry.store — 값은 그 머신, 다른 PC 가 바꾼 값도 mainSetting 으로 온다). 데몬이 창에 보내는 내부 요청 — `$node`(node 설치를 relay /runtime/node 에 맡긴다, "이 PC 를 거쳐 받기" 설정을 따른다)·`$notify`(main 의 알림)·`$iface`(main 이 부르는 공개 인터페이스)·`$fetch`(main 의 folder.fetch — pluginApps.fetchFolder, 와이어 v45). 창의 플러그인이 공개한 인터페이스(api.expose)를 세션 연결마다 winIfaces 로 알린다 — ui 플러그인은 모든 데몬, workspace 인스턴스는 그 머신의 데몬에만. 모듈 최상위 부작용 없음 — initPluginMain 은 host.ts 끝에서 (plugin 모듈 순환)
+role: 새 방식 플러그인의 main (ticket plugin-main-renderer 2단계, 와이어 v43) — plugin.json apiVersion 2 인 workspace 플러그인의 main 은 창이 아니라 세션 머신의 데몬이 node 하나에서 켠다 (backend/daemon/src/pluginhost.rs). 창이 맡는 것: 세션 연결마다 데몬의 mainPlugins 를 받아 머신별로 두고(mainStates) 그 머신의 main 레코드(plugin.ts rec.main)의 status·error·note 를 맞춘다. 매니페스트 settings 로 설정 탭의 절을 만든다(PluginSettingsEntry.store — 값은 그 머신, 다른 PC 가 바꾼 값도 mainSetting 으로 온다). 데몬이 창에 보내는 내부 요청 — `$node`(node 설치를 relay /runtime/node 에 맡긴다, "이 PC 를 거쳐 받기" 설정을 따른다)·`$notify`(main 의 알림, 와이어 v57 — params {plugin, tmux, message, opts} 또는 {plugin, tmux, clear: {id}}: tmux 가 이 창의 세션 카드면 notifyFeed.noticeFromShell·clearFromShell(그 카드 안의 sl notify 와 같다), 아니면 카드가 아닌 플러그인 알림 noticeFromPlugin·clearFromPlugin. 옵션은 resolvePluginNotifyOpts, 틀리면 throw — 데몬이 답을 기다려 main 에 돌려준다, ticket notify-options)·`$iface`(main 이 부르는 공개 인터페이스)·`$fetch`(main 의 folder.fetch — pluginApps.fetchFolder, 와이어 v45). 창의 플러그인이 공개한 인터페이스(api.expose)를 세션 연결마다 winIfaces 로 알린다 — ui 플러그인은 모든 데몬, workspace 인스턴스는 그 머신의 데몬에만. 모듈 최상위 부작용 없음 — initPluginMain 은 host.ts 끝에서 (plugin 모듈 순환)
 
 // 머신('' 는 이 PC) → 그 머신 데몬의 main 런타임 상태
 export val mainStates

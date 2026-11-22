@@ -1,5 +1,5 @@
 import { PluginApi, PluginFs, PluginEditor, PluginManifest, PluginModule, PluginViewCtx } from '../../../plugin-api'
-import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, notifyFromPlugin } from './pluginViews'
+import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, pluginNotify } from './pluginViews'
 import { createFloatsApi } from './pluginFloats'
 import { createExpose, mainChanged, uninstallMain } from './pluginMain'
 import { createVerbsApi } from './verbs'

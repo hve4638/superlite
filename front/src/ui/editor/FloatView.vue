@@ -3,7 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { PluginViewCtx, PluginViewDef } from '../../../../plugin-api';
 import type { Card } from '../../model/editors';
 import { closeFloat, floatPressed, watchOutside, type FloatEntry } from '../../model/pluginFloats';
-import { replaceCtx, viewDef } from '../../model/pluginViews';
+import { pluginNotify, replaceCtx, viewDef } from '../../model/pluginViews';
 import { frameEntry, openFrameView } from '../../model/pluginRenderer';
 import type { PluginFrame } from '../../model/pluginFrame';
 import { machineOf, viewSessionApi } from '../../model/plugin';
@@ -52,7 +52,8 @@ function ctxFor(): PluginViewCtx {
     setIcon() {},
     setBadge() {},
     setTopInset() {},
-    notifyBox() {},
+    // 떠 있는 창의 알림은 카드가 아닌 플러그인 알림 (ticket notify-options)
+    notify: pluginNotify(e.pluginId),
     close() {
       void closeFloat(decks.sharedFor(props.card), e);
     },

@@ -1,30 +1,25 @@
 <script setup lang="ts">
-import type { DotSpec } from '../../model/agent';
+import { dotHex, type DotSpec } from '../../notify/shared';
 import type { TerminalInstance } from '../../model/terminal';
 
-// 터미널 상태 배지 (ticket agent-hooks-status) — 탭·카드 행·사이드바 행·세션 탭이 같은 표식을 그린다.
-// dot 은 model/agent 가 정한다 (사용자 결정 2026-09-14): 파랑 running·노랑 needsInput·초록 stopped(응답 마침, 안 봄)·회색
-// idle(봄)·빨강 닫기 요청, exited 는 점 없음. 둘(a/b)이면 30도 기울인 경계로 반 갈라 그린다 (탭·세션 요약의 노랑/초록 혼합). 링·토스트 없음 (사용자 지시
-// 2026-09-14). 바닥 신호는 별도 — 벨은 종 아이콘, 활동은 작은 흰 점
+// 터미널·카드 상태 배지 (ticket agent-hooks-status → notify-options) — 탭·카드 행·사이드바 행·세션 탭이 같은 표식을 그린다.
+// dot 은 model/notifyFeed 가 정한다: 그 카드의 활성 알림 가운데 최고 우선순위의 색, 없으면 옛 에이전트 상태 점(model/agent).
+// 색이 둘이면 30도 기울인 경계로 반 갈라, 셋 이상이면 부채꼴로 나눠 그린다 — 나눠 그리면 effect 는 없다. breathe 는 천천히 밝아졌다 흐려진다
+// (docs/design/notify-dot-effects.html 의 B). 바닥 신호는 별도 — 벨은 종 아이콘, 활동은 작은 흰 점
 const props = defineProps<{ inst?: TerminalInstance; dot: DotSpec | null }>();
-const COLOR: Record<DotSpec['a'], string> = {
-  yellow: 'var(--vscode-charts-yellow, #e5c100)',
-  green: 'var(--vscode-charts-green, #89d185)',
-  red: 'var(--vscode-charts-red, #f14c4c)',
-  blue: 'var(--vscode-charts-blue, #3794ff)',
-  gray: 'var(--vscode-descriptionForeground, #8b949e)',
-};
-const LABEL: Record<DotSpec['a'], string> = { yellow: 'needs input', green: 'stopped (not seen)', red: 'close requested', blue: 'running', gray: 'idle' };
 function style(d: DotSpec): Record<string, string> {
+  const c = d.colors.map(dotHex);
+  if (c.length === 1) return { background: c[0] };
   // CSS 각도는 0deg 가 위 — 수평에서 30도 기울인 경계는 120deg
-  const bg = d.b ? `linear-gradient(120deg, ${COLOR[d.a]} 50%, ${COLOR[d.b]} 50%)` : COLOR[d.a];
-  return { background: bg, color: COLOR[d.a] };
+  if (c.length === 2) return { background: `linear-gradient(120deg, ${c[0]} 50%, ${c[1]} 50%)` };
+  const step = 360 / c.length;
+  return { background: `conic-gradient(${c.map((x, i) => `${x} ${i * step}deg ${(i + 1) * step}deg`).join(', ')})` };
 }
 function title(): string {
   const parts: string[] = [];
   if (props.inst?.bell) parts.push('bell');
   else if (props.inst?.activity) parts.push('activity');
-  if (props.dot) parts.push(props.dot.b ? `${LABEL[props.dot.a]} / ${LABEL[props.dot.b]}` : LABEL[props.dot.a]);
+  if (props.dot) parts.push(props.dot.label);
   return parts.join(' · ');
 }
 </script>
@@ -33,7 +28,7 @@ function title(): string {
   <span v-if="inst?.bell || inst?.activity || dot" class="term-badge" :title="title()">
     <span v-if="inst?.bell" class="codicon codicon-bell-dot bell" />
     <span v-else-if="inst?.activity" class="dot activity" />
-    <span v-if="dot" class="dot" :class="[dot.a, { split: !!dot.b }]" :style="style(dot)" />
+    <span v-if="dot" class="dot" :class="{ breathe: dot.effect === 'breathe' && dot.colors.length === 1 }" :style="style(dot)" />
   </span>
 </template>
 
@@ -57,18 +52,15 @@ function title(): string {
   background: var(--vscode-foreground);
   opacity: 0.7;
 }
-.dot.blue {
-  animation: term-badge-pulse 1.6s ease-in-out infinite;
-}
-.dot.gray {
-  opacity: 0.5;
+.dot.breathe {
+  animation: term-badge-breathe 2.4s ease-in-out infinite;
 }
 .bell {
   font-size: 12px;
   color: var(--vscode-charts-yellow, #cca700);
 }
-@keyframes term-badge-pulse {
+@keyframes term-badge-breathe {
   0%, 100% { opacity: 1; }
-  50% { opacity: 0.35; }
+  50% { opacity: 0.3; }
 }
 </style>

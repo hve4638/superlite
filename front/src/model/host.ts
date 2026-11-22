@@ -9,8 +9,8 @@ import { daemonClean } from './daemon';
 import { requestDownload } from './downloads';
 import { credential, type CredentialGate, type CredentialRequest } from './gitauth';
 import { dismissNotification, errText, notify, notifyWithId } from './notifications';
-import { noticeFromShell } from './notifyFeed';
-import { NOTIFY_COLORS, type NotifyColor } from '../notify/shared';
+import { clearFromShell, noticeFromShell } from './notifyFeed';
+import { parseNotifyJson, resolveNotifyOpts } from './notifyOptions';
 import { chat, LlmTruncatedJson } from './llm';
 import { schemaFromText } from './llmSchema';
 import type { LlmChatOptions, LlmMessage } from '../../../plugin-api';
@@ -167,21 +167,32 @@ async function handleRequest(
 // 나온다 (`superlite card` → card.* 한 줄씩, `superlite card send --help` → 그 항목). 문구는 영어 (좁은 터미널에서 접히지 않게
 // 하위 동사마다 한 줄 — 사용자 지적 2026-09-14)
 
-// notify: 토스트와 알림 상자(model/notifyFeed — 보낸 카드 이름이 붙는다). 색은 뜻 없는 이름이다 — 무엇에 어느 색을 쓸지는 보내는 쪽이 정한다
-// (사용자 결정 2026-11-21: 옛 --severity 는 없앴다, 토스트는 색과 무관하게 info 모양)
+// notify: 알림 상자·종 뷰·카드 동그라미 (model/notifyFeed — 보낸 카드 이름이 붙는다, 토스트는 없다). 옵션 체계는 model/notifyOptions
+// (ticket notify-options): 이름 옵션 --idle·--running 은 한 번에 하나, 겹치면 이름 옵션 < --color < -o. --clear [id] 는 이 카드의 알림
+// (id 를 주면 그 알림만)을 비활성으로. 색은 뜻 없는 이름이다 — 무엇에 어느 색을 쓸지는 보내는 쪽이 정한다 (사용자 결정 2026-11-21)
 registerVerb({
   name: 'notify',
-  help: 'Show a notification as a toast and in the notification box',
+  help: 'Show a notification in the notification box and on this card',
   args: [
-    { name: 'color', kind: 'option', value: 'red|orange|yellow|green|blue|purple|gray', help: 'dot color in the notification box (none if omitted)' },
-    { name: 'message', kind: 'positional', variadic: true, required: true },
+    { name: 'idle', kind: 'flag', help: 'preset: gray, priority idle, silent, keep' },
+    { name: 'running', kind: 'flag', help: 'preset: blue, priority low, silent, keep, yield, breathe' },
+    { name: 'color', kind: 'option', value: 'red|orange|yellow|green|blue|purple|gray', help: 'dot color (none if omitted)' },
+    { name: 'o', kind: 'option', value: 'json', help: 'options: color silent priority keep duration yield effect id' },
+    { name: 'clear', kind: 'flag', help: 'make this card\'s notifications (or the one with <message> as id) inactive' },
+    { name: 'message', kind: 'positional', variadic: true },
   ],
   run(a, v) {
-    const color = a.color as NotifyColor | undefined;
-    if (color !== undefined && !NOTIFY_COLORS.includes(color)) throw new Error(`unknown color: ${String(a.color)} (${NOTIFY_COLORS.join(', ')})`);
-    const message = (a.message as string[]).join(' ');
-    notify('info', message);
-    noticeFromShell(v.tab, v.ctx, v.tmux, color, message);
+    const words = (a.message as string[] | undefined) ?? [];
+    if (a.clear) {
+      if (a.idle || a.running || a.color !== undefined || a.o !== undefined) throw new Error('--clear takes only an id');
+      if (words.length > 1) throw new Error('--clear takes at most one id');
+      clearFromShell(v.tab, v.tmux, words[0]);
+      return null;
+    }
+    if (a.idle && a.running) throw new Error('give only one of --idle, --running');
+    if (words.length === 0) throw new Error('missing <message>');
+    const opts = resolveNotifyOpts(a.idle ? 'idle' : a.running ? 'running' : undefined, a.color as string | undefined, a.o === undefined ? undefined : parseNotifyJson(a.o as string));
+    noticeFromShell(v.tab, v.ctx, v.tmux, opts, words.join(' '));
     return null;
   },
 });

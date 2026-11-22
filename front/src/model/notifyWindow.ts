@@ -26,7 +26,7 @@ export function attachNotifyOverlay(box: NotifyBox | null): void {
 
 export type NotifySend = Omit<NotifyItem, 'id' | 'src' | 'go'> & { go?: () => void };
 
-/** 알림 상자에 항목 하나 — 앱은 알림 창이 아직 없으면 아무 일도 없다(띄우는 것은 showNotifyWindow). 웹은 숨긴 동안에도 쌓는다.
+/** 알림 상자에 항목 하나 — 앱은 알림 창이 아직 없으면 아무 일도 없다(띄우는 것은 showNotifyWindow). 숨긴 동안 쌓인 줄은 다시 보일 때 비운다.
  *  go 가 있으면 줄 끝에 "가기" 체크가 붙는다 */
 export function forwardToNotifyWindow(send: NotifySend): void {
   const { go, ...rest } = send;
@@ -42,7 +42,7 @@ export function forwardToNotifyWindow(send: NotifySend): void {
   else overlay?.add(item);
 }
 
-/** 상자에서 지운다 — 카드의 줄 전부 또는 key 의 줄 */
+/** 상자에서 지운다 — 그 key 의 줄 */
 export function dropFromNotifyWindow(d: NotifyDrop): void {
   if (tauri) void tauri.event.emitTo(NOTIFY_LABEL, DROP_EVENT, d);
   else overlay?.drop(d);
@@ -55,10 +55,15 @@ export function setNotifyLook(l: NotifyLook): void {
   else overlay?.look(l);
 }
 
-/** 알림 상자를 띄운다 — 앱은 알림 창을 없으면 만들고 숨겼으면 다시 보인다(포커스는 옮기지 않는다), 웹은 겹침 층을 보인다 */
+/** 알림 상자를 띄운다 — 앱은 알림 창을 없으면 만들고 숨겼으면 다시 보인다(포커스는 옮기지 않는다), 웹은 겹침 층을 보인다.
+ *  숨겼던 상자는 빈 채로 다시 보인다 (ticket notify-options — 앱은 notify_window_open 이 CLEAR_EVENT 를 보낸다) */
 export function showNotifyWindow(): void {
-  if (tauri) void tauri.core.invoke('notify_window_open');
-  else notifyOverlay.shown = true;
+  if (tauri) {
+    void tauri.core.invoke('notify_window_open');
+    return;
+  }
+  if (!notifyOverlay.shown) overlay?.clear();
+  notifyOverlay.shown = true;
 }
 
 /** 알림 상자를 감춘다 — 앱은 창을 닫지 않고 숨긴다(줄과 자리가 남는다) */

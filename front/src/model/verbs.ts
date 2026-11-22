@@ -176,19 +176,20 @@ export function parseArgs(entry: BuiltinVerbDef, argv: string[]): VerbArgs {
   const positional: string[] = [];
   for (let i = 0; i < head.length; i++) {
     const tok = head[i];
-    if (!tok.startsWith('--')) {
+    // 한 글자 이름은 `-o` 로도 쓴다 (ticket notify-options)
+    const name = tok.startsWith('--') ? tok.slice(2) : /^-[A-Za-z]$/.test(tok) ? tok.slice(1) : null;
+    if (name === null) {
       positional.push(tok);
       continue;
     }
-    const name = tok.slice(2);
     const def = args.find((a) => a.name === name && (a.kind === 'option' || a.kind === 'flag'));
-    if (def === undefined) throw usage(`unknown option --${name}`);
+    if (def === undefined) throw usage(`unknown option ${tok}`);
     if (def.kind === 'flag') {
       out[name] = true;
       continue;
     }
     const v = head[i + 1];
-    if (v === undefined || v.startsWith('--')) throw usage(`--${name} needs a value`);
+    if (v === undefined || v.startsWith('--')) throw usage(`${tok} needs a value`);
     out[name] = v;
     i++;
   }
@@ -213,15 +214,18 @@ export function parseArgs(entry: BuiltinVerbDef, argv: string[]): VerbArgs {
     if (tail === null) q = [];
   } else if (tail !== null && tail.length > 0) throw usage(`unexpected arguments after --`);
   if (q.length > 0) throw usage(`unexpected argument: ${q[0]}`);
-  for (const a of args) if (a.kind === 'option' && a.required && out[a.name] === undefined) throw usage(`missing --${a.name}`);
+  for (const a of args) if (a.kind === 'option' && a.required && out[a.name] === undefined) throw usage(`missing ${dashes(a.name)}${a.name}`);
   return out;
 }
+
+/** 한 글자 이름은 대시 하나 */
+const dashes = (name: string): string => (name.length === 1 ? '-' : '--');
 
 function argSyntax(a: VerbArg): string {
   const inner =
     a.kind === 'positional' ? `<${a.name}${a.variadic ? '...' : ''}>`
-    : a.kind === 'option' ? `--${a.name} <${a.value ?? a.name}>`
-    : a.kind === 'flag' ? `--${a.name}`
+    : a.kind === 'option' ? `${dashes(a.name)}${a.name} <${a.value ?? a.name}>`
+    : a.kind === 'flag' ? `${dashes(a.name)}${a.name}`
     : `-- <${a.name}...>`;
   return a.required ? inner : `[${inner}]`;
 }

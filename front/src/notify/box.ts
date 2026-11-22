@@ -3,6 +3,7 @@
  * 겹침 층(ui/NotifyOverlay)이 같은 상자를 쓴다. 상자는 자리를 모른다 — 끌기·우클릭·가기는 쓰는 쪽(host)이 처리한다.
  * 줄 휠 클릭은 지우기, 올린 줄에만 보이는 끝 체크는 가기. 새 항목은 상자 안쪽 빛 E6-35, 비면 W1(흐린 로고 한 줄).
  * 같은 key 의 줄은 덮어쓰고, ttl 이 지난 줄은 저절로 사라진다 — 포인터가 상자 위에 있는 동안은 기다린다 (ticket topmost-notify-window-usage).
+ * 숨겼던 상자를 다시 보이면 비운다 — 다시 띄운 상자는 그 뒤의 알림만 담는다 (ticket notify-options).
  */
 import './notify.css';
 import { dotHex, type NotifyDrop, type NotifyItem, type NotifyLook } from './shared';
@@ -44,6 +45,8 @@ export interface NotifyBox {
   /** 맨 위에 더한다 — 같은 key 의 줄이 있으면 그 줄을 빼고 */
   add(it: NotifyItem): void;
   drop(d: NotifyDrop): void;
+  /** 줄을 모두 뺀다 */
+  clear(): void;
   look(l: NotifyLook): void;
 }
 
@@ -126,14 +129,17 @@ export function mountNotifyBox(root: HTMLElement, host: NotifyBoxHost): NotifyBo
   render();
   return {
     add(it) {
-      if (it.key !== undefined) remove((x) => x.key !== it.key);
+      remove((x) => x.key !== it.key);
       items.unshift(it);
       for (const old of items.splice(MAX_ROWS)) expires.delete(old.id);
       if (it.ttl) expires.set(it.id, Date.now() + it.ttl);
       render(dotHex(it.color));
     },
     drop(d) {
-      if (remove((x) => ('card' in d ? x.card !== d.card : x.key !== d.key))) render();
+      if (remove((x) => x.key !== d.key)) render();
+    },
+    clear() {
+      if (remove(() => false)) render();
     },
     look(l) {
       look = l;
