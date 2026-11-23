@@ -1,0 +1,12 @@
+role: URL 탭 주소칸의 방문 기록 (ticket browser-tab-full, Codex 내장 브라우저의 주소칸 기록) — 자식 웹뷰 URL 탭이 페이지를 다 읽을 때마다 주소(포워드 주소를 원래 주소로 되돌린 표시용)·제목을 남긴다. localStorage superlite.urlHistory, 창·세션 공통, 최근이 앞, 상한 200
+
+export type UrlVisit
+export fn recordVisit(url, title) {
+  role: 방문 — 같은 주소는 앞으로. 제목이 비면 전에 알던 제목
+}
+export fn retitleVisit(url, title) {
+  role: 제목만 갱신, 순서 그대로
+}
+export fn searchVisits(q, limit?) -> UrlVisit[] {
+  role: 주소나 제목에 입력이 든 기록 (대소문자 무시). 입력이 비면 최근 것
+}

@@ -7,9 +7,12 @@
  *   같은 id 덮어쓰기와 사용자의 지우기, 삭제 정책(비활성이 settings.notifyWindow.keepInactive 를 넘으면 오래된 비활성부터)뿐이다.
  * - 보낸 쪽(src)은 카드면 그 카드의 열쇠(터미널은 tmux 세션 id, 플러그인 카드는 보관소 card id — 비보존이면 탭 id), 카드가 아니면
  *   `plugin:<id>`·`session:<세션 탭 id>`. 알림 id 는 보낸 쪽 안에서만 고유하다.
- * - 상자에 오르는 것: 상자 켜짐 + silent 아님 + 그 색을 무시하지 않음 + 설정한 우선순위 이상 + 그 카드를 지금 보고 있지 않음.
- *   상자의 사라지는 시간(dismissSeconds)은 상자에서만 내린다. 비활성이 되면 상자에서도 내린다.
- * - 무시한 색의 알림은 종 뷰의 "무시된 알림" 에만 보이고 안 읽은 수에 세지 않는다. silent 도 세지 않는다. 동그라미에는 영향이 없다 (사용자 2026-11-22).
+ * - 거르기 (ticket notify-box-options-design): 알림마다 보통·silent·hide 셋 중 하나다. 색(colors)이나 우선순위 기준(hidePriority)에
+ *   걸리면 hide, 아니면 보낸 쪽의 silent·색·우선순위 기준(silentPriority)에 걸리면 silent. hide 는 종 뷰의 "Hidden" 에만, silent 는
+ *   종 뷰 목록에만 보인다. 둘 다 안 읽은 수에 세지 않고 동그라미에는 영향이 없다 (사용자 2026-11-22).
+ * - 보통 알림이 그 카드를 지금 보고 있지 않을 때 오면: 상자가 켜져 있으면 상자에 올리고, 소리를 내고(1.5초 안에 몰리면 창들을 통틀어
+ *   한 번), 이 창이 포커스가 없으면 작업 표시줄 아이콘을 깜빡인다(앱). 소리·깜빡임은 상자 켜기와 따로다. 살아 있는 같은 id 를 덮어쓰면
+ *   상자 줄만 바꾸고 소리·깜빡임은 없다. 상자의 사라지는 시간(dismissSeconds)은 상자에서만 내린다. 비활성이 되면 상자에서도 내린다.
  * - 동그라미: 그 카드(탭·세션이면 그 안의 카드들)의 활성 알림 가운데 최고 우선순위의 색. 여럿이면 색을 나눠 그리고 effect 는 끈다.
  *   활성 알림이 없으면 옛 에이전트 상태 점(model/agent)을 그린다.
  * - 기록은 창마다, 메모리에만 있다 (앱을 끄면 비워진다, 사용자 2026-11-22).
@@ -19,14 +22,15 @@ import type { AgentStatus } from '../backend/types';
 import { setAgentNotices, type AgentModule } from './agent';
 import { cardLabel, type Tab } from './editors';
 import { activateSession, sessionCtxOf, sessions, type SessionTab } from './sessions';
-import { settings, saveSettings, type Settings } from './settings';
+import { settings, saveSettings, type NotifyThreshold, type Settings } from './settings';
 import type { SessionCtx } from './session';
 import { workbench, sideBarShown } from './workbench';
 import {
   dropFromNotifyWindow, forwardToNotifyWindow, hideNotifyWindow, notifyOverlay, setNotifyFullscreenHide, setNotifyLook, showNotifyWindow,
 } from './notifyWindow';
 import { tauri } from './tauri';
-import { NOTIFY_COLORS, priorityRank, type DotColor, type DotSpec } from '../notify/shared';
+import { HIDDEN_EVENT, NOTIFY_COLORS, priorityRank, type DotColor, type DotSpec, type NotifyLook } from '../notify/shared';
+import { playNotifySound } from '../notify/sound';
 import { resolveNotifyOpts, type NotifyOpts } from './notifyOptions';
 
 export interface Notice {
@@ -56,14 +60,42 @@ function bellViewShown(): boolean {
   return sideBarShown() && workbench.activeViewlet === 'notifications';
 }
 
-/** 종 뷰 설정에서 무시한 색 */
-export function noticeIgnored(n: Notice): boolean {
-  return settings.notifyWindow.colors[n.opts.color ?? 'none'] === 'ignore';
+/** 우선순위 기준 — 그 우선순위와 그 아래면 걸린다. 'off' 는 아무것도 걸리지 않는다 */
+function atOrBelow(n: Notice, t: NotifyThreshold): boolean {
+  return t !== 'off' && priorityRank(n.opts.priority) <= priorityRank(t);
 }
 
-function boxable(n: Notice): boolean {
+/** 알림 설정의 Hide — 종 뷰의 "Hidden" 에만 */
+export function noticeHidden(n: Notice): boolean {
   const s = settings.notifyWindow;
-  return s.enabled && !n.opts.silent && !noticeIgnored(n) && priorityRank(n.opts.priority) >= priorityRank(s.minPriority);
+  return s.colors[n.opts.color ?? 'none'] === 'hide' || atOrBelow(n, s.hidePriority);
+}
+
+/** 보통 알림 — hide 도 silent 도 아니다. 상자·소리·깜빡임·안 읽은 수의 대상 */
+function loud(n: Notice): boolean {
+  const s = settings.notifyWindow;
+  return !noticeHidden(n) && !n.opts.silent && s.colors[n.opts.color ?? 'none'] !== 'silent' && !atOrBelow(n, s.silentPriority);
+}
+
+/** 소리를 낸 시각 — 창들이 같은 출처라 localStorage 를 함께 본다. 같은 알림을 여러 창이 받아도, 몰려 와도 1.5초에 한 번 */
+const SOUND_KEY = 'superlite.notifySoundAt';
+const SOUND_GAP_MS = 1500;
+
+/** Tauri UserAttentionType.Informational */
+const USER_ATTENTION_INFORMATIONAL = 2;
+
+/** 소리와 작업 표시줄 깜빡임 — 상자 켜기와 따로다 */
+function ring(): void {
+  const s = settings.notifyWindow;
+  if (s.soundEnabled) {
+    const now = Date.now();
+    if (now - Number(localStorage.getItem(SOUND_KEY) ?? 0) >= SOUND_GAP_MS) {
+      localStorage.setItem(SOUND_KEY, String(now));
+      playNotifySound(s.sound, s.soundVolume);
+    }
+  }
+  // 깜빡임은 포커스를 받을 때까지 남는다(Windows 는 네 번 깜빡인 뒤 강조가 남는다) — 보고 있는 창은 깜빡이지 않는다
+  if (s.taskbarFlash && tauri && !document.hasFocus()) void tauri.window.getCurrentWindow().requestUserAttention(USER_ATTENTION_INFORMATIONAL);
 }
 
 function deactivate(n: Notice): void {
@@ -101,6 +133,7 @@ function post(p: Post): void {
   // 같은 id 는 덮어쓴다 — 상자의 줄은 같은 key 라 상자가 덮어쓴다
   const old = items.findIndex((n) => n.key === key);
   const replaced = old !== -1;
+  const replacedLive = replaced && items[old].active;
   if (replaced) items.splice(old, 1);
   // yield — 같은 보낸 쪽에 우선순위가 같거나 높은 알림이 오면 비활성
   const rank = priorityRank(p.opts.priority);
@@ -110,7 +143,7 @@ function post(p: Post): void {
     active: !p.watching || p.opts.keep,
     ...(p.opts.duration !== null ? { until: now + p.opts.duration * 1000 } : {}),
   };
-  // 가기는 상자의 체크와 종 뷰의 줄 클릭이 같이 쓴다 — keep 이 아니면 비활성. reactive 목록에 넣은 뒤의 프록시를 고쳐야 화면이 따라온다
+  // 가기는 상자의 줄 누르기와 종 뷰의 줄 클릭이 같이 쓴다 — keep 이 아니면 비활성. reactive 목록에 넣은 뒤의 프록시를 고쳐야 화면이 따라온다
   if (p.go) {
     const go = p.go;
     n.go = () => {
@@ -121,8 +154,11 @@ function post(p: Post): void {
   }
   items.unshift(n);
   prune();
-  if (!bellViewShown() && !n.opts.silent && !noticeIgnored(n)) notifyFeed.unread++;
-  if (n.active && !p.watching && boxable(n)) {
+  const shown = loud(n);
+  if (!bellViewShown() && shown) notifyFeed.unread++;
+  const fresh = n.active && !p.watching && shown;
+  if (fresh && !replacedLive) ring();
+  if (fresh && settings.notifyWindow.enabled) {
     const s = settings.notifyWindow;
     forwardToNotifyWindow({
       color: n.opts.color, title: n.title, message: n.message, key, go: n.go,
@@ -376,7 +412,7 @@ export function removeNotice(seq: number): void {
   removeWhere((n) => n.seq === seq);
 }
 
-/** 종 뷰의 설정 한 칸 — 바꾸고 settings.json 에 남긴다. 켜기·끄기는 상자를 바로 보이거나 감춘다 */
+/** 알림 설정 한 칸(설정 탭 Notifications 분류·종 뷰 아래 막대) — 바꾸고 settings.json 에 남긴다. 켜기·끄기는 상자를 바로 보이거나 감춘다 */
 export function setNotifySetting<K extends keyof Settings['notifyWindow']>(key: K, value: Settings['notifyWindow'][K]): void {
   settings.notifyWindow[key] = value;
   void saveSettings();
@@ -384,13 +420,20 @@ export function setNotifySetting<K extends keyof Settings['notifyWindow']>(key: 
   if (key === 'keepInactive') prune();
 }
 
+/** 상자 모양·빛 효과 — 설정의 사본 (상자와 설정 탭의 미리보기가 받는다) */
+export function notifyLook(): NotifyLook {
+  const s = settings.notifyWindow;
+  return {
+    opacity: s.opacity, width: s.width, density: s.density,
+    effects: [...s.effects], repeatEffects: [...s.repeatEffects], repeatSeconds: s.repeatSeconds, rowEffects: [...s.rowEffects],
+    effectOptions: JSON.parse(JSON.stringify(s.effectOptions)) as NotifyLook['effectOptions'],
+  };
+}
+
 /** 부팅 때 한 번, 설정이 도착한 뒤 — 켜져 있으면 상자를 띄운다(앱은 창이 이미 있으면 그대로 둔다 — 다른 창이 띄웠거나 사용자가 숨겼다) */
 export function initNotifyFeed(): void {
   setAgentNotices({ changed: agentChanged, seen: cardSeen });
-  watch(() => {
-    const s = settings.notifyWindow;
-    return { opacity: s.opacity, width: s.width, density: s.density };
-  }, setNotifyLook, { immediate: true, deep: true });
+  watch(notifyLook, setNotifyLook, { immediate: true, deep: true });
   watch(() => settings.notifyWindow.hideInFullscreen, setNotifyFullscreenHide, { immediate: true });
   watch(bellViewShown, (on) => { if (on) markNoticesRead(); });
   watch(() => {
@@ -399,6 +442,8 @@ export function initNotifyFeed(): void {
   }, seenVisibleViews);
   window.addEventListener('focus', seenVisibleViews);
   setInterval(expire, 1000);
+  // 상자 우클릭 "숨기기" = 이 설정 끄기 (ticket notify-box-taskbar-hide-sync) — 앱은 알림 창 메뉴를 Rust 가 띄우므로 이벤트로 받는다
+  if (tauri) void tauri.event.listen(HIDDEN_EVENT, () => setNotifySetting('enabled', false), { target: win });
   if (!settings.notifyWindow.enabled) return;
   if (tauri) void tauri.core.invoke('notify_window_open', { reveal: false });
   else notifyOverlay.shown = true;

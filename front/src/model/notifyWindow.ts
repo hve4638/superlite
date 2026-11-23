@@ -7,12 +7,12 @@ import { reactive } from '@vue/reactivity';
 import { tauri } from './tauri';
 import type { NotifyBox } from '../notify/box';
 import {
-  DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT, type NotifyDrop, type NotifyItem, type NotifyLook,
+  DEFAULT_LOOK, DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT, type NotifyDrop, type NotifyItem, type NotifyLook,
 } from '../notify/shared';
 
 const actions = new Map<string, () => void>();
 let seq = 0;
-let look: NotifyLook = { opacity: 80, width: 280, density: 'normal' };
+let look: NotifyLook = DEFAULT_LOOK;
 
 /** 웹의 겹침 층 — shown 은 보이는지. 상자는 층이 그린 뒤 붙는다 (그 전의 항목은 버린다, 앱도 창이 없으면 버린다) */
 export const notifyOverlay = reactive({ shown: false });
@@ -27,7 +27,7 @@ export function attachNotifyOverlay(box: NotifyBox | null): void {
 export type NotifySend = Omit<NotifyItem, 'id' | 'src' | 'go'> & { go?: () => void };
 
 /** 알림 상자에 항목 하나 — 앱은 알림 창이 아직 없으면 아무 일도 없다(띄우는 것은 showNotifyWindow). 숨긴 동안 쌓인 줄은 다시 보일 때 비운다.
- *  go 가 있으면 줄 끝에 "가기" 체크가 붙는다 */
+ *  go 가 있으면 그 줄을 누르면 가기다 */
 export function forwardToNotifyWindow(send: NotifySend): void {
   const { go, ...rest } = send;
   const src = tauri ? tauri.window.getCurrentWindow().label : '';
@@ -48,7 +48,7 @@ export function dropFromNotifyWindow(d: NotifyDrop): void {
   else overlay?.drop(d);
 }
 
-/** 상자 모양 — 앱의 알림 창이 나중에 뜨면 READY_EVENT 에 다시 보낸다 */
+/** 상자 모양·빛 효과 — 앱의 알림 창이 나중에 뜨면 READY_EVENT 에 다시 보낸다 */
 export function setNotifyLook(l: NotifyLook): void {
   look = l;
   if (tauri) void tauri.event.emitTo(NOTIFY_LABEL, LOOK_EVENT, l);

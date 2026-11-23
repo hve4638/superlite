@@ -1,7 +1,7 @@
 import { reactive } from '@vue/reactivity'
 import { tauri } from './tauri'
 import { NotifyBox } from '../notify/box'
-import { DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT, NotifyDrop, NotifyItem, NotifyLook } from '../notify/shared'
+import { DEFAULT_LOOK, DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT, NotifyDrop, NotifyItem, NotifyLook } from '../notify/shared'
 
 role: 알림 상자의 본 창 쪽 (ticket topmost-notify-window) — 다른 모듈이 항목을 보내는 함수 하나(forwardToNotifyWindow), 상자 띄우기(팔레트 'View: Show Notification Window'), "가기" 를 받아 보낼 때 맡긴 동작을 이 창에서 돌린다. 앱은 항상 위 알림 창(label notify)에 Tauri 이벤트로 보내고, 웹은 따로 창을 띄울 수 없어 같은 상자를 본 창 안 겹침 층(ui/NotifyOverlay)에 그린다. 무엇을 보낼지는 model/notifyFeed 가 정한다 (ticket topmost-notify-window-usage).
 
@@ -11,7 +11,7 @@ export fn attachNotifyOverlay(box) {
 }
 export type NotifySend
 export fn forwardToNotifyWindow(send) {
-  role: 알림 상자에 항목 하나(색·제목·메시지·key·ttl·go) — 앱은 emitTo 'notify'(알림 창이 없으면 아무 일도 없다), 웹은 겹침 층(숨긴 동안 쌓인 줄은 다시 보일 때 비운다). go 가 있으면 가기 체크가 붙고 그 동작을 id 로 기억한다(최근 64개)
+  role: 알림 상자에 항목 하나(색·제목·메시지·key·ttl·go) — 앱은 emitTo 'notify'(알림 창이 없으면 아무 일도 없다), 웹은 겹침 층(숨긴 동안 쌓인 줄은 다시 보일 때 비운다). go 가 있으면 그 줄을 누르면 가기이고 그 동작을 id 로 기억한다(최근 64개)
 }
 export fn dropFromNotifyWindow(d) {
   role: 상자에서 key 의 줄을 지운다 — 앱은 DROP_EVENT, 웹은 겹침 층

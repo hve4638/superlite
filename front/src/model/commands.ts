@@ -1,7 +1,7 @@
 import { reactive } from '@vue/reactivity';
 import { openQuickInput, showViewlet, toggleSideBar } from './workbench';
 import { openFolderDialog } from './host';
-import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, swapCompare, isHtml, isMarkdown, isSlview, openFile, openUrl, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag, toggleEditorEditContext } from './editors';
+import { toggleCardBar, reopenClosedEditor, saveActive, splitGroup, toggleGroupLock, activeGroup, activeTab, activeLeaf, openHex, toggleHtmlPreview, swapCompare, isHtml, isMarkdown, isSlview, openFile, openUrl, openBrowser, openSettings, toggleWordWrap, stepEditorZoom, setEditorZoom, setActiveTab, setActiveCard, urlDiag, toggleEditorEditContext } from './editors';
 import {
   createScratchTerminal,
   createTerminal,
@@ -28,7 +28,7 @@ import { ctx } from './ctx';
 import { closeTabOrDeck } from './decks';
 import { notify } from './notifications';
 import { toggleMemos } from './memo';
-import { showNotifyWindow } from './notifyWindow';
+import { setNotifySetting } from './notifyFeed';
 
 export interface Command {
   id: string;
@@ -157,6 +157,11 @@ export function setupCommands(): void {
   // URL 탭 (ticket browser-tab-iframe) — 빈 탭을 열고 주소칸에 포커스. 입력 대화상자 대신 탭 자체의 주소칸이 입력처
   // 원격 세션의 앱은 데몬 위치 접속 토글을 켠 빈 탭 (ticket remote-port-forward — 기본 켬)
   register({ id: 'view.openUrl', title: 'View: Open URL...', run: () => openUrl('', { proxy: forwardSupported(ctx().root, ctx().watch.connection.mode) }) });
+  // Codex 내장 브라우저의 Ctrl+Shift+B (ticket browser-tab-full) — 그룹의 URL 탭으로 가거나 빈 URL 탭. 실험 설정과 무관하게 URL 탭을 연다
+  register(
+    { id: 'view.openBrowser', title: 'View: Open Browser', keybinding: 'Ctrl+Shift+B', run: () => openBrowser(forwardSupported(ctx().root, ctx().watch.connection.mode)) },
+    'ctrl+shift+b',
+  );
   // 사용자 설정 (ticket user-settings) — 폼 탭과 JSON 원문 탭 (VS Code 의 두 명령과 같은 이름)
   register({ id: 'preferences.openSettings', title: 'Preferences: Open Settings', run: () => openSettings() });
   register({ id: 'downloads.showAll', title: 'Downloads: Show All Downloads', run: () => showAllDownloads() });
@@ -454,8 +459,9 @@ export function setupCommands(): void {
       run: openFolderDialog,
     });
   }
-  // 알림 상자 (ticket topmost-notify-window) — 우클릭 "숨기기" 로 감춘 상자를 다시 띄우는 길. 앱은 항상 위 알림 창, 웹은 본 창 안 겹침 층
-  register({ id: 'view.showNotificationWindow', title: 'View: Show Notification Window', run: showNotifyWindow });
+  // 알림 상자 (ticket topmost-notify-window) — 우클릭 "숨기기" 로 감춘 상자를 다시 띄우는 길. 앱은 항상 위 알림 창, 웹은 본 창 안 겹침 층.
+  // 띄우기는 종 뷰 "Show the notification box" 켜기와 같다 (ticket notify-box-taskbar-hide-sync)
+  register({ id: 'view.showNotificationWindow', title: 'View: Show Notification Window', run: () => setNotifySetting('enabled', true) });
 
   // 키 배정(사용자 확정): Ctrl+Tab = 워크스페이스 안 에디터 탭 넘기기, Ctrl+Shift+Tab =
   // 세션 탭 순환. 브라우저에서는 둘 다 예약키라 앱 전용이고 (Ctrl+PageUp/Down 이 겸용 대안),

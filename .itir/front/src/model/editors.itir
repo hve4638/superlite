@@ -56,6 +56,9 @@ export type TabHolder
 // UrlTab: URL 탭 — url 은 사용자가 입력한 주소, proxy?(ticket remote-port-forward) 는 데몬 위치 기준 접속 토글 — 켜면 UrlView 가 relay 포워드(model/forward)를 거쳐 127.0.0.1:N 을 프레임에 넣고 주소칸은 원래 URL. 원격 세션의 앱에서만 의미. 창 이동·워크스페이스 복원에 실린다 (포워드 주소는 싣지 않는다 — 복원 때 다시 연다). app?(ticket plugin-url-app) 는 이 탭을 연 url 앱의 키 `<plugin>/<app>` — pluginApps 가 stop 때 이 값으로 찾아 닫는다, 복원에 실린다
 export type UrlTab
 export type SettingsTab
+// 설정 탭의 분류 (ticket notify-box-options-design) — links·window·editor·ai·plugins·notifications, 첫째가 기본. SettingsTab.page 에 고른 분류가 남는다
+export val SETTINGS_PAGES
+export type SettingsPage
 export type DownloadsTab
 // 플러그인 뷰 탭 (ticket plugin-views) — kind 'plugin' 하나로 {pluginId, viewId, state?, icon?, badge?}; 문서 없음(path ''), 복원 이력 없음, 창 이동은 탭만(문서 없음), 워크스페이스 저장에 state 그대로. Card 에도 든다
 export type PluginTab
@@ -122,6 +125,12 @@ export fn openUrl(url?, opts?) {
 export fn navigateUrlTab(tabId, url) {
   role: URL 탭 주소칸 확정 — 탭의 url·name 만 바꾼다. iframe 교체는 UrlView 가 url 을 지켜보다 한다
 }
+export fn setUrlTabTitle(tabId, title) {
+  role: 페이지 제목을 탭 이름으로 (ticket browser-tab-full — 자식 웹뷰 URL 탭만 제목을 안다). 빈 제목이면 주소
+}
+export fn openBrowser(proxy) {
+  role: View: Open Browser (Ctrl+Shift+B, ticket browser-tab-full) — 활성 그룹에서 가장 최근에 본 URL 탭으로 간다, 없으면 빈 URL 탭(openUrl)
+}
 export fn setUrlTabProxy(tabId, on) {
   role: URL 탭의 데몬 위치 접속 토글 (ticket remote-port-forward) — 값만 바꾼다. 포워드 열기·닫기는 UrlView 가 proxy 를 지켜보다 한다
 }
@@ -132,8 +141,8 @@ export fn markUrlTabOpen(tabId) {
 export fn pushUrlDiag(tabId, line) {
   role: 임시 URL 탭 로딩 진단 (ticket url-tab-slow-first-load) — UrlView 가 마운트·항해·프레임 load·같은 URL 의 no-cors fetch 왕복을 탭 생성 기준 경과와 함께 한 줄씩 넣는다 (상한 100, console 에도 남김). 팔레트 'Developer: Copy URL Tab Diagnostics' 가 클립보드로 복사한다. 원인이 확정되면 지운다
 }
-export fn openSettings() {
-  role: 설정 탭(SettingsTab, id 'settings:' 고정, ticket user-settings) — 창에 하나: 어느 그룹에 있든 그것을 활성화, 없으면 활성 그룹의 활성 탭 오른쪽에 연다. 문서 없음(path '') — URL 탭과 같이 최근 닫은 탭 이력 밖, 핸드오프는 탭만, acceptTab 은 문서 없이 붙인다, 워크스페이스 저장·복원에 그대로 실린다. 진입점은 팔레트 'Preferences: Open Settings' 와 액티비티바 톱니
+export fn openSettings(page) {
+  role: 설정 탭(SettingsTab, id 'settings:' 고정, ticket user-settings) — 창에 하나: 어느 그룹에 있든 그것을 활성화, 없으면 활성 그룹의 활성 탭 오른쪽에 연다. page 를 주면 그 분류로 바꾼다(종 뷰 톱니바퀴의 'notifications', OpenRequest 에도 실려 다른 창으로 넘어간다) — 주지 않으면 있던 탭은 보던 분류 그대로, 새 탭은 첫 분류. 문서 없음(path '') — URL 탭과 같이 최근 닫은 탭 이력 밖, 핸드오프는 탭만, acceptTab 은 문서 없이 붙인다, 워크스페이스 저장·복원에 그대로 실린다. 진입점은 팔레트 'Preferences: Open Settings' 와 액티비티바 톱니, 종 뷰 아래 막대의 톱니(notifications 분류)
 }
 export fn openDownloads() {
   role: 다운로드 기록 탭 (ticket cli-control-discussion, kind 'downloads', id 고정) — 설정 탭과 같이 창에 하나, 있으면 활성화. 문서 없음·복원 이력 밖·핸드오프는 탭만. 열기 우선순위로 다른 창에 넘기지 않는다 (Download 목록은 메인 창에만, ticket sub-window-sidebar-remove)

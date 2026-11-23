@@ -7,7 +7,11 @@ import { reactive } from '@vue/reactivity';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
 import { urlTarget, type UrlTarget } from './urlRules';
-import { NOTIFY_COLORS, NOTIFY_PRIORITIES, type DotColor, type NotifyPriority } from '../notify/shared';
+import {
+  BOX_EFFECTS, defaultEffectOptions, EFFECT_PARAMS, NOTIFY_COLORS, NOTIFY_PRIORITIES, ROW_EFFECTS,
+  type BoxEffect, type DotColor, type EffectId, type EffectOptions, type NotifyPriority, type RowEffect,
+} from '../notify/shared';
+import { NOTIFY_SOUNDS, type NotifySound } from '../notify/sound';
 
 export interface Settings {
   /** URL 열기 분기 — 한 줄에 host 하나 (urlRules 규칙). 내부 = URL 탭, 외부 = OS 브라우저(웹은 새 탭) */
@@ -37,15 +41,29 @@ export interface Settings {
   llm: { url: string; model: string };
   /** 상태 표시줄의 세션 머신 자원 막대 (ticket statusbar-overhaul) — 표시줄 우클릭 메뉴가 항목별로 켜고 끈다 */
   statusBar: { cpu: boolean; mem: boolean; disk: boolean };
-  /** 항상 위 알림 상자 (ticket topmost-notify-window-usage) — 사이드바 종 뷰가 바꾼다. enabled 를 끄면 상자를 감추고 보내지 않는다(종 뷰
-   *  보관은 그대로). show 는 상자에 올릴 알림 종류(에이전트 끝남·입력 대기·sl notify). dismissSeconds 가 0 이 아니면 그 시간 뒤 저절로
-   *  사라진다(카드를 보면 늘 사라진다). reshow 는 우클릭으로 숨긴 동안 새 알림이 오면 다시 띄울지. 모양은 opacity(%)·width(px)·density */
+  /** 알림 (ticket topmost-notify-window-usage → notify-box-options-design) — 설정 탭의 Notifications 분류가 바꾸고, 종 뷰 아래 막대가
+   *  enabled·soundEnabled 를 켜고 끈다. enabled 를 끄면 상자를 감추고 보내지 않는다(종 뷰 보관·소리·깜빡임은 그대로).
+   *  dismissSeconds 가 0 이 아니면 그 시간 뒤 저절로 사라진다(카드를 보면 늘 사라진다). 모양은 opacity(%)·width(px)·density */
   notifyWindow: {
     enabled: boolean;
-    /** 색마다 상자에 보일지(show) 무시할지(ignore) — 'none' 은 색 없음. 무시한 알림은 종 뷰의 "무시된 알림" 에만 (ticket notify-options) */
+    /** 알림 소리 (ticket notify-sound) — 상자에 오를 알림이 오면 sound 를 soundVolume(0~100)으로. 상자를 꺼도 따로 난다 */
+    soundEnabled: boolean;
+    sound: NotifySound;
+    soundVolume: number;
+    /** 같은 조건에서 그 창의 작업 표시줄 아이콘을 깜빡인다 — 앱만 */
+    taskbarFlash: boolean;
+    /** 상자 빛 효과 — 새 줄에 effects, 줄이 남아 있는 동안 repeatSeconds 마다 repeatEffects(비면 반복 없음), 줄 단위 rowEffects (notify/box) */
+    effects: BoxEffect[];
+    repeatEffects: BoxEffect[];
+    repeatSeconds: number;
+    rowEffects: RowEffect[];
+    /** 효과별 세부 옵션 — 효과 → 옵션 키 → 값 (notify/shared EFFECT_PARAMS). On arrival 과 Repeat 이 같은 값을 쓴다 */
+    effectOptions: EffectOptions;
+    /** 색마다 보통(show)·조용히(silent — 종 뷰에만, 소리·안 읽은 수 없음)·숨김(hide — 종 뷰의 "Hidden" 에만). 'none' 은 색 없음 */
     colors: Record<DotColor, NotifyColorMode>;
-    /** 이 우선순위 이상만 상자에 */
-    minPriority: NotifyPriority;
+    /** 이 우선순위와 그 아래를 silent·hide 로 — 'off' 는 없음. 둘 다 걸리면 hide */
+    silentPriority: NotifyThreshold;
+    hidePriority: NotifyThreshold;
     /** 상자에서 내리는 시간(초) — 상자에서만 내리고 종 뷰에서는 활성으로 남는다. 0 은 그 카드를 볼 때까지 */
     dismissSeconds: number;
     /** 삭제 정책 — 비활성 알림이 이보다 많으면 오래된 비활성부터 지운다 */
@@ -55,8 +73,12 @@ export interface Settings {
     width: number;
     density: 'compact' | 'normal' | 'roomy';
   };
+  /** 실험 기능 — 기본 꺼짐. nativeBrowserTab: 데스크톱 앱의 URL 탭을 iframe 대신 앱 창에 붙인 자식 웹뷰(진짜 브라우저)로 연다
+   *  (ticket browser-tab-full). 웹 모드·모바일은 늘 iframe. 바꾸면 열린 URL 탭이 곧바로 엔진을 바꿔 다시 연다 */
+  experimental: { nativeBrowserTab: boolean };
 }
-export type NotifyColorMode = 'show' | 'ignore';
+export type NotifyColorMode = 'show' | 'silent' | 'hide';
+export type NotifyThreshold = 'off' | NotifyPriority;
 export type RestoreWindows = 'none' | 'one' | 'all';
 export type HtmlOpen = 'preview' | 'source';
 
@@ -72,8 +94,18 @@ export const DEFAULTS: Settings = {
   statusBar: { cpu: true, mem: true, disk: true },
   notifyWindow: {
     enabled: true,
+    soundEnabled: true,
+    sound: 'chime2',
+    soundVolume: 70,
+    taskbarFlash: true,
+    effects: ['glow'],
+    repeatEffects: [],
+    repeatSeconds: 30,
+    rowEffects: [],
+    effectOptions: defaultEffectOptions(),
     colors: Object.fromEntries([...NOTIFY_COLORS, 'none'].map((c) => [c, 'show'])) as Record<DotColor, NotifyColorMode>,
-    minPriority: 'idle',
+    silentPriority: 'off',
+    hidePriority: 'off',
     dismissSeconds: 0,
     keepInactive: 200,
     hideInFullscreen: false,
@@ -81,6 +113,7 @@ export const DEFAULTS: Settings = {
     width: 280,
     density: 'normal',
   },
+  experimental: { nativeBrowserTab: false },
 };
 
 function cloneDefaults(): Settings {
@@ -140,10 +173,24 @@ export function applySettingsText(text: string): void {
   const bool = (v: unknown, def: boolean): boolean => (typeof v === 'boolean' ? v : def);
   const num = (v: unknown, def: number, min: number, max: number): number => (typeof v === 'number' && v >= min && v <= max ? v : def);
   const nc = (nw.colors ?? {}) as Record<string, unknown>;
+  /** 허용 값만 담은 배열 — 아니면 기본값 */
+  const subset = <T extends string>(v: unknown, all: readonly T[], def: T[]): T[] =>
+    (Array.isArray(v) && v.every((x) => (all as readonly unknown[]).includes(x)) ? [...new Set(v as T[])] : def);
+  const threshold = (v: unknown, def: NotifyThreshold): NotifyThreshold => (v === 'off' || (NOTIFY_PRIORITIES as readonly unknown[]).includes(v) ? (v as NotifyThreshold) : def);
   settings.notifyWindow = {
     enabled: bool(nw.enabled, dn.enabled),
-    colors: Object.fromEntries(Object.entries(dn.colors).map(([c, def]) => [c, nc[c] === 'show' || nc[c] === 'ignore' ? nc[c] : def])) as Record<DotColor, NotifyColorMode>,
-    minPriority: (NOTIFY_PRIORITIES as readonly unknown[]).includes(nw.minPriority) ? (nw.minPriority as NotifyPriority) : dn.minPriority,
+    soundEnabled: bool(nw.soundEnabled, dn.soundEnabled),
+    sound: (NOTIFY_SOUNDS as readonly unknown[]).includes(nw.sound) ? (nw.sound as NotifySound) : dn.sound,
+    soundVolume: num(nw.soundVolume, dn.soundVolume, 0, 100),
+    taskbarFlash: bool(nw.taskbarFlash, dn.taskbarFlash),
+    effects: subset(nw.effects, BOX_EFFECTS, dn.effects),
+    repeatEffects: subset(nw.repeatEffects, BOX_EFFECTS, dn.repeatEffects),
+    repeatSeconds: num(nw.repeatSeconds, dn.repeatSeconds, 1, 3600),
+    rowEffects: subset(nw.rowEffects, ROW_EFFECTS, dn.rowEffects),
+    effectOptions: effectOptions(nw.effectOptions),
+    colors: Object.fromEntries(Object.entries(dn.colors).map(([c, def]) => [c, nc[c] === 'show' || nc[c] === 'silent' || nc[c] === 'hide' ? nc[c] : def])) as Record<DotColor, NotifyColorMode>,
+    silentPriority: threshold(nw.silentPriority, dn.silentPriority),
+    hidePriority: threshold(nw.hidePriority, dn.hidePriority),
     dismissSeconds: num(nw.dismissSeconds, dn.dismissSeconds, 0, 86400),
     keepInactive: num(nw.keepInactive, dn.keepInactive, 0, 100000),
     hideInFullscreen: bool(nw.hideInFullscreen, dn.hideInFullscreen),
@@ -151,6 +198,21 @@ export function applySettingsText(text: string): void {
     width: num(nw.width, dn.width, 200, 480),
     density: nw.density === 'compact' || nw.density === 'normal' || nw.density === 'roomy' ? nw.density : dn.density,
   };
+  const ex = (raw as { experimental?: Record<string, unknown> }).experimental ?? {};
+  settings.experimental = { nativeBrowserTab: bool(ex.nativeBrowserTab, d.experimental.nativeBrowserTab) };
+}
+
+/** 효과별 세부 옵션 — 범위 밖·모르는 값은 그 옵션의 기본값 */
+function effectOptions(v: unknown): EffectOptions {
+  const raw = (v !== null && typeof v === 'object' ? v : {}) as Record<string, Record<string, unknown> | undefined>;
+  const out = defaultEffectOptions();
+  for (const id of Object.keys(EFFECT_PARAMS) as EffectId[]) {
+    for (const p of EFFECT_PARAMS[id]) {
+      const x = raw[id]?.[p.key];
+      if (typeof x === 'number' && x >= p.min && x <= p.max) out[id][p.key] = x;
+    }
+  }
+  return out;
 }
 
 /** 기본값과 다른 항목만 담은 JSON 원문 — 저장 형태 */

@@ -145,7 +145,7 @@ const cpuLevel = computed(() => meters.value.find((m) => m.key === 'cpu')?.level
       <span v-else-if="m.key === 'mem'" class="meter-dots"><i v-for="order in MEM_DOTS" :key="order" :style="{ '--lit': dotOpacity(m.percent, order) }" /></span>
       <span v-else class="meter-ring" :style="{ '--percent': `${m.percent}%` }" />
     </div>
-    <div v-if="open" class="system-popover" :style="{ left: `${left}px` }" @click.stop>
+    <div v-if="open" class="system-popover" data-overlay :style="{ left: `${left}px` }" @click.stop>
       <template v-for="m in meters" :key="m.key">
         <div class="system-row" :class="m.level">
           <span>{{ m.key === 'disk' ? `${m.label} ${stats?.diskMount}` : m.label }}</span>

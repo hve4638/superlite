@@ -109,6 +109,7 @@ const editorAreas = stableOrder(
         :key="sessions.activeId"
         class="sidebar-slot"
         :class="{ floating: !sideBarPinned() }"
+        :data-overlay="sideBarPinned() ? undefined : ''"
         :style="sideBarPinned() ? undefined : { marginRight: `-${workbench.sideBarWidth + FLOAT_GAP}px` }"
       >
         <SideBar />
@@ -135,14 +136,15 @@ const editorAreas = stableOrder(
     </div>
     <StatusBar />
     <!-- 스티커 메모 층 (Ctrl+M, ticket sticky-memo) -->
-    <MemoLayer />
+    <MemoLayer data-overlay />
     <!-- 웹의 알림 상자 (ticket topmost-notify-window) — 앱은 항상 위 알림 창을 따로 띄운다 -->
     <NotifyOverlay />
-    <QuickInput v-if="workbench.quickInput.open" />
-    <ContextMenu v-if="workbench.contextMenu.open" />
+    <QuickInput v-if="workbench.quickInput.open" data-overlay />
+    <ContextMenu v-if="workbench.contextMenu.open" data-overlay />
     <!-- 웹 전용 확인 창 — model/dialog.confirm 의 웹 경로 (앱은 OS 다이얼로그, ticket native-confirm-dialog) -->
     <ConfirmDialog
       v-if="dialog.pending"
+      data-overlay
       :message="dialog.pending.message"
       :detail="dialog.pending.detail"
       :confirm-label="dialog.pending.confirmLabel"
@@ -154,18 +156,21 @@ const editorAreas = stableOrder(
       @cancel="answerConfirm('cancel')"
     />
     <!-- Install 직전 플러그인 env 경고 (ticket plugin-verb-env) — 앱·웹 같은 내장 모달 (OS 다이얼로그에는 스크롤 상자가 없다) -->
-    <PluginEnvDialog v-if="envAsk.pending" />
+    <PluginEnvDialog v-if="envAsk.pending" data-overlay />
     <!-- 원격 접속 중 ssh 질문 (ticket ssh-password-prompt) — 앱·웹 같은 내장 모달, 줄 선 맨 앞 하나 -->
-    <SshAskDialog v-if="sshAsk.queue.length > 0" :ask="sshAsk.queue[0]" />
+    <SshAskDialog v-if="sshAsk.queue.length > 0" :ask="sshAsk.queue[0]" data-overlay />
     <!-- Open Externally 연결 대화상자 (ticket external-shared-link) — 바깥 변경·끊긴 연결 항목을 누르면. 그 상태를 벗어나면 닫힌다 -->
-    <LinkedDialog v-if="linkDialog.item && (linkDialog.item.state === 'conflict' || linkDialog.item.state === 'broken')" />
+    <LinkedDialog v-if="linkDialog.item && (linkDialog.item.state === 'conflict' || linkDialog.item.state === 'broken')" data-overlay />
     <!-- git 자격 대화상자 (credential 프롬프트·GitHub device flow·수동 등록) — 사이드바가 아니라 여기서: 플로팅 사이드바 안에서는
          backdrop-filter 가 fixed 의 기준이 돼 사이드바 폭에 잘리고, Teleport 로 빼면 포커스가 사이드바를 떠나 뷰째 닫혔다 (2026-09-25 사용자 보고) -->
-    <GitAuthDialog v-if="gitAuth.prompt !== null || gitAuth.device !== null || gitAuth.manual" />
+    <GitAuthDialog v-if="gitAuth.prompt !== null || gitAuth.device !== null || gitAuth.manual" data-overlay />
     <!-- Help: About — 버전·커밋·와이어·데몬 경로 (ticket release-versioning) -->
-    <AboutDialog v-if="version.aboutOpen" />
+    <AboutDialog v-if="version.aboutOpen" data-overlay />
     <!-- VS Code 처럼 토스트는 우하단 한 스택 — 새 알림이 아래, 충돌 토스트가 있으면 맨 아래 -->
-    <div class="toast-stack">
+    <!-- data-overlay: 이 표식이 붙은 요소가 URL 탭의 자식 웹뷰와 겹치면 그동안 웹뷰를 가린다 (ui/editor/nativePreview, ticket browser-tab-full).
+         웹뷰는 앱 화면보다 늘 위에 그려져 겹친 요소가 그 밑에 깔린다. 편집기 영역 위에 뜨는 새 요소에는 이 표식을 단다.
+         토스트는 "clip" — 페이지를 멈춘 그림으로 바꾸지 않고 토스트 하나하나(자식 요소) 자리만 웹뷰에서 비운다 -->
+    <div class="toast-stack" data-overlay="clip">
       <NotificationToasts />
       <ConflictToast v-if="editors.saveConflict !== null" />
     </div>

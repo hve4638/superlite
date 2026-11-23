@@ -1,0 +1,8 @@
+role: 알림 소리 (ticket notify-sound) — 소리 파일 없이 Web Audio 로 합성한다. 다섯 소리(chime2·glow·breath·kalimba·alert)는 ws docs/design/notify-sound-demo.html 에서 사용자가 채택한 것이고(2026-11-22) 합성 값을 그대로 옮겼다. AudioContext 는 처음 낼 때 만든다. 무엇에 소리를 낼지는 model/notifyFeed 가, 고르기·음량은 설정 탭 Notifications 분류가 정한다
+
+export val NOTIFY_SOUNDS
+export type NotifySound
+export val NOTIFY_SOUND_LABEL
+export fn playNotifySound(sound, volume) {
+  role: 소리 하나 — volume 은 0~100
+}

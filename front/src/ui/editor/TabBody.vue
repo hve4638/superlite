@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { isMarkdown, isPdf, type Doc, type TabHolder } from '../../model/editors';
+import { isMarkdown, isPdf, type Doc, type SettingsTab, type TabHolder } from '../../model/editors';
 import { remoteHost, sessionsKind } from '../../model/sessions';
 import { stagedOf } from '../../model/pluginViews';
 import { useSessionScope } from './sessionScope';
@@ -51,7 +51,7 @@ type Overlay =
   | { kind: 'terminal'; term: number }
   | { kind: 'deck' }
   | { kind: 'url' }
-  | { kind: 'settings' }
+  | { kind: 'settings'; tab: SettingsTab }
   | { kind: 'downloads' }
   | { kind: 'plugin' }
   | { kind: 'folder'; tabId: string; path: string }
@@ -66,7 +66,7 @@ const overlay = computed<Overlay | null>(() => {
   if (t.kind === 'terminal') return { kind: 'terminal', term: t.term };
   if (t.kind === 'deck') return { kind: 'deck' }; // 덱 자신은 본문이 없다 — EditorGroupView 가 활성 카드의 TabBody 를 띄운다
   if (t.kind === 'url') return { kind: 'url' }; // 뷰는 아래 v-show 목록이 그린다 — 여기서는 monaco 가림만
-  if (t.kind === 'settings') return { kind: 'settings' };
+  if (t.kind === 'settings') return { kind: 'settings', tab: t };
   if (t.kind === 'downloads') return { kind: 'downloads' };
   if (t.kind === 'plugin') return { kind: 'plugin' }; // 뷰는 위 v-show 목록이 그린다
   if (t.kind === 'folder') return { kind: 'folder', tabId: t.id, path: t.path };
@@ -151,7 +151,7 @@ function openExternallyMenu(e: MouseEvent, path: string): void {
   <TerminalView v-else-if="overlay?.kind === 'terminal'" :key="overlay.term" :term="overlay.term" :active="active" />
   <!-- 폴더 탭 — 탭 안 이동은 id 가 바뀌므로 key 를 두지 않는다 (같은 인스턴스가 path 변화를 따라간다) -->
   <FolderView v-else-if="overlay?.kind === 'folder'" :group-id="groupId" :tab-id="overlay.tabId" :path="overlay.path" />
-  <SettingsView v-else-if="overlay?.kind === 'settings'" />
+  <SettingsView v-else-if="overlay?.kind === 'settings'" :tab="overlay.tab" />
   <DownloadsView v-else-if="overlay?.kind === 'downloads'" />
   <ImageView v-else-if="overlay?.kind === 'image'" :path="overlay.path" :data="overlay.data" />
   <div v-else-if="overlay?.kind === 'loading'" class="loading" />

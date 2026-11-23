@@ -7,7 +7,8 @@
  */
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { tauri } from '../model/tauri';
-import { attachNotifyOverlay, hideNotifyWindow, notifyOverlay, runNotifyGo } from '../model/notifyWindow';
+import { attachNotifyOverlay, notifyOverlay, runNotifyGo } from '../model/notifyWindow';
+import { setNotifySetting } from '../model/notifyFeed';
 import { openContextMenu } from '../model/workbench';
 import { mountNotifyBox } from '../notify/box';
 
@@ -44,7 +45,8 @@ onMounted(() => {
       at.dx = right ? innerWidth - r.right : r.left;
       at.dy = bottom ? innerHeight - r.bottom : r.top;
     },
-    menu: (e) => openContextMenu(e.clientX, e.clientY, [{ label: '숨기기', run: hideNotifyWindow }]),
+    // 숨기기 = 종 뷰 "Show the notification box" 끄기 (ticket notify-box-taskbar-hide-sync)
+    menu: (e) => openContextMenu(e.clientX, e.clientY, [{ label: '숨기기', run: () => setNotifySetting('enabled', false) }]),
     go: (it) => runNotifyGo(it.id),
   }));
 });

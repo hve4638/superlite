@@ -1,6 +1,7 @@
 <script setup lang="ts">
 // 사용자 설정 폼 탭 (ticket user-settings) — model/settings 의 원장을 폼으로 편집한다. 항목이 바뀌면(change)
 // 즉시 저장 (VS Code 설정 UI 와 같이 저장 버튼 없음). 원문 편집은 "Open Settings (JSON)" 탭.
+// 왼쪽 분류 목록에서 고른 분류의 절만 보인다 — 고른 분류는 탭(page)에 남는다 (ticket notify-box-options-design, 사용자 결정 2026-11-23)
 import { computed } from 'vue';
 import { LANGUAGES } from '../../model/languages';
 import { saveSettings, settings, settingsEnabled, type HtmlOpen, type RestoreWindows } from '../../model/settings';
@@ -12,6 +13,14 @@ import { pluginSettingValue, setEntrySetting, visibleSettingsSections, type Plug
 import type { SettingItem } from '../../../../plugin-api';
 import { llmKey, refreshLlmKey, setLlmKey } from '../../model/llm';
 import { errText, notify } from '../../model/notifications';
+import { SETTINGS_PAGES, type SettingsPage, type SettingsTab } from '../../model/editors';
+import NotifySettings from './NotifySettings.vue';
+
+const props = defineProps<{ tab: SettingsTab }>();
+const PAGE_LABEL: Record<SettingsPage, string> = {
+  links: 'Links', window: 'Window', editor: 'Editor', ai: 'AI Model', plugins: 'Plugins', notifications: 'Notifications',
+};
+const page = computed<SettingsPage>(() => props.tab.page ?? SETTINGS_PAGES[0]);
 
 const enabled = settingsEnabled();
 
@@ -49,6 +58,11 @@ function setWrap(id: string, e: Event): void {
   const on = (e.target as HTMLInputElement).checked;
   if (on) settings.wordWrap[id] = true;
   else delete settings.wordWrap[id];
+  void saveSettings();
+}
+
+function setNativeBrowserTab(e: Event): void {
+  settings.experimental.nativeBrowserTab = (e.target as HTMLInputElement).checked;
   void saveSettings();
 }
 
@@ -102,149 +116,171 @@ function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): 
 
 <template>
   <div class="settings-view">
-    <div class="head">
-      <h1>Settings</h1>
-      <a class="link" @click="openSettingsJson()">Open Settings (JSON)</a>
+    <nav class="nav">
+      <div v-for="p in SETTINGS_PAGES" :key="p" class="nav-item" :class="{ on: p === page }" @click="tab.page = p">{{ PAGE_LABEL[p] }}</div>
+    </nav>
+    <div class="page">
+      <div class="head">
+        <h1>{{ PAGE_LABEL[page] }}</h1>
+        <a class="link" @click="openSettingsJson()">Open Settings (JSON)</a>
+      </div>
+      <p v-if="!enabled" class="warn">Settings cannot be saved in this window (no backend). Changes below apply until reload only.</p>
+
+      <section v-if="page === 'links'">
+        <h2>URL: Open Links</h2>
+        <p class="desc">
+          Where a link opens (terminal Ctrl+click): an internal URL tab or the external browser. One host per line;
+          <code>google.com</code> also matches its subdomains, ports are ignored. <code>[IP]</code> matches any IP address,
+          <code>[DOMAIN]</code> any domain name, <code>*</code> anything. When both lists match, the more specific line wins
+          (exact host › subdomain › [IP]/[DOMAIN] › *), ties go to internal. Unlisted hosts open externally.
+        </p>
+        <div class="lists">
+          <label>
+            <span>Open internally (URL tab)</span>
+            <textarea :value="internalText" spellcheck="false" rows="6" placeholder="localhost&#10;[IP]" @change="setList('internal', $event)" />
+          </label>
+          <label>
+            <span>Open externally (browser)</span>
+            <textarea :value="externalText" spellcheck="false" rows="6" placeholder="naver.com&#10;*" @change="setList('external', $event)" />
+          </label>
+        </div>
+      </section>
+
+      <!-- 실험 기능 (ticket browser-tab-full) — 데스크톱 앱만. URL 탭에 관한 설정이라 Links 분류에 둔다 -->
+      <section v-if="page === 'links' && inApp">
+        <h2>Experimental: Native Browser Tab</h2>
+        <p class="desc">
+          Open URL tabs in a real browser view instead of a frame. Sign-ins and cookies work like a normal browser, sites
+          that refuse frames open, the address bar follows the page, and DevTools is available. Open URL tabs reload when
+          you change this.
+        </p>
+        <label class="check">
+          <input type="checkbox" :checked="settings.experimental.nativeBrowserTab" @change="setNativeBrowserTab($event)">
+          Use the native browser for URL tabs
+        </label>
+      </section>
+
+      <section v-if="page === 'window'">
+        <h2>Window: Restore Windows</h2>
+        <p class="desc">
+          After an abnormal exit (shutdown, killed process, update install) reopen the windows that were open, with all
+          their session tabs. Closing a window with × is a normal exit and nothing is restored.
+          <template v-if="!inApp">Applies to the desktop app only.</template>
+        </p>
+        <select class="select" :value="settings.restoreWindows" @change="setRestore($event)">
+          <option value="none">none — always start with an empty session</option>
+          <option value="one">one — the last focused window</option>
+          <option value="all">all — every window</option>
+        </select>
+      </section>
+
+      <section v-if="page === 'window'">
+        <h2>Window: Away After</h2>
+        <p class="desc">
+          Minutes without keyboard or mouse input before this window counts as away. When several windows have the
+          same terminal open, shell commands (superlite open, card new …) and git credential prompts go to the main
+          window, and an away window is picked last. A pinned window or the window that last focused the card stays main.
+        </p>
+        <input class="num" type="number" min="1" :value="settings.mainWindow.afkMinutes" @change="setAfk($event)">
+      </section>
+
+      <section v-if="page === 'editor'">
+        <h2>Editor: HTML Open</h2>
+        <p class="desc">
+          What opens when you open an .html file: a preview tab or the source editor. Ctrl+Shift+V switches the tab
+          in place either way. Search results and terminal links with a line number always open the source.
+        </p>
+        <select class="select" :value="settings.htmlOpen" @change="setHtmlOpen($event)">
+          <option value="preview">preview — rendered HTML</option>
+          <option value="source">source — editor</option>
+        </select>
+      </section>
+
+      <section v-if="page === 'editor'">
+        <h2>Editor: Word Wrap</h2>
+        <p class="desc">Default word wrap for new editor tabs, by language. Alt+Z still toggles the current tab only.</p>
+        <div class="langs">
+          <label v-for="l in languages" :key="l.id">
+            <input type="checkbox" :checked="settings.wordWrap[l.id] === true" @change="setWrap(l.id, $event)">
+            <span>{{ l.label }}</span>
+          </label>
+        </div>
+      </section>
+
+      <section v-if="page === 'ai' && enabled">
+        <h2>AI Model</h2>
+        <p class="desc">
+          An OpenAI-compatible Chat Completions endpoint that plugins can ask (experimental). Requests are sent from this
+          machine, also for remote sessions, and the API key never leaves it.
+        </p>
+        <div class="plugin-items">
+          <label class="plugin-item">
+            <span class="plugin-item-label">URL</span>
+            <input class="text" type="text" :value="settings.llm.url" spellcheck="false" placeholder="https://api.openai.com/v1" @change="setLlm('url', $event)">
+            <span class="hint">/chat/completions is added unless the URL already ends with it.</span>
+          </label>
+          <label class="plugin-item">
+            <span class="plugin-item-label">Model</span>
+            <input class="text" type="text" :value="settings.llm.model" spellcheck="false" placeholder="gpt-4o-mini" @change="setLlm('model', $event)">
+          </label>
+          <label class="plugin-item">
+            <span class="plugin-item-label">API Key</span>
+            <input class="text" type="password" autocomplete="off" spellcheck="false" :placeholder="llmKey.stored ? 'Enter a new key to replace it' : ''" @change="saveLlmKey($event)">
+            <span class="hint">
+              {{ llmKeyText }}
+              <a v-if="llmKey.stored" class="link" @click="setLlmKey('').catch((err) => notify('error', `Failed to clear the API key: ${errText(err)}`))">Clear</a>
+            </span>
+            <span v-if="llmKey.loaded && !llmKey.keychain && !llmKey.stored" class="hint">This machine has no OS credential store, so a key is kept in memory only.</span>
+          </label>
+        </div>
+      </section>
+
+      <section v-if="page === 'plugins'">
+        <h2>Plugins: Dev Folders</h2>
+        <p class="desc">
+          Plugins are folders with a <code>plugin.json</code> and an ESM <code>main.js</code> under the config folder of
+          this machine (<code>plugins/&lt;id&gt;/</code>). The Plugins view in the activity bar lists them and enables or
+          disables each one. Dev folders (one absolute path per line, a plugin folder or a folder of plugin folders) are
+          also loaded, and reloaded whenever their files change.
+        </p>
+        <p v-if="!pluginsOn" class="warn">Plugins are not available in this window (no backend).</p>
+        <label v-else class="dev">
+          <textarea :value="devFoldersText" spellcheck="false" rows="3" placeholder="/home/me/my-plugin" @change="setDevFolders($event)" />
+        </label>
+      </section>
+
+      <section v-if="page === 'plugins' && pluginsOn">
+        <h2>Plugins: Marketplace</h2>
+        <p class="desc">
+          The repository the Plugins view lists plugins from. It needs a <code>marketplace.json</code> at its top level.
+          Leave this empty for the official marketplace.
+        </p>
+        <label class="dev">
+          <input class="text" type="text" :value="settings.plugins.marketplace" spellcheck="false" placeholder="github:owner/repo[@ref] or local:/absolute/path[@ref]" @change="setMarketplace($event)">
+        </label>
+      </section>
+
+      <!-- 플러그인이 등록한 설정 절 (ticket plugin-views) -->
+      <template v-if="page === 'plugins'">
+        <section v-for="s in visibleSettingsSections()" :key="s.key">
+          <h2>Plugin: {{ s.section.title }}</h2>
+          <p v-if="s.section.description" class="desc">{{ s.section.description }}</p>
+          <div class="plugin-items">
+            <label v-for="it in s.section.items" :key="it.key" class="plugin-item">
+              <span class="plugin-item-label">{{ it.label }}</span>
+              <input v-if="it.type === 'boolean'" type="checkbox" :checked="pluginValue(s, it) === true" @change="setPluginValue(s, it, $event)">
+              <select v-else-if="it.type === 'enum'" class="select" :value="pluginValue(s, it)" @change="setPluginValue(s, it, $event)">
+                <option v-for="o in it.options" :key="o" :value="o">{{ o }}</option>
+              </select>
+              <input v-else-if="it.type === 'number'" class="text" type="number" :value="pluginValue(s, it)" @change="setPluginValue(s, it, $event)">
+              <input v-else class="text" type="text" :value="pluginValue(s, it)" spellcheck="false" @change="setPluginValue(s, it, $event)">
+              <span v-if="it.description" class="hint">{{ it.description }}</span>
+            </label>
+          </div>
+        </section>
+      </template>
+      <NotifySettings v-if="page === 'notifications'" />
     </div>
-    <p v-if="!enabled" class="warn">Settings cannot be saved in this window (no backend). Changes below apply until reload only.</p>
-
-    <section>
-      <h2>URL: Open Links</h2>
-      <p class="desc">
-        Where a link opens (terminal Ctrl+click): an internal URL tab or the external browser. One host per line;
-        <code>google.com</code> also matches its subdomains, ports are ignored. <code>[IP]</code> matches any IP address,
-        <code>[DOMAIN]</code> any domain name, <code>*</code> anything. When both lists match, the more specific line wins
-        (exact host › subdomain › [IP]/[DOMAIN] › *), ties go to internal. Unlisted hosts open externally.
-      </p>
-      <div class="lists">
-        <label>
-          <span>Open internally (URL tab)</span>
-          <textarea :value="internalText" spellcheck="false" rows="6" placeholder="localhost&#10;[IP]" @change="setList('internal', $event)" />
-        </label>
-        <label>
-          <span>Open externally (browser)</span>
-          <textarea :value="externalText" spellcheck="false" rows="6" placeholder="naver.com&#10;*" @change="setList('external', $event)" />
-        </label>
-      </div>
-    </section>
-
-    <section>
-      <h2>Window: Restore Windows</h2>
-      <p class="desc">
-        After an abnormal exit (shutdown, killed process, update install) reopen the windows that were open, with all
-        their session tabs. Closing a window with × is a normal exit and nothing is restored.
-        <template v-if="!inApp">Applies to the desktop app only.</template>
-      </p>
-      <select class="select" :value="settings.restoreWindows" @change="setRestore($event)">
-        <option value="none">none — always start with an empty session</option>
-        <option value="one">one — the last focused window</option>
-        <option value="all">all — every window</option>
-      </select>
-    </section>
-
-    <section>
-      <h2>Window: Away After</h2>
-      <p class="desc">
-        Minutes without keyboard or mouse input before this window counts as away. When several windows have the
-        same terminal open, shell commands (superlite open, card new …) and git credential prompts go to the main
-        window, and an away window is picked last. A pinned window or the window that last focused the card stays main.
-      </p>
-      <input class="num" type="number" min="1" :value="settings.mainWindow.afkMinutes" @change="setAfk($event)">
-    </section>
-
-    <section>
-      <h2>Editor: HTML Open</h2>
-      <p class="desc">
-        What opens when you open an .html file: a preview tab or the source editor. Ctrl+Shift+V switches the tab
-        in place either way. Search results and terminal links with a line number always open the source.
-      </p>
-      <select class="select" :value="settings.htmlOpen" @change="setHtmlOpen($event)">
-        <option value="preview">preview — rendered HTML</option>
-        <option value="source">source — editor</option>
-      </select>
-    </section>
-
-    <section>
-      <h2>Editor: Word Wrap</h2>
-      <p class="desc">Default word wrap for new editor tabs, by language. Alt+Z still toggles the current tab only.</p>
-      <div class="langs">
-        <label v-for="l in languages" :key="l.id">
-          <input type="checkbox" :checked="settings.wordWrap[l.id] === true" @change="setWrap(l.id, $event)">
-          <span>{{ l.label }}</span>
-        </label>
-      </div>
-    </section>
-
-    <section v-if="enabled">
-      <h2>AI Model</h2>
-      <p class="desc">
-        An OpenAI-compatible Chat Completions endpoint that plugins can ask (experimental). Requests are sent from this
-        machine, also for remote sessions, and the API key never leaves it.
-      </p>
-      <div class="plugin-items">
-        <label class="plugin-item">
-          <span class="plugin-item-label">URL</span>
-          <input class="text" type="text" :value="settings.llm.url" spellcheck="false" placeholder="https://api.openai.com/v1" @change="setLlm('url', $event)">
-          <span class="hint">/chat/completions is added unless the URL already ends with it.</span>
-        </label>
-        <label class="plugin-item">
-          <span class="plugin-item-label">Model</span>
-          <input class="text" type="text" :value="settings.llm.model" spellcheck="false" placeholder="gpt-4o-mini" @change="setLlm('model', $event)">
-        </label>
-        <label class="plugin-item">
-          <span class="plugin-item-label">API Key</span>
-          <input class="text" type="password" autocomplete="off" spellcheck="false" :placeholder="llmKey.stored ? 'Enter a new key to replace it' : ''" @change="saveLlmKey($event)">
-          <span class="hint">
-            {{ llmKeyText }}
-            <a v-if="llmKey.stored" class="link" @click="setLlmKey('').catch((err) => notify('error', `Failed to clear the API key: ${errText(err)}`))">Clear</a>
-          </span>
-          <span v-if="llmKey.loaded && !llmKey.keychain && !llmKey.stored" class="hint">This machine has no OS credential store, so a key is kept in memory only.</span>
-        </label>
-      </div>
-    </section>
-
-    <section>
-      <h2>Plugins: Dev Folders</h2>
-      <p class="desc">
-        Plugins are folders with a <code>plugin.json</code> and an ESM <code>main.js</code> under the config folder of
-        this machine (<code>plugins/&lt;id&gt;/</code>). The Plugins view in the activity bar lists them and enables or
-        disables each one. Dev folders (one absolute path per line, a plugin folder or a folder of plugin folders) are
-        also loaded, and reloaded whenever their files change.
-      </p>
-      <p v-if="!pluginsOn" class="warn">Plugins are not available in this window (no backend).</p>
-      <label v-else class="dev">
-        <textarea :value="devFoldersText" spellcheck="false" rows="3" placeholder="/home/me/my-plugin" @change="setDevFolders($event)" />
-      </label>
-    </section>
-
-    <section v-if="pluginsOn">
-      <h2>Plugins: Marketplace</h2>
-      <p class="desc">
-        The repository the Plugins view lists plugins from. It needs a <code>marketplace.json</code> at its top level.
-        Leave this empty for the official marketplace.
-      </p>
-      <label class="dev">
-        <input class="text" type="text" :value="settings.plugins.marketplace" spellcheck="false" placeholder="github:owner/repo[@ref] or local:/absolute/path[@ref]" @change="setMarketplace($event)">
-      </label>
-    </section>
-
-    <!-- 플러그인이 등록한 설정 절 (ticket plugin-views) -->
-    <section v-for="s in visibleSettingsSections()" :key="s.key">
-      <h2>Plugin: {{ s.section.title }}</h2>
-      <p v-if="s.section.description" class="desc">{{ s.section.description }}</p>
-      <div class="plugin-items">
-        <label v-for="it in s.section.items" :key="it.key" class="plugin-item">
-          <span class="plugin-item-label">{{ it.label }}</span>
-          <input v-if="it.type === 'boolean'" type="checkbox" :checked="pluginValue(s, it) === true" @change="setPluginValue(s, it, $event)">
-          <select v-else-if="it.type === 'enum'" class="select" :value="pluginValue(s, it)" @change="setPluginValue(s, it, $event)">
-            <option v-for="o in it.options" :key="o" :value="o">{{ o }}</option>
-          </select>
-          <input v-else-if="it.type === 'number'" class="text" type="number" :value="pluginValue(s, it)" @change="setPluginValue(s, it, $event)">
-          <input v-else class="text" type="text" :value="pluginValue(s, it)" spellcheck="false" @change="setPluginValue(s, it, $event)">
-          <span v-if="it.description" class="hint">{{ it.description }}</span>
-        </label>
-      </div>
-    </section>
   </div>
 </template>
 
@@ -252,10 +288,39 @@ function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): 
 .settings-view {
   flex: 1;
   min-height: 0;
-  overflow: auto;
-  padding: 16px 32px 48px;
+  display: flex;
   color: var(--vscode-foreground);
   background: var(--vscode-editor-background);
+}
+/* 왼쪽 분류 목록 */
+.nav {
+  flex: none;
+  width: 170px;
+  padding: 18px 0;
+  border-right: 1px solid var(--vscode-panel-border, transparent);
+  user-select: none;
+}
+.nav-item {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding-left: 18px;
+  cursor: pointer;
+  color: var(--vscode-descriptionForeground);
+}
+.nav-item:hover {
+  color: var(--vscode-foreground);
+  background: var(--vscode-list-hoverBackground);
+}
+.nav-item.on {
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  background: var(--vscode-list-activeSelectionBackground);
+}
+.page {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px 32px 48px;
   user-select: text;
 }
 .head {
@@ -355,6 +420,12 @@ textarea:focus {
   max-width: 800px;
 }
 .langs label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+}
+.check {
   display: flex;
   align-items: center;
   gap: 6px;

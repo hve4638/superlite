@@ -25,7 +25,7 @@ export interface NotifyItem {
   /** 보낸 카드 이름 (카드가 아니면 세션 이름) */
   title: string;
   message: string;
-  /** "가기"(줄 끝 체크)를 보일지 */
+  /** 줄을 누르면 "가기" 인지 */
   go: boolean;
   /** 같은 key 의 줄은 새 줄을 만들지 않고 덮어쓴다 — 보낸 쪽 + 알림 id 라 여러 창이 같은 알림을 보내도 한 줄이다. 지우기도 이것으로 */
   key: string;
@@ -36,13 +36,78 @@ export interface NotifyItem {
 /** 지우기 — 그 key 의 줄 */
 export type NotifyDrop = { key: string };
 
-/** 상자 모양 (종 뷰의 디자인 설정) */
+/** 상자 빛 효과 (ticket notify-box-options-design, 사용자 결정 2026-11-23) — glow 안쪽 빛(E6-35)·breathe 숨쉬기·sheen 훑기. 여러 개를 함께 낸다 */
+export const BOX_EFFECTS = ['glow', 'breathe', 'sheen'] as const;
+export type BoxEffect = (typeof BOX_EFFECTS)[number];
+/** 줄 효과 — 알림 한 줄 단위. tint 줄 물들이기·ripple 점 물결 */
+export const ROW_EFFECTS = ['tint', 'ripple'] as const;
+export type RowEffect = (typeof ROW_EFFECTS)[number];
+
+export type EffectId = BoxEffect | RowEffect;
+/** 효과의 세부 옵션 하나 — 설정 탭의 슬라이더. CSS 는 층·줄의 --fx-<key> 로 받는다 */
+export interface EffectParam {
+  key: string;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  def: number;
+  unit: '%' | 'px' | 's' | '';
+}
+/** 효과별 세부 옵션 (사용자 결정 2026-11-23, ws docs/design/notify-effect-options.html 의 A). 기본값은 확정한 모양 그대로 */
+export const EFFECT_PARAMS: Record<EffectId, EffectParam[]> = {
+  glow: [
+    { key: 'strength', label: 'Strength', min: 10, max: 60, step: 5, def: 35, unit: '%' },
+    { key: 'spread', label: 'Spread', min: 4, max: 24, step: 2, def: 12, unit: 'px' },
+    { key: 'duration', label: 'Duration', min: 0.6, max: 4, step: 0.2, def: 1.8, unit: 's' },
+  ],
+  breathe: [
+    { key: 'strength', label: 'Strength', min: 10, max: 50, step: 5, def: 25, unit: '%' },
+    { key: 'duration', label: 'Duration', min: 1, max: 5, step: 0.2, def: 2.6, unit: 's' },
+  ],
+  sheen: [
+    { key: 'opacity', label: 'Opacity', min: 10, max: 70, step: 5, def: 30, unit: '%' },
+    { key: 'width', label: 'Width', min: 10, max: 40, step: 5, def: 20, unit: '%' },
+    { key: 'duration', label: 'Duration', min: 0.6, max: 3, step: 0.2, def: 1.2, unit: 's' },
+  ],
+  tint: [
+    { key: 'strength', label: 'Strength', min: 10, max: 50, step: 2, def: 26, unit: '%' },
+    { key: 'duration', label: 'Duration', min: 0.6, max: 4, step: 0.2, def: 1.6, unit: 's' },
+  ],
+  ripple: [
+    { key: 'rings', label: 'Rings', min: 1, max: 4, step: 1, def: 2, unit: '' },
+    { key: 'size', label: 'Size', min: 4, max: 14, step: 1, def: 7, unit: 'px' },
+  ],
+};
+/** 효과 → 옵션 키 → 값 */
+export type EffectOptions = Record<EffectId, Record<string, number>>;
+export function defaultEffectOptions(): EffectOptions {
+  return Object.fromEntries(Object.entries(EFFECT_PARAMS).map(([id, ps]) => [id, Object.fromEntries(ps.map((p) => [p.key, p.def]))])) as EffectOptions;
+}
+/** 효과 한 번의 길이(ms) — 끝나면 층·클래스를 뗀다. 점 물결은 고리 하나가 0.8초 */
+export function effectMs(id: EffectId, o: EffectOptions): number {
+  return id === 'ripple' ? o.ripple.rings * 800 : o[id].duration * 1000;
+}
+
+/** 상자 모양과 빛 효과 (설정 탭 Notifications 분류) */
 export interface NotifyLook {
   /** 배경 불투명도 % */
   opacity: number;
   width: number;
   density: 'compact' | 'normal' | 'roomy';
+  /** 새 줄이 올 때 상자 효과 */
+  effects: BoxEffect[];
+  /** 상자에 줄이 남아 있는 동안 repeatSeconds 마다 낼 상자 효과 — 비면 반복하지 않는다 */
+  repeatEffects: BoxEffect[];
+  repeatSeconds: number;
+  /** 새 줄에, 반복 때는 남은 줄마다 낼 줄 효과 */
+  rowEffects: RowEffect[];
+  effectOptions: EffectOptions;
 }
+export const DEFAULT_LOOK: NotifyLook = {
+  opacity: 80, width: 280, density: 'normal', effects: ['glow'], repeatEffects: [], repeatSeconds: 30, rowEffects: [],
+  effectOptions: defaultEffectOptions(),
+};
 
 export const NOTIFY_LABEL = 'notify';
 export const ITEM_EVENT = 'notify-window-item';
@@ -51,6 +116,8 @@ export const DROP_EVENT = 'notify-window-drop';
 export const LOOK_EVENT = 'notify-window-look';
 export const READY_EVENT = 'notify-window-ready';
 export const CLEAR_EVENT = 'notify-window-clear';
+/** 앱 알림 창의 우클릭 "숨기기" — 앱(Rust)이 본 창마다 보내고, 본 창은 "Show the notification box" 설정을 끈다 (ticket notify-box-taskbar-hide-sync) */
+export const HIDDEN_EVENT = 'notify-window-hidden';
 
 // ---- 알림 옵션 (ticket notify-options) — 보내는 쪽이 정하는 세부 옵션. 받는 쪽(model/notifyFeed)의 거르기와 동그라미가 쓴다
 

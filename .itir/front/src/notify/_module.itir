@@ -1,1 +1,1 @@
-role: 항상 위 알림 창 페이지(notify.html, ticket topmost-notify-window) — 본 창과 공유하는 항목 형식·이벤트 이름(shared), 알림 상자(box — 웹 본 창의 겹침 층도 쓴다), 알림 창 페이지(main, Vue 없이 DOM — 데스크톱 앱 전용)
+role: 항상 위 알림 창 페이지(notify.html, ticket topmost-notify-window) — 본 창과 공유하는 항목 형식·이벤트 이름(shared), 알림 상자(box — 웹 본 창의 겹침 층도 쓴다), 알림 창 페이지(main, Vue 없이 DOM — 데스크톱 앱 전용), 알림 소리(sound — Web Audio 합성, 본 창이 낸다, ticket notify-sound)

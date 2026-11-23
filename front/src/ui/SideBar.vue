@@ -6,8 +6,7 @@ import { envAsk } from '../model/pluginEnv';
 import { runSearch, clearSearch, collapseAllResults } from '../model/search';
 import { refreshHosts } from '../model/remote';
 import { refreshSshPasswords } from '../model/sshPasswords';
-import { clearInactiveNotices, clearNotices } from '../model/notifyFeed';
-import { showNotifyWindow } from '../model/notifyWindow';
+import { clearInactiveNotices, clearNotices, setNotifySetting } from '../model/notifyFeed';
 import { collapseAll } from '../model/files';
 import { refreshExplorer } from '../model/watch';
 import { activeSessionEmpty } from '../model/sessions';
@@ -92,7 +91,7 @@ const ACTIONS: Record<string, { icon: string; label: string; run: () => void }[]
     { icon: 'codicon-refresh', label: 'Refresh', run: () => void refreshSshPasswords() },
   ],
   notifications: [
-    { icon: 'codicon-eye', label: 'Show Notification Box', run: showNotifyWindow },
+    { icon: 'codicon-eye', label: 'Show Notification Box', run: () => setNotifySetting('enabled', true) },
     { icon: 'codicon-check-all', label: 'Clear Inactive Notifications', run: clearInactiveNotices },
     { icon: 'codicon-clear-all', label: 'Clear All Notifications', run: clearNotices },
   ],

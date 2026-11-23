@@ -261,7 +261,7 @@ function fmtSize(bytes: number): string {
         <!-- 영구 실패(원격 ssh)는 재연결하지 않는다 — Reconnecting 대신 실패 단계 표시 -->
         <span>{{ connAbnormal ? remoteLabel : place.label }}</span>
         <span v-if="!connAbnormal && modeBadge" class="mode-badge" :title="modeBadge.title">{{ modeBadge.label }}</span>
-        <div v-if="connOpen" class="conn-popover" @click.stop>
+        <div v-if="connOpen" class="conn-popover" data-overlay @click.stop>
           <div class="conn-row"><span>Location</span><span>{{ place.label }}</span></div>
           <div class="conn-row"><span>Status</span><span>{{ connStatus }}</span></div>
           <div v-if="connection.error" class="conn-error">{{ connection.error }}</div>
@@ -368,7 +368,7 @@ function fmtSize(bytes: number): string {
       <div v-if="zoom" ref="zoomItem" class="statusbar-item zoom" :class="{ open: zoomOpen }" :title="zoom.title" @click="toggleZoom">
         <span>{{ zoom.value }}%</span>
         <!-- 슬라이더 하나뿐 — 값은 상태바 항목이 보여준다. 채워진 구간은 트랙 그라디언트로 (ends 는 0~100% 비율) -->
-        <div v-if="zoomOpen" class="zoom-popover" :style="{ right: `${zoomRight}px` }" @click.stop>
+        <div v-if="zoomOpen" class="zoom-popover" data-overlay :style="{ right: `${zoomRight}px` }" @click.stop>
           <input
             type="range"
             :min="EDITOR_ZOOM_MIN"

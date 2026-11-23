@@ -218,7 +218,13 @@ export interface SettingsTab extends TabMeta {
   name: string;
   dirty: boolean;
   preview: boolean;
+  /** 왼쪽 분류 목록에서 고른 분류 — 없으면 첫 분류 (ticket notify-box-options-design) */
+  page?: SettingsPage;
 }
+
+/** 설정 탭의 분류 — 첫째가 기본 */
+export const SETTINGS_PAGES = ['links', 'window', 'editor', 'ai', 'plugins', 'notifications'] as const;
+export type SettingsPage = (typeof SETTINGS_PAGES)[number];
 
 /** 다운로드 기록 탭 (ticket cli-control-discussion) — 셸 심 download 요청 전체 목록(DownloadsView, 크롬의 "모든
  *  다운로드 보기"). 설정 탭과 같은 규칙: 문서 없음, 창에 하나(id 고정), dirty·preview·복원 이력 없음 */
@@ -328,7 +334,7 @@ export type OpenRequest =
   | { kind: 'diff'; path: string; deleted?: boolean; commit?: string; from?: string; against?: string }
   | { kind: 'url'; url: string; proxy?: boolean; app?: string }
   | { kind: 'folder'; path: string }
-  | { kind: 'settings' };
+  | { kind: 'settings'; page?: SettingsPage };
 
 /** 화면 배치 트리 — 리프는 그룹 id, 분기는 행(row: 좌우)/열(column: 상하) 컨테이너.
  *  그룹 순회는 flat 한 editors.groups 로 하고, 이 트리는 배치·분할 위치만 담당한다. */
@@ -1498,21 +1504,43 @@ export function createEditors(backend: ThinBackend) {
     if (loc.deck) refreshDeckTitle(loc.deck);
   }
 
+  /** 페이지 제목을 탭 이름으로 (ticket browser-tab-full — 자식 웹뷰만 제목을 안다). 빈 제목이면 주소 */
+  function setUrlTabTitle(tabId: string, title: string): void {
+    const loc = locate(tabId);
+    if (loc?.tab.kind !== 'url') return;
+    loc.tab.name = title.trim() || urlTabName(loc.tab.url);
+    if (loc.deck) refreshDeckTitle(loc.deck);
+  }
+
+  /** View: Open Browser (Ctrl+Shift+B, ticket browser-tab-full) — 활성 그룹에서 가장 최근에 본 URL 탭으로 간다. 없으면 빈 URL 탭 */
+  function openBrowser(proxy: boolean): void {
+    const g = activeGroup();
+    const urls = g.tabs.filter((t) => t.kind === 'url').map((t) => t.id);
+    const id = (g.mru ?? []).find((m) => urls.includes(m)) ?? urls.at(-1);
+    if (id === undefined) return openUrl('', { proxy });
+    activate(g, id);
+    requestFocus();
+  }
+
   /** URL 탭의 데몬 위치 접속 토글 (ticket remote-port-forward) — 값만 바꾼다. 포워드 열기·닫기는 UrlView 가 proxy 를 지켜보다 한다 */
   function setUrlTabProxy(tabId: string, on: boolean): void {
     const t = locate(tabId)?.tab;
     if (t?.kind === 'url') t.proxy = on;
   }
 
-  /** 설정 탭 (ticket user-settings) — 창에 하나. 어느 그룹에 있든 그것을 활성화, 없으면 활성 그룹에 연다 */
-  function openSettings(): void {
-    if (openElsewhere({ kind: 'settings' })) return;
+  /** 설정 탭 (ticket user-settings) — 창에 하나. 어느 그룹에 있든 그것을 활성화, 없으면 활성 그룹에 연다.
+   *  page 를 주면 그 분류로 바꾼다 — 주지 않으면 있던 탭은 보던 분류 그대로, 새 탭은 첫 분류 */
+  function openSettings(page?: SettingsPage): void {
+    if (openElsewhere({ kind: 'settings', page })) return;
     const id = tabIdOf('settings', '');
     for (const g of editors.groups) {
-      if (g.tabs.some((t) => t.id === id)) return setActiveTab(g.id, id);
+      const t = g.tabs.find((t) => t.id === id);
+      if (t?.kind !== 'settings') continue;
+      if (page) t.page = page;
+      return setActiveTab(g.id, id);
     }
     const group = openTarget();
-    group.tabs.splice(openIndex(group), 0, { kind: 'settings', id, path: '', name: 'Settings', dirty: false, preview: false });
+    group.tabs.splice(openIndex(group), 0, { kind: 'settings', id, path: '', name: 'Settings', dirty: false, preview: false, page });
     activate(group, id);
     editors.activeGroupId = group.id;
     requestFocus();
@@ -2559,7 +2587,7 @@ export function createEditors(backend: ThinBackend) {
   }
 
   return {
-    editors, requestFocus, activeGroup, openTarget, activeTab, openFile, openFileAt, openDiff, openCompare, openHex, openUrl, navigateUrlTab, setUrlTabProxy, openSettings, openDownloads, ensureHex, loadHexChunk, openHtmlPreview, toggleHtmlPreview, swapCompare, setActiveTab, pinTab,
+    editors, requestFocus, activeGroup, openTarget, activeTab, openFile, openFileAt, openDiff, openCompare, openHex, openUrl, navigateUrlTab, setUrlTabTitle, openBrowser, setUrlTabProxy, openSettings, openDownloads, ensureHex, loadHexChunk, openHtmlPreview, toggleHtmlPreview, swapCompare, setActiveTab, pinTab,
     openFolderTab, openFolderTabSplit, navigateFolderTab, addGroupBeside, setFolderStyle, setFolderSort,
     openFileSplit, closeTab,
     reopenClosedEditor, moveTabToGroup, moveTabSplit,
@@ -2621,10 +2649,12 @@ export function pushUrlDiag(tabId: string, line: string): void {
   if (urlDiag.length > 100) urlDiag.shift();
   console.log('[url]', s);
 }
-export const openSettings = (): void => ctx().editors.openSettings();
+export const openSettings = (page?: SettingsPage): void => ctx().editors.openSettings(page);
 export const openDownloads = (): void => ctx().editors.openDownloads();
 export const navigateUrlTab = (tabId: string, url: string): void => ctx().editors.navigateUrlTab(tabId, url);
 export const setUrlTabProxy = (tabId: string, on: boolean): void => ctx().editors.setUrlTabProxy(tabId, on);
+export const setUrlTabTitle = (tabId: string, title: string): void => ctx().editors.setUrlTabTitle(tabId, title);
+export const openBrowser = (proxy: boolean): void => ctx().editors.openBrowser(proxy);
 export const openFolderTab = (path: string, opts: { groupId?: number; index?: number } = {}): void => ctx().editors.openFolderTab(path, opts);
 export const addGroupBeside = (refGroupId: number, side: SplitSide): number | null => ctx().editors.addGroupBeside(refGroupId, side);
 export const openFolderTabSplit = (path: string, refGroupId: number, side: SplitSide): void =>

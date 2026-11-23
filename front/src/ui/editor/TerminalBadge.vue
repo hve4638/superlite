@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { onMounted, onUpdated, ref } from 'vue';
 import { dotHex, type DotSpec } from '../../notify/shared';
 import type { TerminalInstance } from '../../model/terminal';
 
@@ -7,6 +8,13 @@ import type { TerminalInstance } from '../../model/terminal';
 // 색이 둘이면 30도 기울인 경계로 반 갈라, 셋 이상이면 부채꼴로 나눠 그린다 — 나눠 그리면 effect 는 없다. breathe 는 천천히 밝아졌다 흐려진다
 // (docs/design/notify-dot-effects.html 의 B). 바닥 신호는 별도 — 벨은 종 아이콘, 활동은 작은 흰 점
 const props = defineProps<{ inst?: TerminalInstance; dot: DotSpec | null }>();
+// 숨쉬기는 화면의 모든 점이 같은 박자로 — 그려진 때가 달라도 시작을 문서 시간 0 에 맞춘다 (사용자 2026-11-23)
+const dotEl = ref<HTMLElement | null>(null);
+function syncBreathe(): void {
+  for (const a of dotEl.value?.getAnimations() ?? []) a.startTime = 0;
+}
+onMounted(syncBreathe);
+onUpdated(syncBreathe);
 function style(d: DotSpec): Record<string, string> {
   const c = d.colors.map(dotHex);
   if (c.length === 1) return { background: c[0] };
@@ -28,7 +36,7 @@ function title(): string {
   <span v-if="inst?.bell || inst?.activity || dot" class="term-badge" :title="title()">
     <span v-if="inst?.bell" class="codicon codicon-bell-dot bell" />
     <span v-else-if="inst?.activity" class="dot activity" />
-    <span v-if="dot" class="dot" :class="{ breathe: dot.effect === 'breathe' && dot.colors.length === 1 }" :style="style(dot)" />
+    <span v-if="dot" ref="dotEl" class="dot" :class="{ breathe: dot.effect === 'breathe' && dot.colors.length === 1 }" :style="style(dot)" />
   </span>
 </template>
 

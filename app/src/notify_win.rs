@@ -9,6 +9,8 @@ use tauri::{Emitter, Manager};
 pub const LABEL: &str = "notify";
 /// 상자 비우기 — front/src/notify/shared.ts CLEAR_EVENT 와 같은 이름
 const CLEAR_EVENT: &str = "notify-window-clear";
+/// 우클릭 "숨기기" 를 본 창들에 — front/src/notify/shared.ts HIDDEN_EVENT 와 같은 이름
+const HIDDEN_EVENT: &str = "notify-window-hidden";
 /// 처음 띄울 때의 논리 크기 — 페이지의 A2 상자 폭과 빈 상태(W1) 높이. 페이지가 그린 뒤 notify_window_fit 이 맞춘다
 const WIDTH: f64 = 280.0;
 const HEIGHT: f64 = 32.0;
@@ -35,8 +37,18 @@ fn remember(w: &tauri::WebviewWindow) {
     }
 }
 
-/// 처음 띄울 사각형(물리 px)과 그 모니터의 배율. 저장된 사각형의 가운데가 지금 모니터 어딘가의 작업 영역 안이면 그대로,
-/// 아니면 주 모니터 작업 영역의 오른쪽 아래
+/// 창 왼쪽 위(물리 px)를 그 모니터의 작업 영역 안으로 옮긴 자리. 작업 표시줄도 항상 위 창이라 겹친 부분은 작업 표시줄이 앞으로 올 때
+/// 가려진다 — 겹치지 않게 둔다 (ticket notify-box-taskbar-hide-sync). 작업 영역보다 크면 왼쪽 위 끝을 맞춘다
+fn clamp_into(x: i32, y: i32, width: u32, height: u32, m: &tauri::Monitor) -> (i32, i32) {
+    let a = m.work_area();
+    let (ax, ay) = (a.position.x, a.position.y);
+    let x = x.min(ax + a.size.width as i32 - width as i32).max(ax);
+    let y = y.min(ay + a.size.height as i32 - height as i32).max(ay);
+    (x, y)
+}
+
+/// 처음 띄울 사각형(물리 px)과 그 모니터의 배율. 저장된 사각형의 가운데가 지금 모니터 어딘가의 작업 영역 안이면 그 작업 영역 안으로
+/// 옮겨서, 아니면 주 모니터 작업 영역의 오른쪽 아래
 fn initial_rect(app: &tauri::AppHandle) -> Option<(NotifyRect, f64)> {
     let saved = app.state::<crate::AppState>().persisted.lock().unwrap().notify_window;
     if let Some(r) = saved {
@@ -48,7 +60,8 @@ fn initial_rect(app: &tauri::AppHandle) -> Option<(NotifyRect, f64)> {
                 && cx < a.position.x + a.size.width as i32
                 && cy < a.position.y + a.size.height as i32;
             if inside {
-                return Some((r, m.scale_factor()));
+                let (x, y) = clamp_into(r.x, r.y, r.width, r.height, &m);
+                return Some((NotifyRect { x, y, ..r }, m.scale_factor()));
             }
         }
     }
@@ -81,6 +94,8 @@ pub async fn notify_window_open(app: tauri::AppHandle, reveal: Option<bool>) -> 
     let (rect, s) = initial_rect(&app).unwrap_or((NotifyRect { x: 100, y: 100, width: WIDTH as u32, height: HEIGHT as u32 }, 1.0));
     let w = tauri::WebviewWindowBuilder::new(&app, LABEL, tauri::WebviewUrl::App("notify.html".into()))
         .title("Superlite Notifications")
+        // devtools feature(미리보기용, ticket browser-tab-full)가 켜도 종전대로 디버그 빌드에서만
+        .devtools(cfg!(debug_assertions))
         .inner_size(rect.width as f64 / s, rect.height as f64 / s)
         .position(rect.x as f64 / s, rect.y as f64 / s)
         .decorations(false)
@@ -127,26 +142,41 @@ pub async fn notify_window_drag_start(window: tauri::WebviewWindow) -> Result<()
     Ok(())
 }
 
-/// 끌기 중 — 지금 커서 자리(물리 px)에서 잡은 비율만큼 뺀 곳으로. 브라우저 좌표 × 배율로 계산하면 배율이 바뀌는 순간 틀어진다
+/// 끌기 중 — 지금 커서 자리(물리 px)에서 잡은 비율만큼 뺀 곳으로. 브라우저 좌표 × 배율로 계산하면 배율이 바뀌는 순간 틀어진다.
+/// 끄는 동안은 작업 영역에 붙잡지 않는다 — 위아래로 놓인 모니터 사이를 넘을 때 작업 표시줄에서 걸렸다 (사용자 2026-11-22)
 #[tauri::command]
 pub async fn notify_window_drag_move(window: tauri::WebviewWindow) -> Result<(), String> {
     let c = window.cursor_position().map_err(|e| e.to_string())?;
     let s = window.outer_size().map_err(|e| e.to_string())?;
     let (rx, ry) = *GRAB.lock().unwrap();
-    let (x, y) = (c.x - rx * s.width as f64, c.y - ry * s.height as f64);
-    window.set_position(tauri::PhysicalPosition::new(x.round() as i32, y.round() as i32)).map_err(|e| e.to_string())
+    let (x, y) = ((c.x - rx * s.width as f64).round() as i32, (c.y - ry * s.height as f64).round() as i32);
+    window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())
 }
 
-/// 끌기 끝 — 자리를 남긴다
+/// 끌기 끝 — 상자 가운데가 있는 모니터(가운데가 화면 밖이면 커서가 있는 모니터)의 작업 영역 안으로 옮기고 자리를 남긴다
 #[tauri::command]
 pub async fn notify_window_drag_end(window: tauri::WebviewWindow) {
+    if let (Ok(p), Ok(s)) = (window.outer_position(), window.outer_size()) {
+        let (cx, cy) = (p.x as f64 + s.width as f64 / 2.0, p.y as f64 + s.height as f64 / 2.0);
+        let m = window.monitor_from_point(cx, cy).ok().flatten().or_else(|| {
+            let c = window.cursor_position().ok()?;
+            window.monitor_from_point(c.x, c.y).ok().flatten()
+        });
+        if let Some(m) = m {
+            let (x, y) = clamp_into(p.x, p.y, s.width, s.height, &m);
+            if (x, y) != (p.x, p.y) {
+                let _ = window.set_position(tauri::PhysicalPosition::new(x, y));
+            }
+        }
+    }
     remember(&window);
 }
 
 /// 메뉴가 떠 있는 동안 — 앞 창 되돌리기(win::watch_foreground)가 끼어들지 않는다. 메뉴는 창을 잠시 앞으로 가져와야 제대로 닫힌다
 static IN_MENU: AtomicBool = AtomicBool::new(false);
 
-/// 우클릭 메뉴 — "숨기기" 하나. Windows 기본 팝업 메뉴라 창 밖까지 그려진다. 메뉴가 닫히면 앞 창을 되돌린다
+/// 우클릭 메뉴 — "숨기기" 하나. Windows 기본 팝업 메뉴라 창 밖까지 그려진다. 메뉴가 닫히면 앞 창을 되돌린다.
+/// 숨기기는 종 뷰 "Show the notification box" 끄기와 같다 — 본 창들에 HIDDEN_EVENT 를 보내 설정을 끄게 한다 (ticket notify-box-taskbar-hide-sync)
 #[tauri::command]
 pub async fn notify_window_menu(window: tauri::WebviewWindow) {
     let w = window.clone();
@@ -154,6 +184,9 @@ pub async fn notify_window_menu(window: tauri::WebviewWindow) {
         IN_MENU.store(true, Ordering::Relaxed);
         if win::context_menu(&w) {
             win::hide(&w);
+            for label in w.app_handle().windows().into_keys().filter(|l| l != LABEL) {
+                let _ = w.emit_to(label.as_str(), HIDDEN_EVENT, ());
+            }
         }
         std::thread::spawn(|| {
             std::thread::sleep(std::time::Duration::from_millis(300));
@@ -199,7 +232,7 @@ pub async fn notify_window_fullscreen_hide(app: tauri::AppHandle, on: bool) {
 }
 
 /// 내용 크기(논리 px)에 창을 맞춘다 — 화면 아래쪽 절반에 있으면 아래 끝을, 오른쪽 절반에 있으면 오른쪽 끝을 고정한다
-/// (목록이 화면 가장자리에서 자라고 줄어든다). 투명한 빈 곳을 만들지 않는 것도 목적이다 — WebView2 창의 투명한 곳은 클릭이 뒤로 넘어가지 않는다
+/// (목록이 화면 가장자리에서 자라고 줄어든다). 자란 창은 작업 영역 안으로 옮긴다. 투명한 빈 곳을 만들지 않는 것도 목적이다 — WebView2 창의 투명한 곳은 클릭이 뒤로 넘어가지 않는다
 #[tauri::command]
 pub async fn notify_window_fit(window: tauri::WebviewWindow, width: f64, height: f64) -> Result<(), String> {
     // 아직 그려지기 전의 0 크기 측정이 창을 보이지 않게 줄이지 않도록
@@ -222,6 +255,7 @@ pub async fn notify_window_fit(window: tauri::WebviewWindow, width: f64, height:
         if pos.x + size.width as i32 / 2 > r.position.x + r.size.width as i32 / 2 {
             x = pos.x + size.width as i32 - nw;
         }
+        (x, y) = clamp_into(x, y, nw as u32, nh as u32, &m);
     }
     window.set_size(tauri::PhysicalSize::new(nw as u32, nh as u32)).map_err(|e| e.to_string())?;
     window.set_position(tauri::PhysicalPosition::new(x, y)).map_err(|e| e.to_string())?;
@@ -232,7 +266,7 @@ pub async fn notify_window_fit(window: tauri::WebviewWindow, width: f64, height:
 /// "가기" — 출처 창을 앞으로 (사용자가 누른 것이라 포커스를 옮긴다). 그 항목의 동작은 페이지가 출처 창에 보낸 이벤트로 돈다
 #[tauri::command]
 pub async fn notify_window_go(app: tauri::AppHandle, label: String) {
-    if let Some(w) = app.get_webview_window(&label) {
+    if let Some(w) = app.get_window(&label) {
         if w.is_minimized().unwrap_or(false) {
             let _ = w.unminimize();
         }
@@ -243,7 +277,7 @@ pub async fn notify_window_go(app: tauri::AppHandle, label: String) {
 
 /// 본 창이 모두 닫히면 알림 창도 닫는다 — 남겨 두면 프로세스가 끝나지 않는다
 pub fn close_if_alone(app: &tauri::AppHandle, closing: &str) {
-    let rest = app.webview_windows().into_keys().filter(|l| l != LABEL && l != closing).count();
+    let rest = app.windows().into_keys().filter(|l| l != LABEL && l != closing).count();
     if rest == 0 {
         if let Some(w) = app.get_webview_window(LABEL) {
             let _ = w.destroy();

@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "preview",
+  "description": "URL 탭 자식 웹뷰(preview-*)의 페이지가 부를 수 있는 것 — 앱 단축키 넘기기(key)와 주소 변화·눌림 알림(signal)뿐 (ticket browser-tab-full). 모든 http(s) 페이지가 대상이다. windows 로 지정하지 않는다 — 창 label 로 매칭하면 같은 창의 앱 웹뷰 안 iframe(Windows 는 IPC 스크립트가 하위 프레임에도 들어간다)까지 열린다",
+  "webviews": ["preview-*"],
+  "remote": { "urls": ["http://*", "https://*", "http://*:*", "https://*:*"] },
+  "permissions": ["sl-preview:default"]
+}

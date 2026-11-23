@@ -199,7 +199,7 @@ watch(() => [pluginItems.value.length, pluginList.value] as const, () => {
       <div v-if="hint" class="scroll-hint" :style="{ top: `${hint.top}px`, height: `${hint.height}px` }" />
       </div>
       <!-- 끄는 항목의 잔상 — 탭 끌기의 브라우저 드래그 이미지와 같은 감각으로 커서를 따라다닌다 (포인터 끌기라 직접 그린다) -->
-      <div v-if="drag" class="drag-ghost" :style="{ left: `${drag.x}px`, top: `${drag.y}px` }">
+      <div v-if="drag" class="drag-ghost" data-overlay :style="{ left: `${drag.x}px`, top: `${drag.y}px` }">
         <span class="codicon" :class="dragIcon" />
       </div>
     </template>

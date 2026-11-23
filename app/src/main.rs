@@ -56,6 +56,9 @@ use tauri::{Emitter, Manager};
 mod linked;
 // 항상 위 알림 창 (ticket topmost-notify-window)
 mod notify_win;
+// URL 탭의 자식 웹뷰 미리보기 (ticket browser-tab-full) — Window::add_child 는 데스크톱에만 있다
+#[cfg(desktop)]
+mod preview;
 
 /// 세션 레지스트리 — 순서가 곧 탭 순서 (relay 의 SessionRoots::Registry 와 공유).
 /// root None = 루트 없는 빈 세션 (시작 페이지 탭, ticket app-empty-session) —
@@ -476,7 +479,7 @@ fn infos_for(state: &AppState, label: &str) -> Vec<SessionInfo> {
 /// 열린 창 목록(persisted.open)도 여기서 따라 적는다 — 레지스트리 변경 지점이 전부 이 방송을 지난다
 fn emit_sessions(app: &tauri::AppHandle, state: &AppState) {
     sync_open(state);
-    for label in app.webview_windows().keys() {
+    for label in app.windows().keys() {
         let infos = infos_for(state, label);
         // 세션 0 개인 창은 닫히는 중(close_if_empty) — 빈 목록을 보내면 front 가 활성 세션
         // 없는 상태를 잠깐 그리므로 보내지 않는다
@@ -502,7 +505,7 @@ fn close_if_empty(app: &tauri::AppHandle, state: &AppState, label: &str) {
     if state.windows.lock().unwrap().values().any(|w| w == label) {
         return;
     }
-    if let Some(w) = app.get_webview_window(label) {
+    if let Some(w) = app.get_window(label) {
         let _ = w.close();
     }
 }
@@ -524,7 +527,7 @@ fn drop_window(app: &tauri::AppHandle, state: &AppState, label: &str) {
     // 메인 창이 닫히면 서브 창도 함께 — destroy 로 (close 는 서브 front 의 onCloseRequested 가
     // 막고 탭을 사라진 메인에 되돌리려 한다)
     for sub in subs {
-        if let Some(w) = app.get_webview_window(&sub) {
+        if let Some(w) = app.get_window(&sub) {
             let _ = w.destroy();
         }
     }
@@ -673,6 +676,9 @@ fn build_window(
     let mut b = tauri::WebviewWindowBuilder::new(app, label, tauri::WebviewUrl::App("index.html".into()))
         // 창 제목은 productName — 채널 overlay(tauri.dev.conf.json)가 "Superlite-Dev" 로 가른다
         .title(app.package_info().name.clone())
+        // WHY: devtools feature 는 미리보기 웹뷰(URL 탭)용이다 — crate 전체에 걸려 켜면 모든 웹뷰가 기본 켬이 되므로
+        //      앱 창은 종전대로 디버그 빌드에서만 (ticket browser-tab-full)
+        .devtools(cfg!(debug_assertions))
         // 크기는 기본 1200×800 — 보조창 복원(detach_tabs size)만 저장된 크기로
         .inner_size(size.map_or(1200.0, |s| s.0), size.map_or(800.0, |s| s.1))
         // OS 창 헤더 없음 — 창 제어(닫기·최소화·최대화·드래그)는 front TitleBar 가 가진다
@@ -796,12 +802,12 @@ fn suppress_alt_menu_mode(window: &tauri::WebviewWindow) {
 ///      프레임 사이트) 쌍으로 나눠 보관해 부모가 채운 항목과 프레임이 쓰는 항목이 다르다 (playwright 실측
 ///      2026-09-13). 주소에 임시 쿼리를 붙이는 우회는 사이트가 보는 URL 을 바꾸므로 쓰지 않았다.
 #[tauri::command]
-async fn clear_webview_cache(window: tauri::WebviewWindow) -> Result<(), String> {
+async fn clear_webview_cache(webview: tauri::Webview) -> Result<(), String> {
     #[cfg(windows)]
-    return win_cache::clear(window);
+    return win_cache::clear(webview);
     #[cfg(not(windows))]
     {
-        let _ = window;
+        let _ = webview;
         Ok(())
     }
 }
@@ -824,10 +830,10 @@ mod win_cache {
     /// 커맨드가 async 라 이 함수는 async 런타임 스레드에서 돌고, with_webview 는 클로저를 창 스레드로 보낸다 —
     /// 완료까지 여기서 막고 기다려도 교착하지 않는다. 완료 핸들러도 창 스레드가 부른다.
     /// 응답이 없으면 5초에 포기한다 — front 가 새로고침 자체를 못 하는 상태로 남지 않게
-    pub fn clear(window: tauri::WebviewWindow) -> Result<(), String> {
+    pub fn clear(webview: tauri::Webview) -> Result<(), String> {
         let (tx, rx) = mpsc::channel::<Result<(), String>>();
         let fail = tx.clone();
-        window
+        webview
             .with_webview(move |webview| {
                 let started = (|| -> Result<(), String> {
                     let core = unsafe { webview.controller().CoreWebView2() }.map_err(|e| e.to_string())?;
@@ -900,8 +906,8 @@ mod win_icon {
 /// front 의 'View: Zoom In/Out/Reset Zoom'(Ctrl+Shift+= / Ctrl+Shift+- / Ctrl+Shift+0 — Shift 없는 키는 편집기 글꼴 줌)이 부른다 — 웹은 브라우저
 /// 줌이 있어 등록하지 않는다 (ticket convenience-features)
 #[tauri::command]
-fn set_zoom(window: tauri::WebviewWindow, state: tauri::State<AppState>, action: String) {
-    let label = window.label().to_string();
+fn set_zoom(webview: tauri::Webview, state: tauri::State<AppState>, action: String) {
+    let label = webview.label().to_string();
     let level = {
         let mut zooms = state.zooms.lock().unwrap();
         let level = step_zoom(zooms.get(&label).copied().unwrap_or(0), &action);
@@ -913,7 +919,7 @@ fn set_zoom(window: tauri::WebviewWindow, state: tauri::State<AppState>, action:
         p.zoom = level;
         save_state(state.state_file.as_deref(), &p);
     }
-    if let Err(e) = window.set_zoom(zoom_factor(level)) {
+    if let Err(e) = webview.set_zoom(zoom_factor(level)) {
         eprintln!("superlite: 줌 적용 실패 ({label}): {e}");
     }
 }
@@ -924,7 +930,7 @@ fn set_zoom(window: tauri::WebviewWindow, state: tauri::State<AppState>, action:
 /// non-insert 모드 진입에 enabled=false(영문 강제 — 그때의 상태를 창 단위로 기억), insert 진입·vim 모드 해제에
 /// enabled=true(기억한 상태 복원) 로 부른다. Windows 만 — macOS·Linux 는 무동작 (배포 타깃이 Windows, build.sh)
 #[tauri::command]
-fn set_ime(window: tauri::WebviewWindow, enabled: bool) {
+fn set_ime(window: tauri::Window, enabled: bool) {
     #[cfg(windows)]
     win_ime::apply(&window, enabled);
     #[cfg(not(windows))]
@@ -935,7 +941,7 @@ fn set_ime(window: tauri::WebviewWindow, enabled: bool) {
 /// 키보드 포커스 HWND·기본 IME 창들의 열림 상태). front terminalHost 가 한/영 keydown 때 부른다. 원인 확정 뒤 지운다.
 /// Windows 만 — 다른 OS 는 "n/a"
 #[tauri::command]
-fn ime_probe(window: tauri::WebviewWindow, near_only: Option<bool>) -> String {
+fn ime_probe(window: tauri::Window, near_only: Option<bool>) -> String {
     #[cfg(windows)]
     return win_ime::probe(&window, near_only.unwrap_or(false));
     #[cfg(not(windows))]
@@ -967,7 +973,7 @@ fn ime_diag_append(app: tauri::AppHandle, text: String) -> Result<String, String
 /// 끊김" 줄 옆에 같은 시각 형식으로 찍힌다. 화면이 받은 /ws close code·reason·wasClean 과 WebView 의 네트워크 변경 알림을 남겨 끊김의
 /// 원인을 가른다
 #[tauri::command]
-fn app_log(window: tauri::WebviewWindow, line: String) {
+fn app_log(window: tauri::Window, line: String) {
     eprintln!("front[{}]: {line}", window.label());
 }
 
@@ -1106,7 +1112,9 @@ mod win_ime {
             }
         }
         use tauri::Manager;
-        let Some(wv) = window.get_webview_window(&label) else { return };
+        // 앱 웹뷰 label = 창 label. 창에 미리보기 웹뷰가 붙으면 get_webview_window 는 None 이다 (ticket browser-tab-full)
+        let Some(wv) = window.get_webview(&label) else { return };
+        let win = window.clone();
         let seq = REFOCUS_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         std::thread::spawn(move || {
             std::thread::sleep(std::time::Duration::from_millis(50));
@@ -1118,7 +1126,7 @@ mod win_ime {
             }
             let _ = wv.clone().with_webview(move |webview| {
                 let fg = unsafe { GetForegroundWindow() };
-                if wv.hwnd().ok() != Some(fg) || REFOCUS_SEQ.load(std::sync::atomic::Ordering::Relaxed) != seq {
+                if win.hwnd().ok() != Some(fg) || REFOCUS_SEQ.load(std::sync::atomic::Ordering::Relaxed) != seq {
                     return;
                 }
                 let _ = unsafe { webview.controller().MoveFocus(COREWEBVIEW2_MOVE_FOCUS_REASON_PROGRAMMATIC) };
@@ -1126,7 +1134,7 @@ mod win_ime {
         });
     }
 
-    pub fn apply(window: &tauri::WebviewWindow, enabled: bool) {
+    pub fn apply(window: &tauri::Window, enabled: bool) {
         let Ok(hwnd) = window.hwnd() else { return };
         let label = window.label().to_string();
         let targets = ime_windows(hwnd);
@@ -1217,7 +1225,7 @@ mod win_ime {
     /// 진단 (ticket term-ime-toggle-stuck, 임시): 전경 창이 이 창인지, 전경 스레드의 키보드 포커스 HWND 의 클래스명과
     /// 이 창의 자손인지(GetGUIThreadInfo(0) 은 프로세스 경계를 넘어 전경 스레드의 포커스를 준다), 이 창·자손의 기본
     /// IME 창별 열림 상태. 한/영 키가 IME 에 닿지 않는 순간 포커스가 어디 있고 열림 상태가 바뀌는지를 가른다
-    pub fn probe(window: &tauri::WebviewWindow, near_only: bool) -> String {
+    pub fn probe(window: &tauri::Window, near_only: bool) -> String {
         let Ok(hwnd) = window.hwnd() else { return "no hwnd".to_string() };
         let me = std::process::id();
         if near_only {
@@ -1488,7 +1496,7 @@ fn find_open(
 
 /// 이미 열린 세션의 창을 앞으로 가져오고 session-focus 로 그 탭에 포커스를 옮긴다. 락 없이 부른다
 fn focus_session(app: &tauri::AppHandle, owner: &str, id: &str) {
-    if let Some(w) = app.get_webview_window(owner) {
+    if let Some(w) = app.get_window(owner) {
         let _ = w.show();
         let _ = w.set_focus();
     }
@@ -1546,7 +1554,7 @@ fn open_workspace(app: &tauri::AppHandle, state: &AppState, label: &str, root: P
 /// 폴더 선택 dialog → 이 창에 새 세션 탭 추가. front 의 '폴더 열기' 커맨드·시작 페이지·
 /// + 드롭다운이 invoke 한다. 취소는 무동작. replace 는 빈 세션 탭 id (open_workspace 참조).
 #[tauri::command]
-async fn open_folder(app: tauri::AppHandle, window: tauri::WebviewWindow, replace: Option<String>) -> Result<(), String> {
+async fn open_folder(app: tauri::AppHandle, window: tauri::Window, replace: Option<String>) -> Result<(), String> {
     let Some(dir) = rfd::AsyncFileDialog::new().pick_folder().await else {
         return Ok(());
     };
@@ -1562,7 +1570,7 @@ async fn open_folder(app: tauri::AppHandle, window: tauri::WebviewWindow, replac
 /// buttons 는 [확인, (보조), Cancel] 2~3개 — 커스텀 라벨 그대로 (Windows 는 TaskDialog, Cargo.toml 참조).
 /// 요청한 창을 부모로 모달. 반환은 고른 버튼의 index — 닫기·Escape·매칭 실패는 마지막(Cancel)
 #[tauri::command]
-async fn confirm_dialog(window: tauri::WebviewWindow, message: String, detail: Option<String>, buttons: Vec<String>) -> usize {
+async fn confirm_dialog(window: tauri::Window, message: String, detail: Option<String>, buttons: Vec<String>) -> usize {
     let cancel = buttons.len().saturating_sub(1);
     let btns = match buttons.as_slice() {
         [a, b] => rfd::MessageButtons::OkCancelCustom(a.clone(), b.clone()),
@@ -1813,7 +1821,7 @@ fn reveal_in_folder(path: String) -> Result<(), String> {
 #[tauri::command]
 fn open_folder_path(
     app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     path: String,
     replace: Option<String>,
 ) -> Result<(), String> {
@@ -1843,7 +1851,7 @@ fn parse_root(path: &str) -> Result<PathBuf, String> {
 /// 루트 없는 빈 세션 탭 추가 (탭 + 버튼) — 중복 검사 없음, 빈 탭은 여러 개 공존
 /// 가능하다 (VS Code 빈 창과 동일).
 #[tauri::command]
-fn open_empty_session(app: tauri::AppHandle, window: tauri::WebviewWindow) {
+fn open_empty_session(app: tauri::AppHandle, window: tauri::Window) {
     let state = app.state::<AppState>();
     let label = main_label(&state, window.label());
     {
@@ -1889,7 +1897,7 @@ fn move_in_window(
 /// 탭 드래그 순서 이동 (같은 창 안) — 순서의 단일 출처는 레지스트리이므로 재배열도 native 가
 /// 하고, 방송으로 front 가 따라온다
 #[tauri::command]
-fn move_session(app: tauri::AppHandle, window: tauri::WebviewWindow, id: String, to: usize) {
+fn move_session(app: tauri::AppHandle, window: tauri::Window, id: String, to: usize) {
     let state = app.state::<AppState>();
     if owned_by(&state, &id, window.label()).is_err() {
         return;
@@ -1907,7 +1915,7 @@ fn move_session(app: tauri::AppHandle, window: tauri::WebviewWindow, id: String,
 
 /// 이 창의 세션 탭 목록 — front 세션 관리자의 초기 동기화 (이후 갱신은 sessions-changed 이벤트)
 #[tauri::command]
-fn list_sessions(state: tauri::State<AppState>, window: tauri::WebviewWindow) -> Vec<SessionInfo> {
+fn list_sessions(state: tauri::State<AppState>, window: tauri::Window) -> Vec<SessionInfo> {
     infos_for(&state, window.label())
 }
 
@@ -1917,7 +1925,7 @@ fn list_sessions(state: tauri::State<AppState>, window: tauri::WebviewWindow) ->
 /// 그 창의 마지막 탭이면 그 창을 닫는다 (close_if_empty — 보조 창은 그 창만, 마지막 창이면
 /// 앱 종료). async: 창을 닫는 커맨드도 build_window 와 같은 이유로 메인 스레드를 피한다
 #[tauri::command]
-async fn close_session(app: tauri::AppHandle, window: tauri::WebviewWindow, id: String) {
+async fn close_session(app: tauri::AppHandle, window: tauri::Window, id: String) {
     let state = app.state::<AppState>();
     if owned_by(&state, &id, window.label()).is_err() {
         return;
@@ -1967,7 +1975,7 @@ fn owned_by(state: &AppState, id: &str, label: &str) -> Result<(), String> {
 #[tauri::command]
 async fn detach_session(
     app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     id: String,
     x: f64,
     y: f64,
@@ -1999,7 +2007,7 @@ async fn detach_session(
             return Err(format!("창 생성 실패: {e}"));
         }
         #[cfg(windows)]
-        Ok(w) => vdesk::follow(&app, &from, &w),
+        Ok(w) => vdesk::follow(&app, &from, &w.as_ref().window()),
         #[cfg(not(windows))]
         Ok(_) => {}
     }
@@ -2014,7 +2022,7 @@ async fn detach_session(
 #[tauri::command]
 async fn move_session_to_window(
     app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     id: String,
     to_window: String,
     to_index: usize,
@@ -2022,7 +2030,7 @@ async fn move_session_to_window(
 ) -> Result<(), String> {
     let state = app.state::<AppState>();
     owned_by(&state, &id, window.label())?;
-    if app.get_webview_window(&to_window).is_none() {
+    if app.get_window(&to_window).is_none() {
         return Err("대상 창 없음".into());
     }
     let from = {
@@ -2056,7 +2064,7 @@ async fn move_session_to_window(
     deliver_handoff(&app, &state, &to_window, handoff);
     emit_sessions(&app, &state);
     close_if_empty(&app, &state, &from);
-    if let Some(w) = app.get_webview_window(&to_window) {
+    if let Some(w) = app.get_window(&to_window) {
         let _ = w.set_focus();
     }
     Ok(())
@@ -2074,7 +2082,7 @@ async fn move_session_to_window(
 #[tauri::command]
 async fn detach_tabs(
     app: tauri::AppHandle,
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     root: String,
     x: f64,
     y: f64,
@@ -2139,7 +2147,7 @@ async fn detach_tabs(
         }
         // 분리 창은 출처 창과 같은 가상 데스크톱으로
         #[cfg(windows)]
-        Ok(w) => vdesk::follow(&app, window.label(), &w),
+        Ok(w) => vdesk::follow(&app, window.label(), &w.as_ref().window()),
         #[cfg(not(windows))]
         Ok(_) => {}
     }
@@ -2152,7 +2160,7 @@ async fn detach_tabs(
 /// 보조창 복원(detach_tabs restore)은 native 가 미러를 먼저 만들어 알리는데, 부팅 중인 창이 그 방송을 놓쳤으면 자리표시로
 /// 남아 여기를 부르고, 방송이 없으면 미룬 핸드오프가 다음 레지스트리 변경까지 멈춘다
 #[tauri::command]
-fn ensure_mirror(app: tauri::AppHandle, window: tauri::WebviewWindow, origin: String) -> Result<String, String> {
+fn ensure_mirror(app: tauri::AppHandle, window: tauri::Window, origin: String) -> Result<String, String> {
     let state = app.state::<AppState>();
     let label = window.label().to_string();
     let id = {
@@ -2185,7 +2193,7 @@ fn ensure_mirror(app: tauri::AppHandle, window: tauri::WebviewWindow, origin: St
 /// 활성을 몰랐다). 호출 창의 메인 창 단위로 기억하고 묶음 전체에 session-active 로 방송한다
 /// (호출 창 포함 — front 는 같은 id 면 무동작). id 는 메인 세션 id (서브 창 스트립도 원본 id 를 쓴다)
 #[tauri::command]
-fn set_active_session(app: tauri::AppHandle, window: tauri::WebviewWindow, id: String) {
+fn set_active_session(app: tauri::AppHandle, window: tauri::Window, id: String) {
     let state = app.state::<AppState>();
     let main = main_label(&state, window.label());
     {
@@ -2215,7 +2223,7 @@ struct BootInfo {
 }
 
 #[tauri::command]
-fn boot_info(state: tauri::State<AppState>, window: tauri::WebviewWindow) -> BootInfo {
+fn boot_info(state: tauri::State<AppState>, window: tauri::Window) -> BootInfo {
     let label = window.label();
     let sessions = infos_for(&state, label);
     let (owner, active) = {
@@ -2228,7 +2236,7 @@ fn boot_info(state: tauri::State<AppState>, window: tauri::WebviewWindow) -> Boo
 /// 호출 창의 메인 창에 딸린 서브 창 label 들 — 메인 창이 세션을 떠나보내기 전 탭 회수(session-recall)
 /// 대상. 서브 창에서 부르면 형제들
 #[tauri::command]
-fn list_subs(state: tauri::State<AppState>, window: tauri::WebviewWindow) -> Vec<String> {
+fn list_subs(state: tauri::State<AppState>, window: tauri::Window) -> Vec<String> {
     let groups = state.groups.lock().unwrap();
     groups.subs_of(groups.main_of(window.label()))
 }
@@ -2254,7 +2262,7 @@ fn forward(app: tauri::AppHandle, to_window: String, event: String, payload: ser
     if !ALLOWED.contains(&event.as_str()) {
         return Err("허용되지 않은 이벤트".into());
     }
-    if app.get_webview_window(&to_window).is_none() {
+    if app.get_window(&to_window).is_none() {
         return Err("대상 창 없음".into());
     }
     app.emit_to(to_window.as_str(), event.as_str(), payload).map_err(|e| e.to_string())
@@ -2263,7 +2271,7 @@ fn forward(app: tauri::AppHandle, to_window: String, event: String, payload: ser
 /// 이 창에 도착해 있는 핸드오프를 모두 가져간다 (큐 비움) — 부팅 직후와 handoff-available
 /// 이벤트 때 front 가 부른다
 #[tauri::command]
-fn take_handoff(state: tauri::State<AppState>, window: tauri::WebviewWindow) -> Vec<serde_json::Value> {
+fn take_handoff(state: tauri::State<AppState>, window: tauri::Window) -> Vec<serde_json::Value> {
     state.handoffs.lock().unwrap().remove(window.label()).unwrap_or_default()
 }
 
@@ -2272,7 +2280,7 @@ fn take_handoff(state: tauri::State<AppState>, window: tauri::WebviewWindow) -> 
 #[tauri::command]
 fn list_windows(app: tauri::AppHandle, state: tauri::State<AppState>) -> Vec<WindowInfo> {
     let subs: Vec<String> = state.groups.lock().unwrap().subs.keys().cloned().collect();
-    let mut labels: Vec<String> = app.webview_windows().keys().filter(|l| !subs.contains(l) && l.as_str() != notify_win::LABEL).cloned().collect();
+    let mut labels: Vec<String> = app.windows().keys().filter(|l| !subs.contains(l) && l.as_str() != notify_win::LABEL).cloned().collect();
     labels.sort();
     labels
         .into_iter()
@@ -2345,7 +2353,7 @@ fn primary_root(state: &AppState, id: &str, label: &str) -> Result<PathBuf, Stri
 /// 재-attach 하고, 메인은 자기 워크스페이스 몫·서브는 자기 서브 몫에서 탭·배치가 돌아온다 (get_workspace_state
 /// 는 살아 있는 서브가 있으면 subs 를 비우지 않는다). 서브를 먼저 — 메인이 먼저 다시 뜨며 서브를 정리하지 않게
 #[tauri::command]
-fn reload_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+fn reload_window(app: tauri::AppHandle, window: tauri::Window) -> Result<(), String> {
     let state = app.state::<AppState>();
     let (main, subs) = {
         let groups = state.groups.lock().unwrap();
@@ -2353,7 +2361,7 @@ fn reload_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<
         (main.clone(), groups.subs_of(&main))
     };
     for label in subs.iter().chain(std::iter::once(&main)) {
-        if let Some(w) = app.get_webview_window(label) {
+        if let Some(w) = app.get_webview(label) {
             w.reload().map_err(|e| e.to_string())?;
         }
     }
@@ -2370,7 +2378,7 @@ fn reload_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<
 /// async: 디스크 쓰기(set)와 같은 이유로 메인 스레드를 피한다 (get 은 짧지만 짝을 맞춘다)
 #[tauri::command]
 async fn get_workspace_state(
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<Option<serde_json::Value>, String> {
@@ -2417,7 +2425,7 @@ async fn get_workspace_state(
 /// async: 변경마다 state.json 을 쓰므로 메인(UI) 스레드에서 디스크를 기다리지 않는다
 #[tauri::command]
 async fn set_workspace_state(
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     id: String,
     snapshot: serde_json::Value,
@@ -2436,7 +2444,7 @@ async fn set_workspace_state(
 /// 창 label 로 찾는다 — 새로 만든 서브 창(새 label)은 없음(null)이고 핸드오프가 채운다. 비우지 않는다
 #[tauri::command]
 async fn get_workspace_sub_state(
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     id: String,
 ) -> Result<Option<serde_json::Value>, String> {
@@ -2465,7 +2473,7 @@ async fn get_workspace_sub_state(
 /// 이탈). 원본 세션이 주인(primary_root)이어야 한다
 #[tauri::command]
 async fn set_workspace_sub_state(
-    window: tauri::WebviewWindow,
+    window: tauri::Window,
     state: tauri::State<'_, AppState>,
     id: String,
     snapshot: Option<serde_json::Value>,
@@ -2548,7 +2556,7 @@ fn normalize_pinned(groups: Vec<PinGroup>) -> Vec<PinGroup> {
 /// 소실된 root 도 건너뛰고, 열 것이 하나도 없으면 에러로 알린다.
 /// WHY: async — 창을 만드는 커맨드는 메인 스레드에서 돌면 Windows 에서 교착한다 (build_window 참조)
 #[tauri::command]
-async fn open_group(app: tauri::AppHandle, window: tauri::WebviewWindow, roots: Vec<String>) -> Result<(), String> {
+async fn open_group(app: tauri::AppHandle, window: tauri::Window, roots: Vec<String>) -> Result<(), String> {
     let state = app.state::<AppState>();
     open_group_in(&app, &state, window.label(), &roots)?;
     emit_sessions(&app, &state);
@@ -2562,7 +2570,7 @@ async fn open_group(app: tauri::AppHandle, window: tauri::WebviewWindow, roots: 
 /// 데스크톱으로 옮긴다 — 재사용한 이 창도 옮긴다. 사용자를 전환시키지는 않는다(창만 각자 자리로).
 /// 그룹 하나의 실패(전부 열려 있음·소실)는 로그만 남기고 다음으로 — 하나도 못 열었을 때만 Err
 #[tauri::command]
-async fn open_groups(app: tauri::AppHandle, window: tauri::WebviewWindow, groups: Vec<GroupSpec>) -> Result<(), String> {
+async fn open_groups(app: tauri::AppHandle, window: tauri::Window, groups: Vec<GroupSpec>) -> Result<(), String> {
     let state = app.state::<AppState>();
     let from = window.label().to_string();
     let mut opened = 0usize;
@@ -2573,7 +2581,7 @@ async fn open_groups(app: tauri::AppHandle, window: tauri::WebviewWindow, groups
                 opened += 1;
                 #[cfg(windows)]
                 if let Some(n) = g.desktop {
-                    if let Some(w) = app.get_webview_window(&label) {
+                    if let Some(w) = app.get_window(&label) {
                         vdesk::place(&w, n);
                     }
                 }
@@ -2720,7 +2728,7 @@ mod vdesk {
     }
 
     /// 창을 n 번(1부터) 가상 데스크톱으로 옮긴다. 그 순번의 데스크톱이 없으면 현재 데스크톱에 남기고 로그만
-    pub fn place(window: &tauri::WebviewWindow, n: u32) {
+    pub fn place(window: &tauri::Window, n: u32) {
         let Ok(hwnd) = window.hwnd() else { return };
         let hwnd = hwnd.0 as isize;
         let label = window.label().to_string();
@@ -2736,9 +2744,9 @@ mod vdesk {
     /// 새 창을 출처 창과 같은 가상 데스크톱으로 — 분리 창(detach_session·detach_tabs)이 출처를 따라간다.
     /// OS 기본도 "보고 있는 데스크톱에 생성" 이라 대개 이미 같지만 명시적으로 맞춘다. 출처가 어느
     /// 데스크톱에도 없으면(GUID 0) 그대로 둔다
-    pub fn follow(app: &tauri::AppHandle, from: &str, window: &tauri::WebviewWindow) {
+    pub fn follow(app: &tauri::AppHandle, from: &str, window: &tauri::Window) {
         use tauri::Manager;
-        let Some(src) = app.get_webview_window(from).and_then(|w| w.hwnd().ok()) else { return };
+        let Some(src) = app.get_window(from).and_then(|w| w.hwnd().ok()) else { return };
         let Ok(dst) = window.hwnd() else { return };
         let (src, dst) = (src.0 as isize, dst.0 as isize);
         let label = window.label().to_string();
@@ -2962,6 +2970,8 @@ fn main() {
         // WHY: single-instance 는 맨 먼저 등록 — 두 번째 실행이 다른 초기화를 밟기 전에
         //      argv·cwd 를 첫 프로세스로 넘기고 즉시 종료해야 한다 (공식 권고).
         .plugin(tauri_plugin_single_instance::init(open_second_instance))
+        // 미리보기 → 앱 통로 (ticket browser-tab-full) — 인라인 플러그인이라 앱 커맨드는 ACL 밖에 그대로 둔다
+        .plugin(preview::plugin())
         .invoke_handler(tauri::generate_handler![
             open_folder,
             open_folder_path,
@@ -3029,7 +3039,19 @@ fn main() {
             notify_win::notify_window_drag_move,
             notify_win::notify_window_drag_end,
             notify_win::notify_window_fit,
-            notify_win::notify_window_go
+            notify_win::notify_window_go,
+            #[cfg(desktop)]
+            preview::preview_open,
+            #[cfg(desktop)]
+            preview::preview_bounds,
+            #[cfg(desktop)]
+            preview::preview_nav,
+            #[cfg(desktop)]
+            preview::preview_close,
+            #[cfg(desktop)]
+            preview::preview_capture,
+            #[cfg(desktop)]
+            preview::preview_clip
         ])
         // 창 닫힘(X·close_if_empty) = 그 창의 세션만 정리 (메인 창이면 서브 창도 함께 닫는다)
         .on_window_event(|window, event| {

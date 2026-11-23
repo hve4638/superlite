@@ -516,7 +516,7 @@ async function askDelete(name: string): Promise<void> {
       </div>
     </div>
     <Teleport to="body">
-      <div v-if="hover" class="deck-pop" :style="{ left: `${hover.x}px`, top: `${hover.y}px` }">
+      <div v-if="hover" class="deck-pop" data-overlay :style="{ left: `${hover.x}px`, top: `${hover.y}px` }">
         <div class="pop-title" :class="{ 'close-requested': deckCloseRequested(hover.row) }">{{ labelOf(hover.row) }}</div>
         <template v-for="(line, i) in linesOf(hover.row)" :key="i">
           <div v-if="line.kind === 'group'" class="pop-group">{{ line.name }}</div>

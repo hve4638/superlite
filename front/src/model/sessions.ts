@@ -1074,7 +1074,7 @@ function openHere(ctx: SessionCtx, req: OpenRequest): unknown {
       case 'diff': return req.against !== undefined ? e.openCompare(req.against, req.path) : e.openDiff(req.path, { deleted: req.deleted, commit: req.commit, from: req.from });
       case 'url': return e.openUrl(req.url, { proxy: req.proxy, app: req.app });
       case 'folder': return e.openFolderTab(req.path);
-      case 'settings': return e.openSettings();
+      case 'settings': return e.openSettings(req.page);
     }
   } finally {
     receivingOpen = false;

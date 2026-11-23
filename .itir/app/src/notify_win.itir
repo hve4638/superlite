@@ -1,4 +1,4 @@
-role: 항상 위 알림 창 (ticket topmost-notify-window, 조사 docs/report/topmost-notify-window-research.md) — 앱 전체에 하나인 창(label notify, front notify.html): 장식 없음·투명·항상 위·작업 표시줄 밖·활성화하지 않음(focused·focusable false), Windows 그림자와 창 효과는 끈다(그림자는 보이지 않는 테두리로 흰 띠, Acrylic 은 비활성 창에서 단색 — 실기 2026-11-18). 본 창과 같은 browser_args() 를 반드시 준다(다르면 WebView2 환경 생성이 조용히 실패). 보이기·숨기기는 SW_SHOWNOACTIVATE·SW_HIDE. 클릭 때 WebView2 가 포커스를 가져가는 것은 막을 수 없어, 알림 창이 앞 창이 되면 SetWinEventHook(EVENT_SYSTEM_FOREGROUND) 로 알아채 마우스 단추를 모두 뗀 뒤 원래 앞 창으로 되돌린다. 우클릭은 Win32 TrackPopupMenu 의 "숨기기"(메뉴 동안 잠시 앞으로, 닫히면 되돌림). 자리는 state.json 의 notifyWindow(물리 px 사각형 x·y·width·height) — 끌기 끝·크기 맞춤 때 쓰고, 다시 만들 때 사각형 가운데가 어느 모니터 작업 영역에도 없으면 주 모니터 오른쪽 아래. 세션·포커스 순서·창 목록(list_windows)에서 빠지고, 마지막 본 창이 닫히면 같이 닫힌다(close_if_alone)
+role: 항상 위 알림 창 (ticket topmost-notify-window, 조사 docs/report/topmost-notify-window-research.md) — 앱 전체에 하나인 창(label notify, front notify.html): 장식 없음·투명·항상 위·작업 표시줄 밖·활성화하지 않음(focused·focusable false), Windows 그림자와 창 효과는 끈다(그림자는 보이지 않는 테두리로 흰 띠, Acrylic 은 비활성 창에서 단색 — 실기 2026-11-18). 본 창과 같은 browser_args() 를 반드시 준다(다르면 WebView2 환경 생성이 조용히 실패). 보이기·숨기기는 SW_SHOWNOACTIVATE·SW_HIDE. 클릭 때 WebView2 가 포커스를 가져가는 것은 막을 수 없어, 알림 창이 앞 창이 되면 SetWinEventHook(EVENT_SYSTEM_FOREGROUND) 로 알아채 마우스 단추를 모두 뗀 뒤 원래 앞 창으로 되돌린다. 우클릭은 Win32 TrackPopupMenu 의 "숨기기"(메뉴 동안 잠시 앞으로, 닫히면 되돌림). 자리는 state.json 의 notifyWindow(물리 px 사각형 x·y·width·height) — 끌기 끝·크기 맞춤 때 쓰고, 다시 만들 때 사각형 가운데가 어느 모니터 작업 영역에도 없으면 주 모니터 오른쪽 아래. 창은 늘 작업 영역 안에 둔다(clamp_into — 처음 띄울 때·끌기를 놓을 때·크기 맞춤 때, 끄는 동안은 붙잡지 않는다 — 위아래 모니터 사이를 넘을 때 작업 표시줄에서 걸렸다, 사용자 2026-11-22). 작업 표시줄도 항상 위 창이라 겹친 부분은 작업 표시줄이 앞으로 오면 가려지기 때문이다 (ticket notify-box-taskbar-hide-sync, 사용자 결정 2026-11-22: 작업 표시줄 위로 올리기는 하지 않는다). 세션·포커스 순서·창 목록(list_windows)에서 빠지고, 마지막 본 창이 닫히면 같이 닫힌다(close_if_alone)
 
 export val LABEL
 export type NotifyRect
@@ -15,16 +15,16 @@ export fn notify_window_drag_start() {
   role: Tauri command — 직접 끌기 시작. 커서가 잡은 자리를 창 크기에 대한 비율로 기억한다(배율이 다른 모니터로 넘어가도 잡은 자리가 지켜진다)
 }
 export fn notify_window_drag_move() {
-  role: Tauri command — 실제 커서 자리(cursor_position, 물리 px)에서 잡은 비율만큼 뺀 곳으로 창을 옮긴다
+  role: Tauri command — 실제 커서 자리(cursor_position, 물리 px)에서 잡은 비율만큼 뺀 곳으로 창을 옮긴다. 작업 영역에 붙잡지 않는다
 }
 export fn notify_window_drag_end() {
-  role: Tauri command — 끌기 끝, 자리를 state.json 에
+  role: Tauri command — 끌기 끝. 상자 가운데가 있는 모니터(가운데가 화면 밖이면 커서가 있는 모니터)의 작업 영역 안으로 옮기고 자리를 state.json 에
 }
 export fn notify_window_menu() {
-  role: Tauri command — 우클릭 "숨기기" 메뉴 (메인 스레드에서 TrackPopupMenu)
+  role: Tauri command — 우클릭 "숨기기" 메뉴 (메인 스레드에서 TrackPopupMenu). 숨기면 본 창마다 notify-window-hidden 을 보낸다 — 본 창이 종 뷰 "Show the notification box" 설정을 끈다 (ticket notify-box-taskbar-hide-sync)
 }
 export fn notify_window_fit(width, height) {
-  role: Tauri command — 내용 크기(논리 px)에 창을 맞춘다. 화면 아래쪽 절반이면 아래 끝을, 오른쪽 절반이면 오른쪽 끝을 고정하고, 바뀌었으면 자리를 state.json 에
+  role: Tauri command — 내용 크기(논리 px)에 창을 맞춘다. 화면 아래쪽 절반이면 아래 끝을, 오른쪽 절반이면 오른쪽 끝을 고정하고, 작업 영역 안으로 옮긴 뒤, 바뀌었으면 자리를 state.json 에
 }
 export fn notify_window_go(label) {
   role: Tauri command — 가기: 출처 창을 최소화 해제 후 앞으로 (포커스를 옮긴다)

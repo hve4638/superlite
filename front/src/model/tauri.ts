@@ -19,6 +19,8 @@ type TauriWindow = {
   onResized(handler: () => void): Promise<() => void>;
   setFocus(): Promise<void>;
   setAlwaysOnTop(on: boolean): Promise<void>;
+  /** 1 Critical · 2 Informational — 작업 표시줄 아이콘 깜빡이기 (capability core:window:allow-request-user-attention) */
+  requestUserAttention(type: 1 | 2 | null): Promise<void>;
 };
 
 export type Tauri = {

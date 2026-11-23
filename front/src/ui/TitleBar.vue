@@ -357,7 +357,7 @@ function onTitleBarDown(e: MouseEvent): void {
           </div>
         </StripScroll>
         <Teleport to="body">
-          <div v-if="hover && hoverCard" class="session-hovercard" :style="{ left: `${hover.left}px`, top: `${hover.top}px` }">
+          <div v-if="hover && hoverCard" class="session-hovercard" data-overlay :style="{ left: `${hover.left}px`, top: `${hover.top}px` }">
             <div class="session-hovercard-title">{{ hoverCard.title }}</div>
             <div class="session-hovercard-detail">
               <span class="codicon" :class="hoverCard.icon" />

@@ -9,7 +9,9 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 superlite-backend = { path = "../backend/relay" }
 superlite-common = { path = "../backend/common" }
-tauri = { version = "2", features = [] }
+# unstable: 창 하나에 웹뷰 여럿 (URL 탭의 자식 웹뷰, ticket browser-tab-full) — 켜면 앱 창 웹뷰도 "창을 채우는 자식 웹뷰" 로 만들어진다.
+#           get_window·windows 도 이 feature 에서만 열린다. devtools: 미리보기 웹뷰의 open_devtools — 앱 창은 빌더에서 끈다
+tauri = { version = "2", features = ["unstable", "devtools"] }
 # 프로세스 1개 강제 — 두 번째 실행의 argv·cwd 를 첫 프로세스에 전달하고 종료
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["rt-multi-thread"] }

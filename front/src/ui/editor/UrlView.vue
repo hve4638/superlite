@@ -13,6 +13,11 @@
 // (VS Code Simple Browser 와 같은 제약, 실제 추적은 browser-tab-full 의 자식 웹뷰). 새로고침·외부 열기도
 // 입력한 URL 기준. 뒤로/앞으로는 부모 history 를 움직이되 urlNav 장부로 앱 페이지를 떠나지 않게 한다.
 //
+// 자식 웹뷰 (ticket browser-tab-full, 실험 설정 experimental.nativeBrowserTab — 데스크톱 앱만): iframe 대신 NativeFrame 이 진짜 브라우저
+// 웹뷰를 띄운다. 그때 주소칸은 페이지의 실제 주소(포워드 주소는 원래 주소로 되돌려), 탭 이름은 페이지 제목, 뒤로·앞으로·새로고침·멈춤은
+// 웹뷰에, DevTools 버튼, 주소칸 방문 기록(model/urlHistory). 새 창 요청은 같은 그룹의 새 URL 탭으로. 페이지가 처리하지 않은 앱 단축키는
+// 웹뷰가 넘겨 여기서 실행한다. 설정을 바꾸면 엔진이 곧바로 바뀐다(NativeFrame 마운트·언마운트).
+//
 // 데몬 위치 접속 토글 (ticket remote-port-forward): 원격 세션의 앱에서만 보인다. 켜면 relay 포워드(model/forward)를 열어
 // 프레임에는 http://127.0.0.1:N/… 을 넣고 주소칸은 원래 URL 을 유지한다 — 원격 터미널의 localhost·내부망 주소가 사용자 PC
 // 에서 안 닿는 문제의 해법. 수명은 이 탭이 쥔다 (끄거나 닫히면 close). 세션 재접속 뒤에는 relay 가 거둔 뒤라 다시 연다.
@@ -28,11 +33,15 @@ import { clearWebviewCache, openExternal } from '../../model/window';
 import { closeForward, forwardSupported, forwardTarget, forwardedUrl, openForward } from '../../model/forward';
 import { forwardMarked, forwardPortChanged, markExternalOpen } from '../../model/forwardMark';
 import { canGoBack, canGoForward, goBack, goForward, onFrameGone, onFrameLoad } from './urlNav';
+import NativeFrame from './NativeFrame.vue';
+import { nativeBrowserOn, type PreviewEvent } from './nativePreview';
+import { runKeybinding } from '../../model/commands';
+import { recordVisit, retitleVisit, searchVisits, type UrlVisit } from '../../model/urlHistory';
 
 const props = defineProps<{ groupId: number; tabId: string; url: string; proxy?: boolean }>();
 // 자기 세션 (ticket session-tab-editor-persist) — editors·포워드의 세션 id·연결 상태 모두 이 세션 것
 const session = useSessionScope().ctx;
-const { editors, navigateUrlTab, setUrlTabProxy } = session.editors;
+const { editors, navigateUrlTab, setUrlTabProxy, setUrlTabTitle, openUrl } = session.editors;
 // iframe 안의 클릭은 부모에 mousedown 이 오지 않아 그룹 활성화가 빠진다 — HtmlPreview 와 같은 window blur 트릭
 const emit = defineEmits<{ focus: [] }>();
 const frame = ref<HTMLIFrameElement | null>(null);
@@ -182,7 +191,10 @@ function submit(): void {
     return;
   }
   input.value = u;
-  if (u === props.url) void reload();
+  closeSuggest();
+  // 자식 웹뷰는 페이지 안에서 다른 곳으로 갔을 수 있다 — 같은 주소를 다시 쳐도 새로고침이 아니라 그 주소로 간다
+  if (u === props.url && native.value && nf.value !== null) nf.value.go(frameSrc.value);
+  else if (u === props.url) void reload();
   else navigateUrlTab(props.tabId, u);
 }
 /** hard(새로고침 아이콘 Ctrl+클릭)면 프레임을 다시 만들기 전에 웹뷰 캐시를 비운다 — cross-origin 프레임은
@@ -190,6 +202,13 @@ function submit(): void {
  *  비우기가 실패해도 새로고침 자체는 한다 — 사유만 알린다 */
 async function reload(hard = false): Promise<void> {
   if (src.value === '') return;
+  if (native.value) {
+    // 포워드를 다시 연 결과 주소가 바뀌었으면(ssh 가 죽어 새 포트) NativeFrame 이 새 주소로 간다 — 새로고침은 그대로일 때만
+    const before = frameSrc.value;
+    if (proxyOn.value && !fwdBusy.value) await (held !== null ? refreshForward() : syncForward());
+    if (frameSrc.value === before) nf.value?.nav(hard ? 'hardReload' : 'reload');
+    return;
+  }
   if (hard) await clearWebviewCache().catch((e: unknown) => notify('error', `Clearing cache failed: ${errText(e)}`));
   // 포워드를 다시 연다 — 죽었으면 새 포트를 받고, 앞서 실패했으면 다시 시도한다. 여는 중이면 그 결과를 기다리지 않는다
   if (proxyOn.value && !fwdBusy.value) await (held !== null ? refreshForward() : syncForward());
@@ -200,7 +219,7 @@ async function reload(hard = false): Promise<void> {
 }
 /** 외부 브라우저 — 토글이 작동 중이면 포워드 주소 (원래 주소는 사용자 PC 에서 안 닿는다). 포워드 주소로 열었으면 표시를 단다 */
 function external(): void {
-  openExternal(frameSrc.value !== '' ? frameSrc.value : props.url);
+  openExternal(native.value && current.value !== '' ? current.value : frameSrc.value !== '' ? frameSrc.value : props.url);
   markExternalOpen(props.tabId, proxyOn.value ? fwdPort.value : null);
 }
 function onLoad(): void {
@@ -246,6 +265,93 @@ watch(() => session.watch.connection.ok, (ok) => {
   }
 });
 
+// ---- 자식 웹뷰 (ticket browser-tab-full)
+const native = computed(nativeBrowserOn);
+const nf = ref<InstanceType<typeof NativeFrame> | null>(null);
+/** 페이지의 실제 주소 (웹뷰 기준 — 포워드면 127.0.0.1:N). '' = 아직 모름 */
+const current = ref('');
+const loading = ref(false);
+let title = '';
+/** 포워드 주소(127.0.0.1:로컬포트)를 원래 주소로 되돌린다 — 주소칸·기록·새 탭에는 세션 머신 기준 주소를 둔다 (그 주소로 Enter 하면
+ *  다시 포워드된다) */
+function logicalUrl(u: string): string {
+  if (fwdPort.value === null || src.value === '') return u;
+  try {
+    const a = new URL(u);
+    if (a.hostname !== '127.0.0.1' || a.port !== String(fwdPort.value)) return u;
+    const s = new URL(src.value);
+    a.protocol = s.protocol;
+    a.host = s.host;
+    return a.href;
+  } catch {
+    return u;
+  }
+}
+function showUrl(u: string): void {
+  current.value = u;
+  if (document.activeElement !== addr.value) input.value = logicalUrl(u);
+}
+function onNative(e: PreviewEvent): void {
+  switch (e.kind) {
+    case 'url':
+      showUrl(e.url);
+      break;
+    case 'load':
+      loading.value = e.loading;
+      showUrl(e.url);
+      if (!e.loading) recordVisit(logicalUrl(e.url), title);
+      break;
+    case 'title':
+      title = e.title;
+      setUrlTabTitle(props.tabId, e.title);
+      if (current.value !== '') retitleVisit(logicalUrl(current.value), e.title);
+      break;
+    case 'newTab':
+      openUrl(logicalUrl(e.url), { proxy: props.proxy });
+      break;
+    case 'key':
+      emit('focus');
+      runKeybinding(e.key);
+      break;
+    case 'focus':
+      emit('focus');
+      break;
+  }
+}
+// 엔진이 바뀌거나 주소가 처음부터 다시 열리면 이전 페이지 상태를 걷는다
+watch([native, frameSrc], () => {
+  current.value = '';
+  loading.value = false;
+  title = '';
+});
+
+// 주소칸 방문 기록 목록 — 자식 웹뷰 탭만. 입력할 때 뜨고, 위·아래로 고르고 Enter 로 연다
+const suggest = ref<UrlVisit[]>([]);
+const pick = ref(-1);
+function onAddrInput(): void {
+  if (!native.value) return;
+  suggest.value = searchVisits(input.value).filter((v) => v.url !== input.value);
+  pick.value = -1;
+}
+function closeSuggest(): void {
+  suggest.value = [];
+  pick.value = -1;
+}
+function onAddrKey(e: KeyboardEvent): void {
+  if (suggest.value.length === 0) return;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const n = suggest.value.length;
+    pick.value = e.key === 'ArrowDown' ? (pick.value + 1) % n : (pick.value - 1 + n) % n;
+    input.value = suggest.value[pick.value].url;
+  }
+}
+function choose(v: UrlVisit): void {
+  input.value = v.url;
+  closeSuggest();
+  submit();
+}
+
 // 포커스 요청 소비 — 빈 탭은 주소칸으로. 페이지가 있으면 프레임에 주지 않는다 (프레임이 포커스를 가지면
 // 앱 단축키가 안 먹어 탭바 클릭으로 돌아올 길이 막힌다) — 요청만 지운다
 const isActiveTab = () => {
@@ -281,31 +387,64 @@ onBeforeUnmount(() => {
 <template>
   <div class="url-view">
     <div class="bar">
-      <span class="nav codicon codicon-arrow-left" :class="{ disabled: !canGoBack(tabId) }" title="Back" @click="goBack(tabId)" />
-      <span class="nav codicon codicon-arrow-right" :class="{ disabled: !canGoForward(tabId) }" title="Forward" @click="goForward(tabId)" />
+      <template v-if="native">
+        <span class="nav codicon codicon-arrow-left" :class="{ disabled: src === '' }" title="Back" @click="nf?.nav('back')" />
+        <span class="nav codicon codicon-arrow-right" :class="{ disabled: src === '' }" title="Forward" @click="nf?.nav('forward')" />
+        <span v-if="loading" class="nav codicon codicon-close" title="Stop" @click="nf?.nav('stop')" />
+      </template>
+      <template v-else>
+        <span class="nav codicon codicon-arrow-left" :class="{ disabled: !canGoBack(tabId) }" title="Back" @click="goBack(tabId)" />
+        <span class="nav codicon codicon-arrow-right" :class="{ disabled: !canGoForward(tabId) }" title="Forward" @click="goForward(tabId)" />
+      </template>
       <span
+        v-if="!(native && loading)"
         class="nav codicon codicon-refresh"
         :class="{ disabled: src === '' }"
         title="Reload (Ctrl+Click to clear cache)"
         @click="void reload($event.ctrlKey)"
       />
-      <input
-        ref="addr"
-        v-model="input"
-        class="addr"
-        type="text"
-        spellcheck="false"
-        placeholder="http://localhost:5173/"
-        @keydown.enter.prevent="submit()"
-        @keydown.escape.prevent="input = url"
-        @focus="($event.target as HTMLInputElement).select()"
-      >
+      <div class="addr-box">
+        <input
+          ref="addr"
+          v-model="input"
+          class="addr"
+          type="text"
+          spellcheck="false"
+          placeholder="http://localhost:5173/"
+          @keydown.enter.prevent="submit()"
+          @keydown.escape.prevent="suggest.length > 0 ? closeSuggest() : (input = native && current !== '' ? logicalUrl(current) : url)"
+          @keydown="onAddrKey"
+          @input="onAddrInput()"
+          @focus="($event.target as HTMLInputElement).select(); onAddrInput()"
+          @blur="closeSuggest()"
+        >
+        <!-- 방문 기록 (자식 웹뷰 탭만). data-overlay: 미리보기 위에 겹치므로 그동안 미리보기를 가린다 -->
+        <div v-if="suggest.length > 0" class="suggest" data-overlay>
+          <div
+            v-for="(v, i) in suggest"
+            :key="v.url"
+            class="suggest-row"
+            :class="{ picked: i === pick }"
+            @mousedown.prevent="choose(v)"
+          >
+            <span class="suggest-title">{{ v.title || v.url }}</span>
+            <span class="suggest-url">{{ v.url }}</span>
+          </div>
+        </div>
+      </div>
       <span
         v-if="supported"
         class="nav codicon"
         :class="[fwdBusy ? 'codicon-loading codicon-modifier-spin' : 'codicon-remote', { active: proxy === true, disabled: src !== '' && forwardTarget(src) === null }]"
         :title="proxyTitle"
         @click="setUrlTabProxy(tabId, proxy !== true)"
+      />
+      <span
+        v-if="native"
+        class="nav codicon codicon-tools"
+        :class="{ disabled: frameSrc === '' }"
+        title="DevTools"
+        @click="nf?.nav('devtools')"
       />
       <span
         class="nav codicon codicon-link-external"
@@ -315,6 +454,7 @@ onBeforeUnmount(() => {
       />
     </div>
     <div v-if="error !== ''" class="blocked">{{ error }}</div>
+    <NativeFrame v-else-if="native && frameSrc !== ''" ref="nf" :url="frameSrc" @event="onNative" @error="(m) => (error = m)" />
     <iframe
       v-else-if="frameSrc !== ''"
       ref="frame"
@@ -370,10 +510,52 @@ onBeforeUnmount(() => {
 .nav.fwd-external {
   color: var(--sl-forward-external);
 }
-.addr {
+.addr-box {
   flex: 1;
   min-width: 0;
   margin: 0 6px;
+  position: relative;
+  display: flex;
+}
+.suggest {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  z-index: 20;
+  margin-top: 2px;
+  padding: 2px 0;
+  background: var(--vscode-quickInput-background, var(--vscode-editorWidget-background));
+  border: 1px solid var(--vscode-widget-border, var(--vscode-editorGroup-border));
+  box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
+}
+.suggest-row {
+  display: flex;
+  gap: 8px;
+  padding: 2px 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.suggest-row:hover,
+.suggest-row.picked {
+  background: var(--vscode-list-hoverBackground);
+}
+.suggest-title {
+  flex-shrink: 0;
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.suggest-url {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--vscode-descriptionForeground);
+}
+.addr {
+  flex: 1;
+  min-width: 0;
   height: 22px;
   padding: 0 6px;
   border: 1px solid var(--vscode-input-border);
