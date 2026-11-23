@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted } from 'vue';
-import { activeRepo, CHANGE_COLOR, CHANGE_LETTER, commit, refreshScm, scm, selectRepo, stage, unstage, type ScmChange } from '../../model/scm';
+import { activeRepo, CHANGE_COLOR, CHANGE_LETTER, changeDiffOpts, commit, refreshScm, scm, selectRepo, stage, unstage, type ScmChange } from '../../model/scm';
 import FileIcon from '../widgets/FileIcon.vue';
 import { openDiff, openFile } from '../../model/editors';
 import { goTo } from './nav';
@@ -17,7 +17,7 @@ const canCommit = computed(() => !!repo.value && staged.value.length > 0 && repo
 async function open(c: ScmChange): Promise<void> {
   if (c.kind === 'untracked' || c.kind === 'added') {
     if (!(await openFile(c.path, { focus: false }))) return;
-  } else await openDiff(c.path, { deleted: c.kind === 'deleted' });
+  } else await openDiff(c.path, changeDiffOpts(c));
   goTo('editor');
 }
 </script>

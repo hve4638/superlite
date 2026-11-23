@@ -21,7 +21,7 @@ onMounted(async () => {
   if (!host.value) return;
   try {
     // 모바일 셸은 활성 세션 하나만 그린다. 비교 탭(데스크톱 탐색기가 연 것)은 왼쪽 파일 문서
-    const original = props.tab.against !== undefined ? modelFor(ctx(), props.tab.against) : await originalModelFor(ctx(), props.tab.path);
+    const original = props.tab.against !== undefined ? modelFor(ctx(), props.tab.against) : await originalModelFor(ctx(), props.tab.from ?? props.tab.path);
     if (!host.value) return;
     if (props.tab.deleted) {
       code = monaco.editor.create(host.value, { ...OPTS, model: original });

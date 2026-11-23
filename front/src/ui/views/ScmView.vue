@@ -323,7 +323,7 @@ onMounted(() => {
               :key="'s:' + c.path"
               class="resource-row"
               :class="{ selected: selected.has(keyOf(c)) }"
-              :title="c.path"
+              :title="c.from ? `${c.from} → ${c.rel}` : c.path"
               @click="onRowClick(c, $event)"
             >
               <FileIcon :name="c.name" />
@@ -354,7 +354,7 @@ onMounted(() => {
             :key="'u:' + c.path"
             class="resource-row"
             :class="{ selected: selected.has(keyOf(c)) }"
-            :title="c.path"
+            :title="c.from ? `${c.from} → ${c.rel}` : c.path"
             @click="onRowClick(c, $event)"
           >
             <FileIcon :name="c.name" />

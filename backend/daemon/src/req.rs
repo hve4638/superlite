@@ -559,7 +559,7 @@ pub(crate) async fn handle_req(method: &str, p: &Value, root: &Path) -> Result<V
             }
         }
         // 커밋의 변경 파일 목록 (와이어 v20) — 첫 부모 대비 (병합 커밋은 -m --first-parent 로 첫 부모
-        // 한쪽만, 루트 커밋은 --root 로 전부 added). 이름 변경(R)은 modified + from, 복사(C)는 added
+        // 한쪽만, 루트 커밋은 --root 로 전부 added). 이름 변경(R)은 renamed + from (와이어 v58), 복사(C)는 added
         "gitCommitFiles" => {
             let hash = p["hash"].as_str().ok_or("hash 필요")?;
             if hash.is_empty() || !hash.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -762,7 +762,7 @@ pub(crate) fn parse_commit_files(out: &str) -> Value {
             'A' => ("added", None, path),
             'D' => ("deleted", None, path),
             // R·C 는 옛 경로 다음에 새 경로 — 복사는 옛 파일이 남으므로 added
-            'R' => ("modified", Some(path), f.next().unwrap_or("")),
+            'R' => ("renamed", Some(path), f.next().unwrap_or("")),
             'C' => ("added", None, f.next().unwrap_or("")),
             _ => ("modified", None, path),
         };
@@ -819,22 +819,26 @@ pub(crate) fn parse_git_status(out: &str) -> Value {
         } else if entry.starts_with("1 ") || entry.starts_with("2 ") {
             // XY: X 는 인덱스(staged) 쪽, Y 는 워킹트리(unstaged) 쪽 — 둘 다 있으면 두 항목
             let xy = entry[2..4].as_bytes();
-            // porcelain v2: '1' 은 9번째 필드부터 경로, '2'(rename) 는 score 가 껴서 10번째.
-            // -z 의 rename 은 원경로가 다음 NUL 토큰으로 이어진다 — 새 경로만 취하고 소비한다.
+            // porcelain v2: '1' 은 9번째 필드부터 경로, '2'(rename/copy) 는 score 가 껴서 10번째.
+            // -z 의 rename/copy 는 원경로가 다음 NUL 토큰으로 이어진다
             let n = if entry.starts_with("1 ") { 9 } else { 10 };
             let path = entry.splitn(n, ' ').nth(n - 1).unwrap_or("").to_string();
-            if entry.starts_with("2 ") {
-                entries.next();
-            }
+            let orig = if entry.starts_with("2 ") { entries.next() } else { None };
+            // 이름 변경의 옛 경로 (와이어 v58) — 그 항목의 양쪽 줄에 싣는다. 워킹트리 줄(RM 의 M)도 HEAD 에는
+            // 옛 경로로 있어 diff original 을 거기서 읽는다. 복사는 원본이 남으므로 싣지 않는다
+            let from = orig.filter(|_| xy.contains(&b'R'));
             for (i, staged) in [(0usize, true), (1, false)] {
                 let kind = match xy[i] {
                     b'.' => continue,
-                    // rename/copy 는 인덱스에만 생긴다 — 새 경로가 added 로 보이는 것이 자연스럽다
-                    b'A' | b'R' | b'C' => "added",
+                    b'R' => "renamed",
+                    // 복사는 원본이 남으므로 새 경로만 added (커밋 목록과 같다)
+                    b'A' | b'C' => "added",
                     b'D' => "deleted",
                     _ => "modified",
                 };
-                changes.push(json!({"path": path, "kind": kind, "staged": staged}));
+                let mut item = json!({"path": path, "kind": kind, "staged": staged});
+                if let Some(from) = from { item["from"] = json!(from); }
+                changes.push(item);
             }
         }
     }
@@ -1124,5 +1128,34 @@ fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
         Ok(r) if r.starts_with(root) => Ok(joined),
         Ok(_) => Err(format!("경로 이탈: {rel}")),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_rename_keeps_old_path() {
+        let out = "# branch.head main\0\
+2 RM N... 100644 100644 100644 aaa aaa R100 new name.txt\0old.txt\0\
+2 C. N... 100644 100644 100644 bbb bbb C100 copy.txt\0src.txt\0\
+1 .M N... 100644 100644 100644 ccc ccc plain.txt\0";
+        let v = parse_git_status(out);
+        assert_eq!(v["changes"], json!([
+            {"path": "new name.txt", "kind": "renamed", "staged": true, "from": "old.txt"},
+            {"path": "new name.txt", "kind": "modified", "staged": false, "from": "old.txt"},
+            {"path": "copy.txt", "kind": "added", "staged": true},
+            {"path": "plain.txt", "kind": "modified", "staged": false},
+        ]));
+    }
+
+    #[test]
+    fn commit_files_rename_is_renamed() {
+        let v = parse_commit_files("R100\0old.txt\0new.txt\0M\0a.txt\0");
+        assert_eq!(v, json!([
+            {"path": "new.txt", "kind": "renamed", "from": "old.txt"},
+            {"path": "a.txt", "kind": "modified"},
+        ]));
     }
 }

@@ -235,8 +235,10 @@ async function sync() {
   } else {
     const ed = ensureDiffEditor();
     const against = tab.kind === 'diff' ? tab.against : undefined;
+    // 이름 변경(from)은 HEAD 에 옛 경로로 있다
+    const from = tab.kind === 'diff' ? tab.from : undefined;
     const modified = modelFor(ctx, tab.path);
-    const original = against !== undefined ? modelFor(ctx, against) : await originalModelFor(ctx, tab.path);
+    const original = against !== undefined ? modelFor(ctx, against) : await originalModelFor(ctx, from ?? tab.path);
     if (active.value?.id !== tab.id) return; // WHY: await 사이에 탭이 바뀌었을 수 있다
     // 커밋 diff 탭에서 돌아오는 경우. 비교 탭은 양쪽 다 워킹트리 문서라 original 도 편집된다
     ed.updateOptions({ readOnly: false, originalEditable: against !== undefined, ...revertOpt(against !== undefined) });

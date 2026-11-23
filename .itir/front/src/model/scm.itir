@@ -36,7 +36,10 @@ export fn selectRepo(path) {
   role: 리포지토리 목록 클릭의 명시적 선택. 활성 편집기 파일이 바뀌면 그 파일의 저장소가 자동 선택된다 (VS Code 자동 모드, createScm 안의 watch)
 }
 export fn openChange(change) {
-  role: 변경 클릭 — untracked/added 는 파일로, 삭제는 HEAD 내용 읽기 전용 보기, 나머지는 diff 로 연다
+  role: 변경 클릭 — untracked/added 는 파일로, 삭제는 HEAD 내용 읽기 전용 보기, 나머지는 diff 로 연다 (changeDiffOpts — 이름 변경은 original 을 옛 경로 from 에서)
+}
+export fn changeDiffOpts(change) {
+  role: 변경 항목의 openDiff 옵션 {deleted, from(워크스페이스 경로)} — 모바일 Git 탭도 쓴다
 }
 export fn openChangeFile(change) {
   role: 행의 Open File 액션 — diff 가 아니라 파일 자체를 연다
@@ -54,7 +57,7 @@ export fn commit(repo) {
   role: 저장소의 staged 항목만 커밋 — staged 가 없으면 no-op (ScmView 가 버튼·Ctrl+Enter 를 비활성화). 후 상태 재조회, 실패는 notify
 }
 export fn stage(changes?) {
-  role: 파일별(인자) 또는 전 저장소 unstaged 전체 스테이징 — 저장소별로 묶어 호출 — 실패 notify 후 재조회
+  role: 파일별(인자) 또는 전 저장소 unstaged 전체 스테이징 — 저장소별로 묶어 호출 — 실패 notify 후 재조회. renamed 줄은 옛 경로(from)도 넘긴다 (unstage 도 같다 — 새 경로만 내리면 옛 경로 삭제가 staged 에 남는다)
 }
 export fn unstage(changes?) {
   role: 파일별(인자) 또는 전 저장소 staged 전체 — 저장소별로 묶어 호출 언스테이징

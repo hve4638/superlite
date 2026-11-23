@@ -42,19 +42,24 @@ export interface FileSearchResult {
   matches: SearchMatch[];
 }
 
-export type GitChangeKind = 'modified' | 'untracked' | 'deleted' | 'added';
+/** renamed 는 와이어 v58 — 이름 변경(인덱스 R). 복사(C)는 added */
+export type GitChangeKind = 'modified' | 'untracked' | 'deleted' | 'added' | 'renamed';
 
 export interface GitChange {
   path: string;
   kind: GitChangeKind;
   /** true 면 인덱스(staged) 쪽 변경. 한 파일이 staged·unstaged 양쪽에 있으면 항목이 둘이다 */
   staged: boolean;
+  /** 이름 변경의 옛 경로 (와이어 v58) — HEAD 시점 경로라 diff original 을 여기서 읽는다. renamed 줄과 같은
+   *  항목의 워킹트리 줄(이름 변경 + 내용 수정의 modified)에 실린다 */
+  from?: string;
 }
 
 /** 커밋 하나의 변경 파일 (와이어 v20) — 첫 부모 대비 */
 export interface GitCommitFile {
   path: string;
-  kind: 'modified' | 'added' | 'deleted';
+  /** renamed 는 와이어 v58 (종전엔 modified + from) */
+  kind: 'modified' | 'added' | 'deleted' | 'renamed';
   /** 이름 변경이면 부모 시점의 옛 경로 (diff original 쪽은 이 경로로 읽는다) */
   from?: string;
 }

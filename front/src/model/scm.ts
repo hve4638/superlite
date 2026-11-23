@@ -17,6 +17,8 @@ export interface ScmChange {
   dir: string;
   kind: GitChangeKind;
   staged: boolean;
+  /** 이름 변경의 옛 경로 (저장소 상대, GitChange.from) — diff original 의 경로, renamed 줄의 stage·unstage 가 함께 넘긴다 */
+  from?: string;
 }
 
 /** 저장소 하나의 SCM 상태 — 루트('')·하위·중첩 저장소가 각각 하나씩 */
@@ -148,6 +150,7 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
         dir: slash === -1 ? '' : trimmed.slice(0, slash),
         kind: c.kind,
         staged: c.staged,
+        from: c.from,
       };
     });
     // 로그는 커밋·체크아웃·외부 git 조작으로 head 가 움직였을 때만 — 파일 저장마다 받지 않는다
@@ -209,13 +212,19 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
     });
   }
 
-  /** 변경 파일 클릭 → diff (untracked 는 diff 대상이 없으므로 파일로, 삭제는 HEAD 내용 읽기 전용 보기 — openDiff deleted) */
+  /** 변경 파일 클릭 → diff (untracked 는 diff 대상이 없으므로 파일로, 삭제는 HEAD 내용 읽기 전용 보기 — openDiff deleted).
+   *  이름 변경은 original 을 옛 경로(from)에서 읽는다 */
   async function openChange(change: ScmChange): Promise<void> {
     if (change.kind === 'untracked' || change.kind === 'added') {
       await openFile(change.path, { preview: true });
     } else {
-      await openDiff(change.path, { deleted: change.kind === 'deleted' });
+      await openDiff(change.path, changeDiffOpts(change));
     }
+  }
+
+  /** 변경 항목의 diff 탭 옵션 — 모바일 Git 탭도 같은 것을 쓴다 */
+  function changeDiffOpts(change: ScmChange): { deleted: boolean; from?: string } {
+    return { deleted: change.kind === 'deleted', from: change.from && wsPath(change.repo, change.from) };
   }
 
   /** 행의 "Open File" 액션 — diff 가 아니라 파일 자체를 연다 (VS Code 동일) */
@@ -279,14 +288,20 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
 
   const rels = (changes: ScmChange[]): string[] => changes.map((c) => c.rel);
 
+  /** stage·unstage 의 경로 — renamed 줄은 옛 경로도 넘겨 이름 변경을 통째로 옮긴다 (새 경로만 내리면 옛 경로
+   *  삭제가 staged 에 남는다). 같은 항목의 워킹트리 줄은 옛 경로를 넘기지 않는다 — 인덱스·워킹트리 어디에도
+   *  없어 git add 가 pathspec 오류를 낸다 */
+  const opRels = (changes: ScmChange[]): string[] =>
+    changes.flatMap((c) => (c.kind === 'renamed' && c.from ? [c.rel, c.from] : [c.rel]));
+
   /** 인자 없으면 전 저장소 unstaged 전체 */
   function stage(changes = scm.changes.filter((c) => !c.staged)): Promise<void> {
-    return gitOp('stage', () => perRepo(changes, (repo, mine) => backend.gitStage(repo, rels(mine))));
+    return gitOp('stage', () => perRepo(changes, (repo, mine) => backend.gitStage(repo, opRels(mine))));
   }
 
   /** 인자 없으면 전 저장소 staged 전체 */
   function unstage(changes = scm.changes.filter((c) => c.staged)): Promise<void> {
-    return gitOp('unstage', () => perRepo(changes, (repo, mine) => backend.gitUnstage(repo, rels(mine))));
+    return gitOp('unstage', () => perRepo(changes, (repo, mine) => backend.gitUnstage(repo, opRels(mine))));
   }
 
   /** discard — 파괴적이라 확인을 거친다 (VS Code git 확장의 문구, untracked 는 파일 삭제라 DELETE 로 강조) */
@@ -349,13 +364,13 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
   }
 
   return {
-    scm, refreshScm, snapshot, restore, rescanRepos, noteDirEntries, repoOf, relPath, activeRepo, selectRepo, openChange, openChangeFile, commit,
+    scm, refreshScm, snapshot, restore, rescanRepos, noteDirEntries, repoOf, relPath, activeRepo, selectRepo, openChange, changeDiffOpts, openChangeFile, commit,
     commitFiles, openCommitFile, openCommitFileInTree, decorationFor, stage, unstage, requestDiscard, branches, checkout, sync,
   };
 }
 
 export const CHANGE_LETTER: Record<GitChangeKind, string> = {
-  modified: 'M', untracked: 'U', deleted: 'D', added: 'A',
+  modified: 'M', untracked: 'U', deleted: 'D', added: 'A', renamed: 'R',
 };
 
 /** explorer/scm 파일명 색상용 데코레이션 토큰 이름 */
@@ -364,6 +379,7 @@ export const CHANGE_COLOR: Record<GitChangeKind, string> = {
   untracked: '--vscode-gitDecoration-untrackedResourceForeground',
   deleted: '--vscode-gitDecoration-deletedResourceForeground',
   added: '--vscode-gitDecoration-addedResourceForeground',
+  renamed: '--vscode-gitDecoration-renamedResourceForeground',
 };
 
 // ---- 활성 세션 전달 shim
@@ -376,6 +392,7 @@ export const relPath = (repo: ScmRepo, path: string): string => ctx().scm.relPat
 export const activeRepo = (): ScmRepo | undefined => ctx().scm.activeRepo();
 export const selectRepo = (path: string): void => ctx().scm.selectRepo(path);
 export const openChange = (change: ScmChange): Promise<void> => ctx().scm.openChange(change);
+export const changeDiffOpts = (change: ScmChange): { deleted: boolean; from?: string } => ctx().scm.changeDiffOpts(change);
 export const openChangeFile = (change: ScmChange): Promise<void> => ctx().scm.openChangeFile(change);
 export const commit = (repo: ScmRepo): Promise<void> => ctx().scm.commit(repo);
 export const commitFiles = (repo: ScmRepo, hash: string): Promise<GitCommitFile[]> => ctx().scm.commitFiles(repo, hash);

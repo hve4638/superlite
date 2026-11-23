@@ -52,7 +52,7 @@ fn scan_repos(root) -> repos {
   role: 하위·중첩 저장소 탐색 — 루트 포함, dot 디렉토리·node_modules·bower_components 는 안 내려가고 저장소 안쪽은 계속 내려간다(중첩), 심링크 미추적. 블로킹 풀
 }
 fn git_status() {
-  role: porcelain v2 -z -uall(NUL 구분, untracked 는 파일 단위) 파싱 — 경로 quote 없음, XY 를 인덱스(X, staged)·워킹트리(Y, unstaged) 항목으로 분리(둘 다 있으면 항목 둘, rename/copy 는 added), rename 은 새 경로만(원경로 토큰 소비), branch.oid → head (unborn 은 빈 문자열), branch.ab → ahead (와이어 v39, 업스트림이 없으면 0)
+  role: porcelain v2 -z -uall(NUL 구분, untracked 는 파일 단위) 파싱 — 경로 quote 없음, XY 를 인덱스(X, staged)·워킹트리(Y, unstaged) 항목으로 분리(둘 다 있으면 항목 둘, rename 은 renamed·copy 는 added), rename 은 새 경로 + 옛 경로 from 을 그 항목의 양쪽 줄에 (와이어 v58 — 워킹트리 줄의 diff original 도 옛 경로), copy 는 원경로 토큰을 소비만, branch.oid → head (unborn 은 빈 문자열), branch.ab → ahead (와이어 v39, 업스트림이 없으면 0)
 }
 fn req_paths() {
   role: 경로 배열 파라미터 — 각 경로를 safe_join 으로 검증만 하고 git 에는 상대 경로 그대로
