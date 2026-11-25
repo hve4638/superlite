@@ -1,6 +1,6 @@
 # code-superlight
 
-이 repo 는 wtree 로 브랜치를 관리한다 (main ← feat/*·fix/*·refactor/*·docs/*·chore/*, squash 로만 합류 — dev 통합 라인은 2026-08-29 폐지). 브랜치 생성·merge·제거는 wtree 로만 하고, 관리 브랜치에 `git merge`/`git switch`/`git branch -d`/`git worktree` 를 직접 쓰지 않는다. 사용법은 `wtree llms.txt`.
+이 repo 의 브랜치는 main ← 층 브랜치 dev/<층> ← 작업 브랜치(feat/*·fix/*·refactor/*·docs/*·chore/*) 구조다. 브랜치를 만들고 합치고 지우는 방법은 ws 루트(code-superlight-ws) CLAUDE.md 의 "브랜치·워크트리 다루기" 를 따른다.
 
 이 개발 환경에서 동작 확인은 웹으로만 한다 — bin 백엔드(`superlite-backend` + front dist)를 띄워 브라우저로 확인한다. 앱 GUI 를 Xvfb 등으로 띄우지 않는다. Windows 검증은 빌드(build.sh)까지만 하고 사용자에게 알림을 준다.
 
