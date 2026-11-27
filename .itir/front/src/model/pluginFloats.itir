@@ -1,4 +1,5 @@
 import { PluginFloats, SharedState } from '../../../plugin-api'
+import { REFS_KEY } from './cardDrawer'
 import { machineOf, PluginRecord } from './plugin'
 import { locateCard, viewDef } from './pluginViews'
 

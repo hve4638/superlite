@@ -63,6 +63,8 @@ export type DownloadsTab
 // 플러그인 뷰 탭 (ticket plugin-views) — kind 'plugin' 하나로 {pluginId, viewId, state?, icon?, badge?}; 문서 없음(path ''), 복원 이력 없음, 창 이동은 탭만(문서 없음), 워크스페이스 저장에 state 그대로. Card 에도 든다
 export type PluginTab
 export type Tab
+// 연결 열기의 자리 (ticket card-link-drawer) — deck(휠 클릭)·window(그냥 클릭)·new(Ctrl+클릭), 규칙은 아래 openLinked 주석
+export type LinkMode
 export type EditorGroup
 export type OpenPriority
 export type OpenRequest
@@ -205,6 +207,7 @@ export fn insertTab(tab) {
 export fn openCardInDeck(card, deck?) {
   role: 덱에 카드 붙이기 (ticket plugin-views — views.open as:'card') — deck 은 덱 탭 id('deck:N') 또는 덱 이름(deckName). 같은 id 의 카드가 어느 덱에든 있으면 활성화만, 덱을 못 찾거나 없으면 그 카드로 새 덱 탭(openInNewDeck — openTerminalTab 과 공유)
 }
+// 연결된 card 로 열기 — createEditors 의 openLinked(parentTabId, from, what, mode) (활성 세션 shim 없음, cardDrawer.openLinkedFrom 이 세션 ctx 로 부른다). ticket card-link-drawer, 사용자 결정 2026-11-25(출처만 기억하는 관계)·27(자리 규칙) — what 은 file(+line)·url, 새 card 에 TabMeta.linkedFrom(부모의 서랍 id — 보존이면 보관소 id, 아니면 탭 id)·linkedName(연결한 때의 부모 이름)을 적는다. mode(LinkMode): deck 은 부모 바로 뒤(같은 부모에서 먼저 연 card 들 뒤)에 addCard. window 는 같은 부모에서 연 같은 대상이 있으면 그리로, 없으면 같은 부모의 연결 창(부모 탭이 아닌 그룹 탭 중 그 부모에 연결된 card 를 든 것) 가운데 마지막으로 본 것(이 창 메모리의 본 차례 seenAt, 없으면 그룹·탭 MRU)의 덱 끝, 그것도 없으면 openTarget 그룹의 새 탭. new 는 늘 openTarget 그룹의 새 탭. 넣을 그룹에 같은 파일 card 가 있으면 보이기만(출처 그대로 — 파일 card id 는 경로). 플러그인 뷰가 맡는 파일·.slview 는 openFile 그대로(연결 없음), 부모가 이 창에 없으면 보통 열기, 다른 창으로 넘기지 않는다. 줄 이동이 붙으면 편집기, 아니면 HTML 은 설정대로 프리뷰
 export fn setViewOpener(fn) {
   role: 플러그인 뷰로 열기 훅 (ticket plugin-views, 모듈 전역 — 플러그인은 세션 무관) — openFile 이 편집기 탭을 만들기 전에 path 를 묻고 true 면 그쪽이 열었다 (source 열기는 묻지 않는다). model/pluginViews 가 등록
 }

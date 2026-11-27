@@ -1,3 +1,4 @@
+import { openLinkedFrom, parseRefs, REFS_KEY, trackRequest, withRefs, CardRef } from './cardDrawer'
 import { AgentInfo, FileContent, ThinBackend } from '../backend/types'
 import { MockBackend } from '../backend/mock'
 import { WsBackend } from '../backend/ws'
@@ -88,4 +89,8 @@ export fn retryActiveConnection() {
 }
 export fn openFolderDialog() {
   role: OS 폴더 다이얼로그 열기 (앱 전용 — native open_folder invoke, 활성 빈 탭이면 replace 동반). Ctrl+Shift+O 커맨드가 쓴다 — 앱의 OS 다이얼로그 병행 통로. Ctrl+O·시작 페이지·탐색기·+ 드롭다운은 경로 입력 퀵인풋을 쓴다 (web-folder-open.md — Ctrl+O 는 모든 환경에서 경로 입력)
+}
+// ref <파일|URL…> [--note 설명] (ticket card-link-drawer, 사용자 결정 2026-11-25): 사용자에게 보라고 추천 — 요청한 터미널 card 의 서랍 참조 목록(cardDrawer `$refs`)에 쌓고 열지는 않는다. 파일은 stat 으로 있는지 확인하고 편집기 경로(wire)로 적는다. 같은 ticket 으로 open 은 요청한 터미널 card 가 이 창에 있으면 파일·URL 을 그 card 에 연결된 card 로 연다 (cardDrawer.openLinkedFrom), credentialGate 는 물음을 그 card 의 서랍 요청 목록에도 올린다 (trackRequest — 서랍에서 답하면 알림·토스트와 같은 답)
+fn requesterCard(v) -> card? {
+  role: 요청한 셸의 터미널 card 중 이 창에 앉은 것 (v.tmux 의 인스턴스 → terminal:<id> 탭, 여러 자리면 첫 것) — ref·open 이 쓴다
 }

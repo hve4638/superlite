@@ -182,7 +182,16 @@ interface TabMeta {
   unlinked?: boolean;
   /** card 바(오른쪽 카드 목록)를 사용자가 직접 켜고 끈 값 — 없으면 multi 덱만 보인다(cardBarShown). 한 번 토글하면 그 값을 따른다 */
   cardBar?: boolean;
+  /** 연결된 card 의 출처 (ticket card-link-drawer) — 이 card 를 연 card 의 id(보존이면 보관소 id, 아니면 탭 id). 그룹·순서와 무관한
+   *  표시용 기록이고 부모가 닫혀도 남는다 */
+  linkedFrom?: string;
+  /** 연결한 때의 부모 이름 — 부모가 닫힌 뒤에도 "어디서 왔는지" 를 보이려고 */
+  linkedName?: string;
 }
+
+/** 연결 열기의 자리 (ticket card-link-drawer, 사용자 결정 2026-11-27) — deck: 부모와 같은 덱의 부모 뒤 (휠 클릭). window: 보통 열기
+ *  (그냥 클릭). new: 늘 새 탭 (Ctrl+클릭). 자세한 규칙은 editors.openLinked */
+export type LinkMode = 'deck' | 'window' | 'new';
 
 /** URL 탭 — sandbox iframe 으로 임의 URL 을 띄운다 (ticket browser-tab-iframe, dev 서버 미리보기 용도).
  *  문서 없음(path ''). id 는 탭마다 유일('url:'+난수) — url 은 주소칸 입력으로 바뀌므로 id 에 넣지 않는다.
@@ -1170,6 +1179,131 @@ export function createEditors(backend: ThinBackend) {
     openInNewDeck(card);
   }
 
+  /** 연결된 card 로 열기 (ticket card-link-drawer, 사용자 결정 2026-11-25·27) — 새 card 의 linkedFrom 에 출처를 적는다 (출처만 기억 — 그룹·
+   *  순서 규칙은 그대로). 자리는 mode 로:
+   *  - deck: 부모와 같은 덱의 부모 바로 뒤 (같은 부모에서 먼저 연 card 들이 이어져 있으면 그 뒤).
+   *  - window: 같은 부모에서 연 같은 대상(파일 경로·URL)이 어디든 있으면 그것을 보인다. 없으면 같은 부모의 연결 창 — 부모 탭이 아닌 그룹
+   *    탭 중 그 부모에 연결된 card 를 든 것 — 가운데 마지막으로 본 창의 덱 끝에 더한다 (single 이면 덱으로 감싼다). 그것도 없으면 열기
+   *    우선순위(openTarget)의 그룹에 새 탭.
+   *  - new: 늘 열기 우선순위의 그룹에 새 탭. 그 뒤 window 열기는 마지막으로 본 연결 창으로 간다.
+   *  넣을 그룹에 같은 파일 card 가 이미 있으면(파일 card id 는 경로로 정해져 한 그룹에 둘을 둘 수 없다) 그것을 보이기만 하고 출처는 바꾸지
+   *  않는다. 부모가 이 창에 없으면 보통 열기. 파일은 openFile 과 같은 종류(HTML 은 설정대로 프리뷰)이고, 플러그인 뷰가 맡는 파일과
+   *  .slview 는 openFile 그대로 연다 (연결 없이 — 그 탭은 플러그인·slview 가 만든다). 다른 창으로의 열기 넘김(openElsewhere)은 하지 않는다 */
+  async function openLinked(
+    parentTabId: string,
+    from: { id: string; name: string },
+    what: { file: string; line?: number } | { url: string; proxy?: boolean },
+    mode: LinkMode = 'window',
+  ): Promise<void> {
+    if (!('url' in what) && (isSlview(what.file) || (what.line === undefined && viewOpener !== null && (await viewOpener(what.file))))) {
+      if (isSlview(what.file)) await openFile(what.file);
+      return;
+    }
+    const loc = locate(parentTabId);
+    if (loc === null) {
+      if ('url' in what) openUrl(what.url, { proxy: what.proxy });
+      else if (what.line !== undefined) void openFileAt(what.file, what.line);
+      else void openFile(what.file);
+      return;
+    }
+    const reveal = (): void => {
+      if (!('url' in what) && what.line !== undefined) editors.pendingReveal = { path: what.file, line: what.line };
+    };
+    if (mode === 'window') {
+      const same = linkedCardOf(from.id, what);
+      if (same) {
+        setActiveCard(same.group.id, same.hostTabId, same.card.id);
+        reveal();
+        return;
+      }
+    }
+    // 파일은 id 가 경로로 정해진다 — 넣을 그룹에 이미 있으면 보이기만
+    const fileKind = 'url' in what ? null : what.line === undefined && isHtml(what.file) && settings.htmlOpen === 'preview' ? 'preview' : 'file';
+    const fileId = 'url' in what ? null : tabIdOf(fileKind!, what.file);
+    const showIfOpen = (group: EditorGroup): boolean => {
+      if (fileId === null) return false;
+      if (group.tabs.some((t) => t.id === fileId)) setActiveTab(group.id, fileId);
+      else if (!showInDeck(group, fileId)) return false;
+      reveal();
+      return true;
+    };
+    const parentTop = loc.deck ?? loc.tab;
+    const host = mode === 'deck' ? { group: loc.group, tab: parentTop } : mode === 'window' ? linkedWindowOf(from.id, parentTop.id) : null;
+    const group = host?.group ?? openTarget();
+    if (showIfOpen(group)) return;
+
+    let card: Card;
+    if ('url' in what) {
+      const id = `url:${Math.random().toString(36).slice(2, 10)}`;
+      markUrlTabOpen(id);
+      card = { kind: 'url', id, path: '', name: urlTabName(what.url), dirty: false, preview: false, url: what.url, ...(what.proxy ? { proxy: true } : {}) };
+    } else {
+      const doc = editors.docs.get(what.file);
+      card = { kind: fileKind!, id: fileId!, path: what.file, name: tabNameOf(fileKind!, what.file), dirty: fileKind === 'file' && doc !== undefined && doc.content !== doc.savedContent, preview: false } as FileTab | PreviewTab;
+    }
+    card.linkedFrom = from.id;
+    card.linkedName = from.name;
+    if (host) {
+      // deck: 부모 뒤로 — 같은 부모에서 먼저 연 card 들이 이어져 있으면 그 뒤. window: 연결 창의 끝
+      let at: number | undefined;
+      if (mode === 'deck') {
+        const cards = loc.deck?.cards.tabs ?? [];
+        at = loc.deck ? cards.indexOf(loc.tab as Card) + 1 : 1;
+        while (at < cards.length && cards[at].linkedFrom === from.id) at++;
+      }
+      if (!addCard(host.tab.id, card, { groupId: group.id, index: at })) return;
+    } else {
+      group.tabs.splice(openIndex(group), 0, card);
+      activate(group, card.id);
+      editors.activeGroupId = group.id;
+      if (card.kind !== 'url' && !editors.docs.has(card.path)) {
+        const path = card.path;
+        void trackLoad(card.id, ensureDoc(path)).catch((e) => notify('error', `Open ${baseName(path)}: ${errText(e)}`));
+      }
+    }
+    requestFocus();
+    reveal();
+  }
+
+  /** 부모 fromId 에서 연 같은 대상의 card (window 열기의 "이미 있으면 그리로") */
+  function linkedCardOf(fromId: string, what: { file: string } | { url: string }): { group: EditorGroup; hostTabId: string; card: Card } | null {
+    for (const g of editors.groups) {
+      for (const t of g.tabs) {
+        if (t.kind === 'settings' || t.kind === 'downloads') continue;
+        for (const c of t.kind === 'deck' ? t.cards.tabs : [t]) {
+          if (c.linkedFrom !== fromId) continue;
+          const hit = 'url' in what ? c.kind === 'url' && c.url === what.url : (c.kind === 'file' || c.kind === 'preview') && c.path === what.file;
+          if (hit) return { group: g, hostTabId: t.id, card: c };
+        }
+      }
+    }
+    return null;
+  }
+
+  /** 부모 fromId 의 연결 창 가운데 마지막으로 본 것 — 부모가 선 그룹 탭(parentTopId)은 빼고, 그 부모에 연결된 card 를 든 그룹 탭.
+   *  본 차례(seenAt)가 없으면(새로고침 직후) 최근 포커스한 그룹·그 그룹의 탭 MRU 순 */
+  function linkedWindowOf(fromId: string, parentTopId: string): { group: EditorGroup; tab: Tab } | null {
+    const ahead = (a: number[], b: number[]): boolean => {
+      const i = a.findIndex((v, j) => v !== b[j]);
+      return i !== -1 && a[i] > b[i];
+    };
+    let best: { group: EditorGroup; tab: Tab; key: number[] } | null = null;
+    for (const g of editors.groups) {
+      const gi = editors.groupMru.indexOf(g.id);
+      for (const t of g.tabs) {
+        if (t.id === parentTopId || t.kind === 'settings' || t.kind === 'downloads') continue;
+        const cards = t.kind === 'deck' ? t.cards.tabs : [t];
+        if (!cards.some((c) => c.linkedFrom === fromId)) continue;
+        const seen = Math.max(seenAt.get(t.id) ?? 0, ...cards.map((c) => seenAt.get(c.id) ?? 0));
+        const ti = g.mru?.indexOf(t.id) ?? -1;
+        // 큰 것이 앞: 본 차례, 그다음 그룹 MRU·탭 MRU 의 앞쪽 (없으면 맨 뒤)
+        const key = [seen, -(gi === -1 ? 1e6 : gi), -(ti === -1 ? 1e6 : ti)];
+        if (best === null || ahead(key, best.key)) best = { group: g, tab: t, key };
+      }
+    }
+    return best;
+  }
+
   /** 터미널 탭 제목 갱신 — tmux 세션 이름이 오면(termTmux) 'bash' 자리에 들어간다 (카드 포함) */
   function renameTerminalTab(term: number, name: string): void {
     for (const { holder, hostTabId } of holders()) {
@@ -1223,6 +1357,18 @@ export function createEditors(backend: ThinBackend) {
     if (i !== -1) editors.groupMru.splice(i, 1);
     editors.groupMru.unshift(id);
   }); // @vue/reactivity 의 watch 는 스케줄러가 없어 동기 — 대입 직후 openTarget 이 새 순서를 본다
+
+  /** 탭·card 를 마지막으로 본 차례 (이 창 메모리, ticket card-link-drawer) — 연결 창 고르기(linkedWindowOf)가 쓴다. 덱으로 감싸면 탭 id
+   *  가 바뀌므로 보이는 card id 도 함께 적는다 */
+  const seenAt = new Map<string, number>();
+  let seenSeq = 0;
+  watch(() => {
+    const t = activeTab();
+    return t === null ? '' : t.kind === 'deck' ? `${t.id}\n${t.cards.activeTabId ?? ''}` : t.id;
+  }, (k) => {
+    seenSeq++;
+    for (const id of k.split('\n')) if (id !== '') seenAt.set(id, seenSeq);
+  }, { immediate: true });
 
   /** 다른 창으로 열기 넘김 (ticket editor-group-open-priority, 다중 창) — sessions 가 등록한 훅이 이 창의 최고 순위보다
    *  높은 그룹을 가진 같은 묶음의 다른 창으로 열기를 보낸다. true 면 넘겼으니 여기서는 열지 않는다.
@@ -2595,7 +2741,7 @@ export function createEditors(backend: ThinBackend) {
     reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, changeIndent,
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
     openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
-    addCard, attachCards, setActiveCard, moveCards, closeCard, swapCard, pathCard, activeLeaf, openCardInDeck, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
+    addCard, attachCards, setActiveCard, moveCards, closeCard, swapCard, pathCard, activeLeaf, openCardInDeck, openLinked, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
     renameDeck, renameCard, applyDeckMeta, locate, openCardsDeck, onCardEvent, onDocSaved, ensureDoc,
   };
 }

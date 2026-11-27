@@ -1,5 +1,7 @@
 import type { IBufferLine, ILink, Terminal } from '@xterm/xterm';
 import { detectHostPorts, detectLinks, type LinkOs, type ParsedLink } from './terminalLinkParsing';
+import { linkModeOf, openLinkedFrom } from '../../model/cardDrawer';
+import type { LinkMode } from '../../model/editors';
 import type { TerminalInstance } from '../../model/terminal';
 import type { SessionCtx } from '../../model/session';
 import { allSessionCtxs } from '../../model/sessions';
@@ -104,10 +106,13 @@ function variants(parsed: ParsedLink): ParsedLink[] {
 const ctxOf = (inst: TerminalInstance): SessionCtx | null =>
   allSessionCtxs().find((c) => c.terminals.terminals.list.some((t) => t.id === inst.id)) ?? null;
 
-async function open(ctx: SessionCtx, root: string, abs: string, kind: 'file' | 'directory', row?: number): Promise<void> {
+async function open(ctx: SessionCtx, inst: TerminalInstance, root: string, abs: string, kind: 'file' | 'directory', mode: LinkMode, row?: number): Promise<void> {
   const wire = toWorkspacePath(abs, root);
   if (kind === 'file') {
-    if (row !== undefined) await ctx.editors.openFileAt(wire, row);
+    // 이 터미널 card 에 연결된 card 로 — 자리는 누른 방식대로 (ticket card-link-drawer)
+    const parent = ctx.editors.locate(`terminal:${inst.id}`)?.tab;
+    if (parent?.kind === 'terminal') await openLinkedFrom(ctx, parent, { file: wire, ...(row !== undefined ? { line: row } : {}) }, mode);
+    else if (row !== undefined) await ctx.editors.openFileAt(wire, row);
     else await ctx.editors.openFile(wire);
     return;
   }
@@ -179,7 +184,8 @@ export function registerPathLinks(linkTerm: Terminal, term: Terminal, inst: Term
         text: r.parsed.text,
         // mouseup 중 동기 탭 열기 → NaN 마우스 보고 문제는 linkTerm 래퍼가 activate 를 미뤄 막는다 (terminalHost.ts)
         activate: (e) => {
-          if (e.ctrlKey || e.metaKey) void open(ctx, root, r.abs, kind, r.parsed.row);
+          const mode = linkModeOf(e, true);
+          if (mode !== null) void open(ctx, inst, root, r.abs, kind, mode, r.parsed.row);
         },
       });
     }
@@ -199,9 +205,10 @@ export function registerPathLinks(linkTerm: Terminal, term: Terminal, inst: Term
   });
 }
 
-/** 스킴 없는 `host:port` 링크 (localhost·IPv4, detectHostPorts) — `http://` 를 붙여 URL 링크와 같은 openUrl 로 보낸다.
+/** 스킴 없는 `host:port` 링크 (localhost·IPv4, detectHostPorts) — `http://` 를 붙여 URL 링크와 같은 openUrl 로 보낸다. 어떤 누름에
+ *  열지는 open 이 정한다 (linkModeOf).
  *  URL 제공자(WebLinksAddon) 다음에 등록되므로 스킴 있는 주소는 그쪽이 먼저 잡는다 */
-export function registerHostPortLinks(linkTerm: Terminal, term: Terminal, open: (url: string) => void): void {
+export function registerHostPortLinks(linkTerm: Terminal, term: Terminal, open: (url: string, e: MouseEvent) => void): void {
   linkTerm.registerLinkProvider({
     provideLinks: (bufferLineNumber, cb) => {
       const y = bufferLineNumber - 1;
@@ -216,9 +223,7 @@ export function registerHostPortLinks(linkTerm: Terminal, term: Terminal, open: 
         links.push({
           range: { start: { x: startCell.x + 1, y: startCell.y + 1 }, end: { x: endCell.x + 1, y: endCell.y + 1 } },
           text: h.text,
-          activate: (e) => {
-            if (e.ctrlKey || e.metaKey) open(`http://${h.text}`);
-          },
+          activate: (e) => open(`http://${h.text}`, e),
         });
       }
       cb(links.length ? links : undefined);

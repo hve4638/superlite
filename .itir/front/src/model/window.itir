@@ -1,3 +1,4 @@
+import { openLinkedFrom } from './cardDrawer'
 import { boot } from './boot'
 import { tauri } from './tauri'
 import { flushAllWorkspaces } from './workspaceState'

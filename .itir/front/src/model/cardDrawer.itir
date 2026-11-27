@@ -1,0 +1,49 @@
+import { Card, LinkMode, Tab } from './editors'
+import { SessionCtx } from './session'
+import { ContextMenuItem } from './workbench'
+
+role: 카드 서랍 (ticket card-link-drawer, 사용자 결정 2026-11-25) — 터미널·플러그인 card 의 요청·참조·연결 세 목록의 모델. 그리는 것은 ui/editor/CardDrawer·LinkMark·CardList·TabBar. 참조는 `sl ref` 가 추천한 파일(편집기 경로)·URL 로 card 의 상태 보관소(decks.sharedFor — 보존은 statestore, 비보존은 세션 메모리) `$refs` 키 하나에 목록으로 둔다 — 같은 card 의 모든 자리가 같은 목록을 본다. 연결은 탭의 linkedFrom(출처만 기억, 그룹·순서·닫기와 무관). 요청은 이 card 에서 온 확인 요청(requestGate ask·git 자격 증명)을 이 창 메모리에 — 기존 확인 경로는 그대로. 모듈 최상위 부작용 없음, editors 를 값으로 import 하지 않는다 (node 테스트가 import)
+
+// 보관소 키 — 플러그인의 ctx.shared 에서 가린다 (pluginFloats.reserved)
+export val REFS_KEY
+// 참조 목록 상한 (넘으면 본 것부터, 그다음 오래된 것부터) · card 마다 남기는 끝난 요청 수
+val REFS_CAP
+val DONE_CAP
+export type CardRef
+export type CardRequest
+
+export fn parseRefs(v) -> refs {
+  role: 보관소 값 → 목록, 모양이 다른 항목은 버린다
+}
+export fn withRefs(list, add) -> refs {
+  role: 더하기 — 같은 대상은 새것(안 본 것)으로 바꿔 맨 뒤로, 상한을 넘으면 본 것·오래된 것부터 버린다
+}
+export fn drawerId(ctx, card) -> id {
+  role: card 의 서랍 id — 보존이면 보관소 id(터미널은 tmux 세션 id), 아니면 탭 id. linkedFrom 의 값
+}
+export fn cardName, findCard, linkedTo, showCard
+export fn parentOf(ctx, card) -> parent? {
+  role: 연결된 card 의 부모 — 열려 있으면 card 와 지금 이름, 닫혔으면 card null 과 연결한 때의 이름
+}
+export fn backToParentItems(ctx, tab) -> items {
+  role: 탭·card 우클릭 메뉴의 부모로 돌아가기 (사용자 2026-11-27, 본문 출처 칩 대신) — 연결된 card 면 항목과 구분선, 덱 탭은 보이는 card 기준, 부모가 닫혔으면 흐린 항목
+}
+export fn openLinkedFrom(ctx, parent, what, mode?) {
+  role: parent 에 연결된 card 로 연다 (editors.openLinked, mode 기본 window) — 서랍 참조·sl open·터미널 링크 클릭이 부른다
+}
+export fn linkModeOf(event, terminal?) -> mode? {
+  role: 누름 → 연결 열기의 자리 (사용자 결정 2026-11-27) — 휠 클릭 deck, Ctrl+클릭 new, 그냥 클릭 window. 터미널 링크는 그냥 클릭이 커서·선택 몫이라 한 단계씩 민다: Ctrl+클릭 window, Ctrl+Shift+클릭 new, 휠 deck, 그 밖은 null(열지 않음)
+}
+export fn isShown(ctx, id) -> bool {
+  role: 서랍 id 의 card 가 지금 화면에 보이는가 (어느 그룹이든 활성 탭, 덱이면 그 활성 card) — 연결 표시(LinkMark)의 색
+}
+export type DrawerPane
+export type DrawerUi
+export fn drawerUi(ctx, id) -> ui {
+  role: card 서랍의 펼침·열린 목록 (이 창 메모리) — 탭을 옮겨 서랍이 다시 그려져도 남는다 (사용자 2026-11-27)
+}
+fn table(ctx) -> requests
+export fn requestsOf(ctx, cardId) -> requests
+export fn trackRequest(ctx, cardId?, request) -> done {
+  role: 요청 기록 — 끝낼 함수를 돌려준다 (허용·거부, 끝난 것은 card 마다 DONE_CAP). card 를 모르면 기록하지 않는다. answer 가 있으면 서랍에서 바로 답한다 (git 자격 증명)
+}

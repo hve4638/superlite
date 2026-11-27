@@ -12,6 +12,7 @@ import { allSessionCtxs, allTerminals } from '../../model/sessions';
 import { savePasteImages } from '../../model/fileops';
 import { isShellSkippingChord } from '../../model/commands';
 import { imeProbe, openUrl } from '../../model/window';
+import { linkModeOf } from '../../model/cardDrawer';
 import { registerHostPortLinks, registerPathLinks } from './terminalPathLinks';
 import { EDITOR_FONT_SIZE, TERMINAL_FONT_FAMILY, TERMINAL_FONT_SIZE, TERMINAL_LINE_HEIGHT } from '../../theme/fonts';
 
@@ -372,11 +373,18 @@ function open(inst: TerminalInstance, b: Binding): void {
           ),
         ),
     });
-  new WebLinksAddon((e, uri) => {
-    if (e.ctrlKey || e.metaKey) openUrl(uri);
-  }).activate(linkTerm);
+  // 이 터미널 card 에 연결된 card 로 연다 (ticket card-link-drawer) — 자리는 누른 방식대로 (linkModeOf: Ctrl+클릭 보통, Ctrl+Shift 새 탭,
+  // 휠 같은 덱)
+  const openFromCard = (uri: string, e: MouseEvent): void => {
+    const mode = linkModeOf(e, true);
+    if (mode === null) return;
+    const sc = allSessionCtxs().find((c) => c.terminals.terminals.list.some((t) => t.id === inst.id));
+    const card = sc?.editors.locate(`terminal:${inst.id}`)?.tab;
+    openUrl(uri, card?.kind === 'terminal' ? card : undefined, mode);
+  };
+  new WebLinksAddon((e, uri) => openFromCard(uri, e)).activate(linkTerm);
   // 스킴 없는 `127.0.0.1:5173`·`localhost:3000` (ticket remote-port-forward) — addon 은 스킴 필수라 못 잡는다
-  registerHostPortLinks(linkTerm, term, openUrl);
+  registerHostPortLinks(linkTerm, term, openFromCard);
   // 경로 링크 (ticket terminal-path-links) — 같은 래퍼를 타므로 조작이 URL 링크와 같다. URL 제공자가 먼저
   // 등록돼 같은 자리에 둘 다 걸리면 xterm 은 먼저 등록된 쪽을 쓴다
   registerPathLinks(linkTerm, term, inst);

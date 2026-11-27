@@ -16,6 +16,8 @@ import { configTooltip, isConfigPath } from '../../model/configfiles';
 import { forwardMarked } from '../../model/forwardMark';
 import ProgressBar from '../widgets/ProgressBar.vue';
 import StripScroll from '../widgets/StripScroll.vue';
+import LinkMark from './LinkMark.vue';
+import { backToParentItems } from '../../model/cardDrawer';
 
 const props = defineProps<{ group: EditorGroup }>();
 // 자기 세션의 editors·terminals (ticket session-tab-editor-persist)
@@ -187,6 +189,7 @@ function onTabContextMenu(e: MouseEvent, tab: Tab): void {
   const x = e.screenX - DETACH_DX;
   const y = e.screenY - DETACH_DY;
   openContextMenu(e.clientX, e.clientY, [
+    ...backToParentItems(scope.ctx, tab),
     { label: 'Move into New Window', enabled: multiWindow() && tab.kind !== 'downloads', run: () => detachEditorTab(props.group.id, tab.id, x, y) },
     { separator: true },
     { label: 'Rename', enabled: fixed(tab) === false, run: () => { renaming.value = tab.id; } },
@@ -391,14 +394,18 @@ function onForeignDrop(e: DragEvent) {
         <!-- 워크스페이스 복원으로 문서를 읽는 중 — 탭 아래쪽 진행선 (탐색기 로딩과 같은 위젯) -->
         <ProgressBar v-if="editors.loadingTabs.has(tab.id)" class="tab-progress" />
         <!-- 아이콘 — 덱은 첫 card 의 것 (iconTab) -->
-        <span v-if="iconTab(tab).kind === 'terminal'" class="codicon codicon-terminal tab-icon" />
-        <span v-else-if="iconTab(tab).kind === 'deck'" class="codicon codicon-layers tab-icon" />
-        <span v-else-if="iconTab(tab).kind === 'folder'" class="codicon codicon-folder tab-icon" />
-        <span v-else-if="iconTab(tab).kind === 'url'" class="codicon codicon-globe tab-icon" :class="{ 'fwd-external': forwardMarked(iconTab(tab).id) }" />
-        <span v-else-if="iconTab(tab).kind === 'settings' || isConfigPath(iconTab(tab).path)" class="codicon codicon-settings-gear tab-icon" />
-        <span v-else-if="iconTab(tab).kind === 'downloads'" class="codicon codicon-cloud-download tab-icon" />
-        <span v-else-if="iconTab(tab).kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).icon ?? 'package'}`" />
-        <FileIcon v-else :name="iconName(iconTab(tab))" />
+        <!-- 연결된 card 면 아이콘 오른쪽 아래에 사슬 (ticket card-link-drawer) -->
+        <span class="icon-slot">
+          <span v-if="iconTab(tab).kind === 'terminal'" class="codicon codicon-terminal tab-icon" />
+          <span v-else-if="iconTab(tab).kind === 'deck'" class="codicon codicon-layers tab-icon" />
+          <span v-else-if="iconTab(tab).kind === 'folder'" class="codicon codicon-folder tab-icon" />
+          <span v-else-if="iconTab(tab).kind === 'url'" class="codicon codicon-globe tab-icon" :class="{ 'fwd-external': forwardMarked(iconTab(tab).id) }" />
+          <span v-else-if="iconTab(tab).kind === 'settings' || isConfigPath(iconTab(tab).path)" class="codicon codicon-settings-gear tab-icon" />
+          <span v-else-if="iconTab(tab).kind === 'downloads'" class="codicon codicon-cloud-download tab-icon" />
+          <span v-else-if="iconTab(tab).kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).icon ?? 'package'}`" />
+          <FileIcon v-else :name="iconName(iconTab(tab))" />
+          <LinkMark :card="iconTab(tab)" />
+        </span>
         <InlineNameInput
           v-if="renaming === tab.id"
           class="tab-rename"
@@ -539,6 +546,17 @@ function onForeignDrop(e: DragEvent) {
   height: 1px;
   background: var(--vscode-tab-activeBorder);
   z-index: 10;
+}
+/* 아이콘과 겹치는 연결 표시(LinkMark)의 자리 — 표시의 테두리는 탭 바탕색 */
+.icon-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  --link-halo: var(--vscode-tab-inactiveBackground);
+}
+.tab.active .icon-slot {
+  --link-halo: var(--vscode-tab-activeBackground);
 }
 .tab-icon {
   font-size: 16px;

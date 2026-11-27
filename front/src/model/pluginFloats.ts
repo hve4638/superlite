@@ -7,6 +7,7 @@
 
 import { reactive } from '@vue/reactivity';
 import type { PluginFloats, SharedState } from '../../../plugin-api';
+import { REFS_KEY } from './cardDrawer';
 import { machineOf, type PluginRecord } from './plugin';
 import { locateCard, viewDef } from './pluginViews';
 
@@ -59,9 +60,9 @@ export function cornerPlace(value: unknown): CornerPlace | null {
   return { corner: v.corner as CornerPlace['corner'], dx: v.dx, dy: v.dy, min };
 }
 
-/** superlite 가 쓰는 키 — 떠 있는 창 기록과 칸의 자리 */
+/** superlite 가 쓰는 키 — 떠 있는 창 기록, 칸의 자리, 서랍의 참조 목록 (ticket card-link-drawer) */
 function reserved(key: string): boolean {
-  return isFloatKey(key) || key === CORNER_KEY;
+  return isFloatKey(key) || key === CORNER_KEY || key === REFS_KEY;
 }
 
 /** 플러그인 화면의 ctx.shared — superlite 의 키(떠 있는 창·칸 자리)를 보이지 않게 (같은 표를 쓴다) */
@@ -70,7 +71,7 @@ export function withoutFloats(shared: SharedState): SharedState {
     get: (key) => (reserved(key) ? Promise.resolve(null) : shared.get(key)),
     all: async () => Object.fromEntries(Object.entries(await shared.all()).filter(([k]) => !reserved(k))),
     set: (key, value) => {
-      if (reserved(key)) return Promise.reject(new Error(`"${PREFIX}" and "${CORNER_KEY}" keys are reserved`));
+      if (reserved(key)) return Promise.reject(new Error(`"${PREFIX}", "${CORNER_KEY}" and "${REFS_KEY}" keys are reserved`));
       return shared.set(key, value);
     },
     on: (cb) => shared.on((key, value) => {

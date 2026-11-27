@@ -10,6 +10,8 @@ import { errText, notify } from '../../model/notifications';
 import FileIcon from '../widgets/FileIcon.vue';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import TerminalBadge from './TerminalBadge.vue';
+import LinkMark from './LinkMark.vue';
+import { backToParentItems } from '../../model/cardDrawer';
 import { cardDot } from '../../model/notifyFeed';
 import { DND_CARD, cardDrag, editorDrag, endEditorDrag, hasCard, tabDragCard } from './tabDnd';
 
@@ -387,6 +389,7 @@ function onCardMenu(e: MouseEvent, card: Tab): void {
     run: () => tmux !== null && void gitAuthListedTerminal(tmux, mode).catch(onGroupError),
   });
   openContextMenu(e.clientX, e.clientY, [
+    ...backToParentItems(scope.ctx, card),
     { label: 'Rename', run: () => { renaming.value = card.id; } },
     { separator: true },
     gitAuthItem('allow', 'Allow'), gitAuthItem('deny', 'Deny'), gitAuthItem('ask', 'Ask'),
@@ -506,10 +509,14 @@ function onClose(card: Tab) {
         @dragstart="onDragStart($event, { kind: 'card', id: row.item.id })"
         @dragend="onDragEnd"
       >
-        <span v-if="row.item.kind === 'terminal'" class="codicon codicon-terminal card-icon" />
-        <span v-else-if="row.item.kind === 'folder'" class="codicon codicon-folder card-icon" />
-        <span v-else-if="row.item.kind === 'plugin'" class="codicon card-icon" :class="`codicon-${row.item.icon ?? 'package'}`" />
-        <FileIcon v-else :name="iconName(row.item)" />
+        <!-- 연결된 card 면 아이콘 오른쪽 아래에 사슬 (ticket card-link-drawer) -->
+        <span class="icon-slot">
+          <span v-if="row.item.kind === 'terminal'" class="codicon codicon-terminal card-icon" />
+          <span v-else-if="row.item.kind === 'folder'" class="codicon codicon-folder card-icon" />
+          <span v-else-if="row.item.kind === 'plugin'" class="codicon card-icon" :class="`codicon-${row.item.icon ?? 'package'}`" />
+          <FileIcon v-else :name="iconName(row.item)" />
+          <LinkMark :card="row.item" />
+        </span>
         <InlineNameInput
           v-if="renaming === row.item.id"
           :initial="labelOf(row.item)"
@@ -617,6 +624,17 @@ function onClose(card: Tab) {
   line-height: 15px;
   background: var(--vscode-badge-background);
   color: var(--vscode-badge-foreground);
+}
+/* 아이콘과 겹치는 연결 표시(LinkMark)의 자리 — 표시의 테두리는 행 바탕색 */
+.icon-slot {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  --link-halo: var(--vscode-sideBar-background);
+}
+.card.active .icon-slot {
+  --link-halo: var(--vscode-list-activeSelectionBackground);
 }
 .card-label {
   flex: 1;

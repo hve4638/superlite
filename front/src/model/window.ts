@@ -6,6 +6,8 @@ import { errText, notify } from './notifications';
 import { ctx } from './ctx';
 import { urlTargetOf } from './settings';
 import { forwardSupported } from './forward';
+import { openLinkedFrom } from './cardDrawer';
+import type { Card, LinkMode } from './editors';
 
 // Tauri 창 제어 (앱 전용) — withGlobalTauri 전역으로 현재 창을 다룬다.
 // 브라우저에서는 inApp=false 이고 TitleBar 가 창 제어 버튼 자체를 숨긴다.
@@ -142,9 +144,12 @@ export async function clearWebviewCache(): Promise<void> {
  *  ticket user-settings)으로 내부 URL 탭(editors.openUrl)과 외부 브라우저(openExternal)를 가른다. 내부면 원격 세션의
  *  앱에서는 데몬 위치 접속 토글을 켠 채 연다 (ticket remote-port-forward — 원격 터미널의 localhost·내부망 링크는 사용자
  *  PC 에서 안 닿는다). 외부는 설정대로 원래 주소 그대로 — 탭이 없으면 포워드 수명을 묶을 곳이 없다 (사용자 결정 2026-09-24) */
-export function openUrl(url: string): void {
-  if (urlTargetOf(url) === 'internal') ctx().editors.openUrl(url, { proxy: forwardSupported(ctx().root, ctx().watch.connection.mode) });
-  else openExternal(url);
+export function openUrl(url: string, from?: Card, mode?: LinkMode): void {
+  const c = ctx();
+  if (urlTargetOf(url) !== 'internal') openExternal(url);
+  // 터미널 card 의 링크면 그 card 에 연결된 card 로 (ticket card-link-drawer)
+  else if (from !== undefined) void openLinkedFrom(c, from, { url, proxy: forwardSupported(c.root, c.watch.connection.mode) }, mode);
+  else c.editors.openUrl(url, { proxy: forwardSupported(c.root, c.watch.connection.mode) });
 }
 
 export function zoomWindow(action: 'in' | 'out' | 'reset'): void {

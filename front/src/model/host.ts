@@ -40,6 +40,8 @@ import {
   type SessionTab,
 } from './sessions';
 import { dispatch, registerVerb, type VerbCtx } from './verbs';
+import { openLinkedFrom, parseRefs, REFS_KEY, trackRequest, withRefs, type CardRef } from './cardDrawer';
+import type { Card } from './editors';
 import { requestPluginCardClose } from './pluginViews';
 import { initPluginApps } from './pluginApps';
 import { handleMainRequest, initPluginMain } from './pluginMain';
@@ -205,10 +207,13 @@ registerVerb({
   args: [{ name: 'path', kind: 'positional', required: true, help: 'file or folder path, or http(s) URL' }],
   async run(a, v) {
     const { tab, ctx } = v;
+    // 요청한 터미널 card 가 이 창에 있으면 파일·URL 은 그 card 에 연결된 card 로 연다 (ticket card-link-drawer)
+    const parent = requesterCard(v);
     // URL 이면 URL 탭 (ticket plugin-url-app) — proxy 는 원격 세션의 앱에서만 작동하고 그 밖은 무시된다 (model/forward)
     if (/^https?:\/\//i.test(a.path as string)) {
       activateSession(tab.id);
-      ctx.editors.openUrl(a.path as string, { proxy: true });
+      if (parent !== null) await openLinkedFrom(ctx, parent, { url: a.path as string, proxy: true });
+      else ctx.editors.openUrl(a.path as string, { proxy: true });
       return { kind: 'url' };
     }
     const abs = resolveAgainst(v.cwd, a.path as string);
@@ -222,13 +227,56 @@ registerVerb({
     }
     activateSession(tab.id);
     if (isFile) {
-      if (!(await ctx.editors.openFile(wire))) throw new Error(`열 수 없다: ${abs}`);
+      if (parent !== null) await openLinkedFrom(ctx, parent, { file: wire });
+      else if (!(await ctx.editors.openFile(wire))) throw new Error(`열 수 없다: ${abs}`);
       return { kind: 'file' };
     }
     openFolder(full); // 활성 세션 기준 원격 판정 — 방금 전환했으므로 이 세션의 호스트다
     return { kind: 'folder' };
   },
 });
+
+// ref <파일|URL…> [--note 설명] (ticket card-link-drawer): 사용자에게 보라고 추천한다 — 요청한 터미널 card 의 서랍 참조 목록에 쌓이고, 사용자가
+// 항목을 열면 그 card 에 연결된 card 로 뜬다. 열지는 않는다 (바로 보일 것은 open). 파일은 있는지 확인하고 편집기 경로(wire)로 적는다
+registerVerb({
+  name: 'ref',
+  help: 'Suggest files or http(s) URLs for the user to look at; they collect in this card\'s drawer',
+  args: [
+    { name: 'note', kind: 'option', value: 'text', help: 'short description shown with each item' },
+    { name: 'target', kind: 'positional', variadic: true, required: true, help: 'file path or http(s) URL' },
+  ],
+  async run(a, v) {
+    const { ctx } = v;
+    const card = requesterCard(v);
+    if (card === null) throw new Error('ref works only in a superlite terminal card');
+    const note = (a.note as string | undefined)?.trim();
+    const at = Date.now();
+    const add: Omit<CardRef, 'id' | 'seen'>[] = [];
+    for (const t of a.target as string[]) {
+      if (/^https?:\/\//i.test(t)) {
+        add.push({ kind: 'url', target: t, at, ...(note ? { note } : {}) });
+        continue;
+      }
+      const abs = resolveAgainst(v.cwd, t);
+      const { wire } = requestPath(ctx.workbench.workbench.rootPath, abs);
+      // stat 은 정규 파일만 성공한다
+      if (!(await ctx.backend.stat(wire).then(() => true, () => false))) throw new Error(`not a file: ${abs}`);
+      add.push({ kind: 'file', target: wire, at, ...(note ? { note } : {}) });
+    }
+    const shared = ctx.decks.sharedFor(card);
+    await shared.set(REFS_KEY, withRefs(parseRefs(await shared.get(REFS_KEY)), add));
+    return null;
+  },
+});
+
+/** 요청한 셸의 터미널 card 중 이 창에 앉은 것 (같은 세션이 여러 자리에 있으면 첫 것) — 없으면 null */
+function requesterCard(v: VerbCtx): Card | null {
+  if (v.tmux === null) return null;
+  const inst = v.ctx.terminals.terminals.list.find((t) => t.tmux?.id === v.tmux);
+  if (inst === undefined) return null;
+  const loc = v.ctx.editors.locate(`terminal:${inst.id}`);
+  return loc?.tab.kind === 'terminal' ? loc.tab : null;
+}
 
 // download <path...> [--wait]: 기본은 Download 뷰 대기열에 넣고 바로 돌아온다 (에이전트가 막히지 않는다 — 사용자
 // 결정 2026-09-12). --wait 면 사용자의 확인·전송이 끝나야 돌아오고 취소·실패는 에러
@@ -284,9 +332,12 @@ function credentialGate(v: VerbCtx): CredentialGate {
         const terms = v.ctx.terminals;
         let noticeId: number | null = null;
         let toastId = 0;
+        // 서랍 요청 목록에서도 답할 수 있다 (ticket card-link-drawer) — 카드 알림·토스트와 같은 답
+        const tracked = trackRequest(v.ctx, v.tmux, { kind: 'git', title: 'git credentials', detail: host, answer: (ok) => answer(ok) });
         const answer = (ok: boolean) => {
           if (done) return;
           done = true;
+          tracked(ok);
           if (inst && noticeId !== null) void terms.runNotice(inst.id, noticeId);
           dismissNotification(toastId);
           resolve(ok);

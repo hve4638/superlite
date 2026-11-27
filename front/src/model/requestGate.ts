@@ -6,6 +6,7 @@
 // 창이 더한 규칙을 바로 보고, 기억해 둔 사본이 없어 어긋날 일이 없다 (요청 하나에 이 PC 안의 GET 한 번).
 // 자리는 데몬이 조사한 caller 로만 정한다 (심이 적어 보낸 tty·tmux 는 쓰지 않는다). 프로세스 사슬은 ask 창의 표시용이고 규칙의
 // 기준이 아니다 — 이름과 명령줄은 프로세스가 스스로 바꿀 수 있다.
+import { trackRequest } from './cardDrawer';
 import { confirm, confirming } from './dialog';
 import { backendApiUrl } from './host';
 import { errText, notify } from './notifications';
@@ -96,6 +97,8 @@ export async function gate(ctx: SessionCtx, verb: string, argv: string[], rawCal
   if (action === 'allow') return;
   if (action === 'deny') throw denied();
   const known = place.slview !== undefined || place.card !== undefined;
+  // 그 card 의 서랍 요청 목록에도 (ticket card-link-drawer) — 확인 창은 그대로, 서랍은 보이기만
+  const done = trackRequest(ctx, place.card ?? null, { kind: 'gate', title: `sl ${verb.split('.').join(' ')}`, detail: argv.join(' ') });
   const turn = asking.then(async () => {
     // 기다리는 사이 앞의 답이 규칙을 더했을 수 있다 — 같은 자리의 요청을 두 번 묻지 않는다
     const again = judge(await currentRules(), verb, place);
@@ -121,5 +124,10 @@ export async function gate(ctx: SessionCtx, verb: string, argv: string[], rawCal
     return 'allow';
   });
   asking = turn.catch(() => undefined);
-  if ((await turn) !== 'allow') throw denied();
+  const result = await turn.catch((e: unknown) => {
+    done(false);
+    throw e;
+  });
+  done(result === 'allow');
+  if (result !== 'allow') throw denied();
 }

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue';
 import type { PluginTab, TerminalTab } from '../../model/editors';
 import { CORNER_KEY, cornerPlace, DEFAULT_PLACE, floatEntry, isFloatKey, topInset, type CornerPlace, type FloatEntry } from '../../model/pluginFloats';
+import CardDrawer from './CardDrawer.vue';
 import CardNotices from './CardNotices.vue';
 import FloatView from './FloatView.vue';
 import { useSessionScope } from './sessionScope';
@@ -63,6 +64,9 @@ const body = reactive({ w: 0, h: 0 });
 /** 칸 자신의 크기 — 모서리 기준 자리를 왼쪽·위 좌표로 바꾸고 카드 안으로 밀 때 */
 const self = reactive({ w: 0, h: 0 });
 const noticesH = ref(0);
+/** 본문 오른쪽에 붙은 card 목록(CardList)의 몫 — 칸은 그 위까지 옮겨 갈 수 있다 (사용자 2026-11-27). 자리는 종전처럼 본문 기준으로 적어서
+ *  목록 위면 오른쪽 거리가 음수다 — 목록이 사라지면 화면에서만 본문 안으로 민다 */
+const reach = ref(0);
 const sizes = reactive(new Map<string, { w: number; h: number }>());
 /** 칸의 위·아래 여백, 창 사이 간격, 잘린 창의 스크롤 막대 몫, 카드 가장자리와 남길 최소 간격, 줄인 네모 (px) */
 const EDGE = 12;
@@ -78,6 +82,8 @@ onMounted(() => {
     if (p && p.clientWidth > 0) {
       body.w = p.clientWidth;
       body.h = p.clientHeight;
+      const row = p.parentElement;
+      reach.value = row ? Math.max(0, Math.round(row.getBoundingClientRect().right - p.getBoundingClientRect().right)) : 0;
     }
     if (root.value && root.value.offsetWidth > 0) {
       self.w = root.value.offsetWidth;
@@ -106,13 +112,17 @@ const live = ref<{ x: number; y: number } | null>(null);
 let drag: { ox: number; oy: number } | null = null;
 
 const clamp = (v: number, lo: number, hi: number): number => Math.max(lo, Math.min(v, hi));
-const clampX = (x: number): number => clamp(x, MARGIN, body.w - self.w - MARGIN);
+/** 칸이 다닐 수 있는 너비 — 본문 + card 목록 */
+const roamW = computed(() => body.w + reach.value);
+const clampX = (x: number): number => clamp(x, MARGIN, roamW.value - self.w - MARGIN);
 const clampY = (y: number): number => clamp(y, inset.value + MARGIN, body.h - self.h - MARGIN);
 
 const right = computed(() => place.value.corner[1] === 'r');
 const bottom = computed(() => place.value.corner[0] === 'b');
 const style = computed(() => {
-  if (live.value) return { left: `${live.value.x}px`, top: `${live.value.y}px` };
+  // 끄는 동안은 폭을 잡은 때 폭으로 둔다 — 왼쪽 기준이라 본문 오른쪽 끝을 넘어 card 목록 위로 가면 남은 폭이 줄어 칩이 접히고, 줄어든
+  // 폭이 다시 자리 계산을 흔든다
+  if (live.value) return { left: `${live.value.x}px`, top: `${live.value.y}px`, width: `${self.w}px` };
   const p = place.value;
   // 아직 재지 못했으면 기준 모서리에서 그대로
   if (body.w === 0 || self.w === 0) {
@@ -217,6 +227,8 @@ watch(() => [...floats.keys()], (keys) => {
 <template>
   <div ref="root" class="card-corner" :class="{ 'at-left': !right, dragging: live !== null }" :style="style">
     <div ref="notices" class="corner-notices">
+      <!-- 서랍 (ticket card-link-drawer) — 알림 위. 높이는 알림과 같이 재어 떠 있는 창의 자리에서 뺀다. 접힌 버튼·접기 버튼을 끌면 칸 전체가 옮겨 간다 -->
+      <CardDrawer :tab="tab" :up="bottom" @drag="onDrag" @drop="onDrop" />
       <CardNotices v-if="tab.kind === 'terminal'" :term="tab.term" />
       <CardNotices v-else :card="tab.id" />
     </div>
@@ -239,9 +251,10 @@ watch(() => [...floats.keys()], (keys) => {
 <style scoped>
 /* 칸 자체는 누름을 받지 않는다 — 알림·창만 */
 /* 자리(top·right 등)는 style 이 정한다 */
+/* z-index: 터미널·편집기의 스크롤 막대(xterm·monaco .visible 11)보다 위, 그룹 끌어 놓기 막(drop-layer 20)보다 아래 */
 .card-corner {
   position: absolute;
-  z-index: 5;
+  z-index: 12;
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -251,8 +264,19 @@ watch(() => [...floats.keys()], (keys) => {
 .card-corner > * {
   pointer-events: auto;
 }
-.corner-notices:empty {
-  display: none;
+.corner-notices {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 6px;
+  pointer-events: none;
+}
+.corner-notices > * {
+  pointer-events: auto;
+}
+.card-corner.at-left .corner-notices,
+.card-corner.at-left :deep(.card-drawer) {
+  align-items: flex-start;
 }
 /* 왼쪽 기준이면 왼쪽 정렬, 줄이기 단추는 칸의 안쪽(오른쪽)으로 */
 .card-corner.at-left {
