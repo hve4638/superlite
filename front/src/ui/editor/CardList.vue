@@ -13,6 +13,7 @@ import TerminalBadge from './TerminalBadge.vue';
 import LinkMark from './LinkMark.vue';
 import { backToParentItems } from '../../model/cardDrawer';
 import { cardDot } from '../../model/notifyFeed';
+import { pinnedFirst } from '../../model/decks';
 import { DND_CARD, cardDrag, editorDrag, endEditorDrag, hasCard, tabDragCard } from './tabDnd';
 
 // 덱의 오른쪽 세로 목록 = card 바 (ticket terminal-tab-panes·deck-unify-all-tabs) — 한 탭 = 덱 하나, 행은 덱의 card 이고 전부 동등하다
@@ -33,7 +34,7 @@ const rowDot = (t: Tab) => cardDot(scope.ctx, t);
 /** 표시 행 (ticket card-hierarchy) — 그룹 없는 것(탭 자신 포함)들, 그 뒤 그룹마다 헤더 + 그 그룹의 터미널 카드(탭 자신 포함). 그룹은
  *  tmux 세션의 group(와이어 v28, `superlite group`)으로만 정해지고 터미널 아닌 카드는 늘 그룹 없음. 부모·자식 관계는 없다 */
 type Row =
-  | { kind: 'card'; item: Tab; self: boolean; group: string | null; term?: number; last?: boolean; placeholder?: boolean; lifted?: boolean }
+  | { kind: 'card'; item: Tab; self: boolean; group: string | null; pinned: boolean; term?: number; last?: boolean; placeholder?: boolean; lifted?: boolean }
   | { kind: 'group'; name: string; lifted?: boolean };
 /** 카드의 tmux 세션 id — 터미널 카드만 (그룹·이름 변경·종료의 단위) */
 function tmuxOf(c: Tab): string | null {
@@ -50,6 +51,11 @@ function gidOf(c: Tab): string | null {
 function groupable(c: Tab): boolean {
   return gidOf(c) !== null;
 }
+/** 고정된 card 인가 (ticket card-group-demo-review, 와이어 v59) — 보관소 card 의 pinned. 자기 구역(그룹·그룹 밖)의 맨 위에 모이고,
+ *  끌어서는 같은 구역의 고정된 card 사이에서만 자리를 바꾼다 (다른 그룹·다른 덱으로 가지 못한다, 사용자 결정 2026-11-23) */
+function isPinned(c: Tab): boolean {
+  return (c.kind === 'terminal' || c.kind === 'plugin') && decks.pinned(c);
+}
 function groupOf(c: Tab): string | null {
   const id = gidOf(c);
   if (id === null) return null;
@@ -58,22 +64,24 @@ function groupOf(c: Tab): string | null {
 }
 
 const rows = computed<Row[]>(() => {
-  const card = (item: Tab, group: string | null): Row => ({ kind: 'card', item, self: item === props.tab, group, term: item.kind === 'terminal' ? item.term : undefined });
+  const card = (item: Tab, group: string | null): Row => ({ kind: 'card', item, self: item === props.tab, group, pinned: isPinned(item), term: item.kind === 'terminal' ? item.term : undefined });
   const all = incoming.value ? [...allRows(), ...incoming.value.cards] : allRows();
   // 드래그 중엔 시뮬레이션(놓으면 될 순서·그룹)을 그린다 — 자리표시자가 목록 안을 실제로 옮겨 다닌다 (사용자 결정 2026-09-22 C안)
   const src = sim.value;
   const ordered = src ? src.order.flatMap((id) => all.filter((c) => c.id === id)) : all;
   const groupFn = (c: Tab): string | null => (src ? (src.group.get(c.id) ?? null) : pendingGroup.value?.id === c.id ? pendingGroup.value.group : groupOf(c));
-  const out: Row[] = [];
+  // 구역마다 고정된 card 가 앞 — 덱의 card 순서는 그대로 두고 여기서 가른다 (끄는 중의 자리표시자도 고정 구역 아래에 선다)
+  const free: Tab[] = [];
   const groups = new Map<string, Tab[]>();
   for (const c of ordered) {
     const g = groupFn(c);
-    if (g === null) out.push(card(c, null));
+    if (g === null) free.push(c);
     else groups.set(g, [...(groups.get(g) ?? []), c]);
   }
+  const out: Row[] = pinnedFirst(free, isPinned).map((c) => card(c, null));
   for (const [name, cards] of groups) {
     out.push({ kind: 'group', name });
-    for (const c of cards) out.push(card(c, name));
+    for (const c of pinnedFirst(cards, isPinned)) out.push(card(c, name));
     out[out.length - 1] = { ...(out[out.length - 1] as Extract<Row, { kind: 'card' }>), last: true };
   }
   const d = drag.value;
@@ -126,7 +134,8 @@ function onDragStart(e: DragEvent, d: NonNullable<typeof drag.value>): void {
   // single card(그룹 탭 자신)도 — 다른 card 바에 놓으면 그 덱의 card 가 되고, 탭 바에 놓으면 탭이 옮겨진다
   const card = d.kind === 'card' ? cardsOf(props.tab).find((c) => c.id === d.id) : undefined;
   // markRaw — reactive 안에 넣으면 ctx 가 프록시로 돌아와 받는 쪽의 같은 세션 비교가 어긋난다
-  if (card) cardDrag.src = markRaw({ ctx: scope.ctx, groupId: props.groupId, hostTabId: props.tab.id, card });
+  // 고정된 card 는 출처를 나누지 않는다 — 다른 card 바·탭 바가 받지 못한다
+  if (card && !isPinned(card)) cardDrag.src = markRaw({ ctx: scope.ctx, groupId: props.groupId, hostTabId: props.tab.id, card });
   if (d.kind === 'group') cardDrag.group = markRaw({ ctx: scope.ctx, groupId: props.groupId, hostTabId: props.tab.id, name: d.name, cards: cardsOf(props.tab).filter((c) => groupOf(c) === d.name) });
   if (e.dataTransfer) {
     e.dataTransfer.effectAllowed = 'move';
@@ -182,6 +191,11 @@ function onDragOver(e: DragEvent): void {
   if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
   const h = hit(e);
   const card = d.kind === 'card' ? allRows().find((c) => c.id === d.id) : undefined;
+  if (card && isPinned(card)) {
+    // 고정된 card — 같은 구역의 고정된 card 위에서만 자리를 바꾼다
+    const over = h?.card !== undefined ? allRows().find((c) => c.id === h.card) : undefined;
+    if (!over || !isPinned(over) || groupOf(over) !== groupOf(card)) return;
+  }
   const next = d.kind === 'card' ? simCard(cur, d.id, h, card !== undefined && groupable(card)) : simGroup(cur, d.name, h);
   if (next && !sameSim(cur, next)) sim.value = next;
 }
@@ -205,6 +219,7 @@ function incomingOf(e: DragEvent): Incoming | null {
     return { ids: g.cards.map((c) => c.id), cards: g.cards, from: { groupId: g.groupId, hostTabId: g.hostTabId }, group: g.name };
   }
   const t = tabDragCard(scope.ctx, props.groupId, props.tab);
+  if (t && isPinned(t.card)) return null;
   if (t) return { ids: [t.card.id], cards: [t.card], from: { groupId: t.groupId, hostTabId: t.hostTabId }, group: null };
   if (editorDrag.kind !== 'file' && editorDrag.kind !== 'folder') return null;
   if (incoming.value?.path === editorDrag.path) return incoming.value;
@@ -371,7 +386,7 @@ async function dropIncoming(inc: Incoming, next: Sim): Promise<void> {
   }
 }
 
-// 우클릭 메뉴 (ticket card-hierarchy) — 이름 변경과 종료. 그룹 넣기·빼기는 드래그가 맡는다 (사용자 결정 2026-09-21).
+// 우클릭 메뉴 (ticket card-hierarchy) — 이름 변경·고정과 종료. 그룹 넣기·빼기는 드래그가 맡는다 (사용자 결정 2026-09-21).
 // Rename 은 card 표시 이름이라 모든 card 가 받는다. 터미널 아닌 카드는 tmux 세션이 없어 git 인증·종료가 비활성. 메뉴를 빠뜨리면 웹에서
 // 브라우저 기본 메뉴가 뜬다 (앱은 전역 억제, 사용자 지적 2026-09-21). Kill Terminal 은 그 세션 하나, Kill Deck 은 덱 통째 (카드가 둘 이상일 때만)
 const renaming = ref<string | null>(null);
@@ -388,9 +403,14 @@ function onCardMenu(e: MouseEvent, card: Tab): void {
     checked: cur === mode,
     run: () => tmux !== null && void gitAuthListedTerminal(tmux, mode).catch(onGroupError),
   });
+  // 고정 — 보관소의 보존 card 만 (파일·폴더·비보존 card 는 보관소에 없어 값이 남지 않는다)
+  const sid = card.kind === 'terminal' || card.kind === 'plugin' ? decks.sidOf(card) : undefined;
+  const canPin = sid !== undefined && decks.store.cards.has(sid);
+  const pinned = isPinned(card);
   openContextMenu(e.clientX, e.clientY, [
     ...backToParentItems(scope.ctx, card),
     { label: 'Rename', run: () => { renaming.value = card.id; } },
+    { label: pinned ? 'Unpin' : 'Pin to Top', enabled: canPin, run: () => canPin && void decks.setPinned(sid, !pinned).catch((err: unknown) => notify('error', `Pin card: ${errText(err)}`)) },
     { separator: true },
     gitAuthItem('allow', 'Allow'), gitAuthItem('deny', 'Deny'), gitAuthItem('ask', 'Ask'),
     { separator: true },
@@ -525,6 +545,7 @@ function onClose(card: Tab) {
           @cancel="renaming = null"
         />
         <span v-else class="card-label" :class="{ 'close-requested': row.item.closeRequested === true }">{{ labelOf(row.item) }}</span>
+        <span v-if="row.pinned" class="codicon codicon-pinned card-pin" title="Pinned" />
         <span v-if="row.item.kind === 'plugin' && row.item.badge" class="card-badge">{{ row.item.badge }}</span>
         <TerminalBadge :inst="row.term !== undefined ? terminals.list.find((t) => t.id === row.term) : undefined" :dot="rowDot(row.item)" />
         <span class="card-close" :title="row.item.kind === 'terminal' ? 'Kill Terminal' : 'Close'" @click.stop="onClose(row.item)">
@@ -640,6 +661,12 @@ function onClose(card: Tab) {
   flex: 1;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+/* 고정 표시 (ticket card-group-demo-review) */
+.card-pin {
+  margin-left: 4px;
+  font-size: 12px;
+  opacity: 0.6;
 }
 /* 상태 점(7px)이 오른쪽 가장자리에 붙지 않게 — 행 높이 22px 에서 위·아래 여백(7.5px)과 같은 느낌 (사용자 지적 2026-09-23). × 가 보이면 그 앞으로 밀린다 */
 .card :deep(.term-badge) {

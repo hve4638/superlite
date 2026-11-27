@@ -48,6 +48,9 @@ fn cardBackend(v) -> backend {
 fn groupCards(v, group?, targets) -> lines {
   role: 카드 그룹 동사 group·ungroup 의 본체 (ticket card-hierarchy, 와이어 v28) — 그룹은 한 덱(탭 하나에 붙은 카드 묶음) 안에서만 뜻이 있고 전역이 아니다 (사용자 결정 2026-09-22): 같은 이름을 다른 덱에서 써도 다른 그룹이다. 덱의 어느 카드든 들어간다 — 탭 자리를 맡은 카드도 예외가 아니다 (덱은 일급 객체, 와이어 v29). `superlite group <group> <target...>` 은 대상 카드들을 그 그룹에(없으면 생성, 다른 그룹이면 이동), `superlite ungroup <target...>` 은 뺀다(group null). terminals.groupListed — 그룹은 별도 객체가 아니라 카드의 tmux 세션 환경변수에 남는 이름이라 마지막 카드가 빠지면 사라진다. 카드 목록(CardList)·사이드바(TerminalsView)가 같은 이름끼리 헤더 아래 모아 보인다. 부모·자식 관계는 없다 (사용자 결정 2026-09-15 — 등록부 parent 는 그대로, 표시에 쓰지 않는다). 최상위 동사인 이유: 그룹은 여러 카드를 아우르는 단위이고 이후 동사도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 resolveCard
 }
+fn pinCards(v, on, targets) -> lines {
+  role: 카드 고정 동사 pin·unpin 의 본체 (ticket card-group-demo-review, 사용자 결정 2026-11-23, 와이어 v59) — 고정된 카드는 자기 그룹(없으면 그룹 밖 구역)의 맨 위에 모이고 카드 목록에서 끌어 그 구역을 벗어나지 못한다. 값은 보관소 card 의 pinned (decks.setPinned). 대상 해석은 resolveCard
+}
 fn pubId(id) -> ref {
   role: 바깥 식별자 (사용자 결정 2026-09-24) — 내부 tmux 세션 id `$N` 을 셸 밖 표기 `@N` 으로. `$N` 은 셸이 `$154` 를 `$1`+`54` 로 펼쳐 따옴표가 필요했다. 내부 id·와이어·등록부는 `$N` 그대로이고 동사 경계에서만 바꾼다 — 모든 동사 출력(card new 의 id, agent list·whoami 의 `이름 (@id)`, whoami JSON 의 id·parent, group·close 의 결과 줄, 오류 문구)이 이 표기
 }

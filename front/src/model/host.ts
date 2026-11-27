@@ -723,6 +723,33 @@ registerVerb({
   run: (a, v) => groupCards(v, null, a.target as string[]),
 });
 
+/**
+ * 카드 고정 동사 pin·unpin (ticket card-group-demo-review, 사용자 결정 2026-11-23, 와이어 v59) — 고정된 카드는 자기 그룹(그룹이 없으면 그룹 밖
+ * 구역)의 맨 위에 모이고 카드 목록에서 끌어 그 구역을 벗어나지 못한다. 값은 보관소 card 의 pinned 라 재접속·다른 창에서도 같다.
+ * 그룹과 같은 이유로 최상위 동사다. 대상 해석은 resolveCard (터미널 카드)
+ */
+async function pinCards(v: VerbCtx, on: boolean, targets: string[]): Promise<string> {
+  const be = v.ctx.backend;
+  if (!be.listTerminals || !be.listAgents) throw new Error('이 세션의 백엔드는 카드 고정을 지원하지 않는다');
+  const ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
+  for (const id of ids) await v.ctx.decks.setPinned(id, on);
+  return ids.map((id) => `${on ? 'pinned' : 'unpinned'} ${pubId(id)}`).join('\n');
+}
+
+registerVerb({
+  name: 'pin',
+  help: 'Pin cards to the top of their group',
+  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
+  run: (a, v) => pinCards(v, true, a.target as string[]),
+});
+
+registerVerb({
+  name: 'unpin',
+  help: 'Unpin cards',
+  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
+  run: (a, v) => pinCards(v, false, a.target as string[]),
+});
+
 // 백그라운드 서비스(ticket background-service — 동사 service.start|stop|list·서비스 이벤트 훅)와 그 위의 플러그인 앱(ticket
 // plugin-apps — 동사 app.start|stop|list·팔레트 항목). 모듈 평가 순환(verbs → plugin → pluginApps → verbs) 때문에 둘 다 최상위
 // 부작용이 없다 — 내장 동사가 다 선 뒤 여기서 한 번, services 가 먼저 (pluginApps 가 그 이벤트를 구독한다)

@@ -11,23 +11,25 @@ import { pluginsEnabled } from '../model/plugin';
 import { moveSidebarItem, orderedSidebarItems } from '../model/pluginViews';
 import { notifyFeed } from '../model/notifyFeed';
 
-// 터미널 뷰 — 데몬이 tmux 방식(또는 tmux 를 못 써 plain 으로 대체 — 경고 배지)일 때만. Windows
-// (unsupported)와 attach 응답 전(unknown)·mock 은 아이콘 자체가 없다 (ticket term-list-reconnect)
-const items = computed<{ id: ViewletId; icon: string; label: string }[]>(() => [
-  { id: 'explorer', icon: 'codicon-files', label: 'Explorer' },
-  { id: 'search', icon: 'codicon-search', label: 'Search' },
-  { id: 'scm', icon: 'codicon-source-control', label: 'Source Control' },
+type Item = { id: ViewletId; icon: string; label: string };
+// 내장 항목은 두 구역 — 구분선을 사이에 두고, 빈 구역(과 그 구분선)은 그리지 않는다 (사용자 요청 2026-11-26, ticket activity-bar-reorder)
+const groups = computed(() => ([
+  [
+    { id: 'explorer', icon: 'codicon-files', label: 'Explorer' },
+    { id: 'search', icon: 'codicon-search', label: 'Search' },
+    { id: 'scm', icon: 'codicon-source-control', label: 'Source Control' },
+    // 터미널 뷰 — 데몬이 tmux 방식(또는 tmux 를 못 써 plain 으로 대체 — 경고 배지)일 때만. Windows
+    // (unsupported)와 attach 응답 전(unknown)·mock 은 아이콘 자체가 없다 (ticket term-list-reconnect)
+    ...(terminalState.mode === 'tmux' || terminalState.mode === 'plain'
+      // Sessions (ticket sessions-view) — terminals 절 + others 절(플러그인 앱 백엔드). id·아이콘은 유지 (사용자 확정 2026-09-24)
+      ? [{ id: 'terminals' as ViewletId, icon: 'codicon-terminal', label: 'Sessions' }]
+      : []),
+    // 플러그인 (ticket plugin-core) — VS Code Extensions 자리. relay 가 닿는 환경만 (mock 은 플러그인 폴더가 없다)
+    ...(pluginsEnabled() ? [{ id: 'plugins' as ViewletId, icon: 'codicon-package', label: 'Plugins' }] : []),
+  ],
   // 원격 탐색기 — 백엔드 HTTP API 가 있는 환경만 (mock 은 원격 개념이 없다)
-  ...(remoteEnabled()
-    ? [{ id: 'remote' as ViewletId, icon: 'codicon-remote-explorer', label: 'Remote Explorer' }]
-    : []),
-  ...(terminalState.mode === 'tmux' || terminalState.mode === 'plain'
-    // Sessions (ticket sessions-view) — terminals 절 + others 절(플러그인 앱 백엔드). id·아이콘은 유지 (사용자 확정 2026-09-24)
-    ? [{ id: 'terminals' as ViewletId, icon: 'codicon-terminal', label: 'Sessions' }]
-    : []),
-  // 플러그인 (ticket plugin-core) — VS Code Extensions 자리. relay 가 닿는 환경만 (mock 은 플러그인 폴더가 없다)
-  ...(pluginsEnabled() ? [{ id: 'plugins' as ViewletId, icon: 'codicon-package', label: 'Plugins' }] : []),
-]);
+  remoteEnabled() ? [{ id: 'remote', icon: 'codicon-remote-explorer', label: 'Remote Explorer' }] : [],
+] as Item[][]).filter((g) => g.length > 0));
 
 // 플러그인이 등록한 사이드바 항목 (api.sidebar.register, ticket plugin-views) — 내장 아래 구분선 뒤, 자기 구역(.plugin-items)
 // 안에서만 스크롤된다 (내장 항목은 늘 보인다). 순서는 사용자가 끌어 바꾸고 저장된다 (pluginViews.moveSidebarItem — 사용자
@@ -141,8 +143,10 @@ watch(() => [pluginItems.value.length, pluginList.value] as const, () => {
 <template>
   <div class="activitybar">
     <div class="actions-top">
+      <template v-for="(group, gi) in groups" :key="gi">
+      <div v-if="gi > 0" class="sep" />
       <div
-        v-for="item in items"
+        v-for="item in group"
         :key="item.id"
         class="action-item"
         :class="{ active: isActive(item.id) }"
@@ -165,10 +169,11 @@ watch(() => [pluginItems.value.length, pluginList.value] as const, () => {
           {{ liveTerminals }}
         </span>
       </div>
+      </template>
     </div>
     <!-- 플러그인 항목 구역 (ticket plugin-views) — 구분선 아래, 넘치면 여기만 스크롤 -->
     <template v-if="pluginItems.length">
-      <div class="plugin-sep" />
+      <div class="sep" />
       <div class="plugin-zone" :class="{ dragging: drag !== null }">
       <div ref="pluginList" class="plugin-items" @scroll="onPluginScroll">
         <div
@@ -300,14 +305,15 @@ watch(() => [pluginItems.value.length, pluginList.value] as const, () => {
   font-size: 12px;
 }
 
-/* ---- 플러그인 구역 — 내장과 구분선, 넘치면 여기만 세로 스크롤 (내장 항목과 하단 톱니는 늘 보인다) */
-.plugin-sep {
+/* 구역 사이 구분선 — 내장 두 구역 사이와 플러그인 구역 앞 */
+.sep {
   flex-shrink: 0;
   height: 1px;
   margin: 4px 12px;
   background: var(--vscode-activityBar-inactiveForeground);
   opacity: 0.35;
 }
+/* ---- 플러그인 구역 — 내장과 구분선, 넘치면 여기만 세로 스크롤 (내장 항목과 하단 톱니는 늘 보인다) */
 .plugin-zone {
   position: relative;
   flex: 0 1 auto;

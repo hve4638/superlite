@@ -772,10 +772,29 @@ export function createDecks(
     }
   }
 
+  // ---- 고정 (ticket card-group-demo-review, 사용자 결정 2026-11-23, 와이어 v59) — 보관소 card 의 pinned. 고정된 card 는 자기 그룹의 맨 위에
+  //      모인다 (pinnedFirst — 덱의 card 순서는 그대로 두고 그리는 곳이 가른다). 보관소에 없는 card(파일·폴더·비보존)는 고정할 수 없다
+
+  /** 고정된 card 인가 */
+  function pinned(c: Card): boolean {
+    const sid = sidOf(c);
+    return sid !== undefined && store.cards.get(sid)?.pinned === true;
+  }
+  /** 보관소 card 를 고정·해제 — 없는 card 는 보관소가 거절한다 */
+  async function setPinned(id: string, on: boolean): Promise<void> {
+    if (!backend.storeCardUpdate) throw new Error('이 세션의 백엔드는 card 고정을 지원하지 않는다');
+    await backend.storeCardUpdate(id, { pinned: on });
+  }
+
   return {
     store, load, places, sidOf, preserved, removeCard, closeDeck, openDeck, updatePluginDesc, sharedFor, replaceCard, endStaged,
-    deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard, markCloseRequested,
+    deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard, markCloseRequested, pinned, setPinned,
   };
+}
+
+/** 고정된 것을 앞으로 — 한 구역(그룹 하나·그룹 밖) 안의 순서를 그대로 둔 채 가른다 (card 목록·Sessions 뷰 호버 목록 공통) */
+export function pinnedFirst<T>(items: T[], pinned: (x: T) => boolean): T[] {
+  return [...items.filter(pinned), ...items.filter((x) => !pinned(x))];
 }
 
 // ---- 활성 세션 전달 shim

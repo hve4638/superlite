@@ -22,6 +22,7 @@ import {
   terminalState, terminals, refreshTerminals, attachTerminal, killDeckListed, killListedTerminal, renameDeckTerminal, renameListedTerminal, confirmKill,
 } from '../../model/terminal';
 import { activeCtx } from '../../model/ctx';
+import { pinnedFirst } from '../../model/decks';
 import {
   configEnabled, openTmuxConf, refreshTmuxProfiles, selectTmuxProfile, tmuxProfiles, updateTmuxProfiles,
 } from '../../model/configfiles';
@@ -104,7 +105,7 @@ function commitAppRename(a: ServiceInfo): void {
 // 이름도 보관소 것이다. 터미널의 실행 정보(명령·attach 수·활동 시각·에이전트)는 tmux 목록에서 붙인다. 보관소가 없으면 종전대로 tmux 목록.
 // 어느 창·탭에도 열려 있지 않은 deck(숨김)은 흐리게 — 다시 꺼내는 곳은 여기뿐이다 (사용자 확정 2026-09-26)
 // closeRequested 는 닫기 요청 꾸밈 (와이어 v53, ticket card-close-request-style) — 보관소 값, 덱은 card 가 모두 받았을 때
-type CardRow = { id: string; kind: string; name: string; group: string | null; deck: string; info?: TerminalInfo; closeRequested?: boolean };
+type CardRow = { id: string; kind: string; name: string; group: string | null; deck: string; info?: TerminalInfo; closeRequested?: boolean; pinned?: boolean };
 type DeckRow = { deck: string; label: string; cards: CardRow[]; rep?: TerminalInfo; hidden: boolean; multi: boolean };
 const decks = computed(() => activeCtx.value?.decks ?? null);
 const rows = computed<DeckRow[]>(() => {
@@ -118,7 +119,7 @@ const rows = computed<DeckRow[]>(() => {
         const info = c.kind === 'terminal' ? terminalState.list.find((t) => t.id === id) : undefined;
         // card 표시 이름 (와이어 v36) — 없으면 기본 이름 (터미널은 tmux 세션 이름)
         const name = c.name ?? info?.name ?? (typeof c.desc.title === 'string' ? c.desc.title : c.kind === 'plugin' ? String(c.desc.viewId ?? id) : id);
-        return [{ id, kind: c.kind, name, group: c.group, deck: d.key, info, closeRequested: c.closeRequested === true }];
+        return [{ id, kind: c.kind, name, group: c.group, deck: d.key, info, closeRequested: c.closeRequested === true, pinned: c.pinned === true }];
       });
       if (cards.length === 0) continue;
       const rep = cards.find((c) => c.info)?.info;
@@ -150,15 +151,16 @@ function toggleFlat(): void {
   localStorage.setItem(VIEW_KEY, flat.value ? 'flat' : 'deck');
 }
 
-/** 덱의 행들 — 카드 목록(CardList)과 같은 순서: 그룹 없는 카드, 그 뒤 그룹마다 헤더 + 구성원 */
+/** 덱의 행들 — 카드 목록(CardList)과 같은 순서: 그룹 없는 카드, 그 뒤 그룹마다 헤더 + 구성원. 구역마다 고정된 카드가 앞 */
 type Line = { kind: 'card'; name: string; grouped: boolean; cardKind: string; closeRequested?: boolean } | { kind: 'group'; name: string };
 function linesOf(r: DeckRow): Line[] {
-  const out: Line[] = r.cards.filter((c) => c.group === null).map((c): Line => ({ kind: 'card', name: c.name, grouped: false, cardKind: c.kind, closeRequested: c.closeRequested }));
+  const pin = (c: CardRow) => c.pinned === true;
+  const out: Line[] = pinnedFirst(r.cards.filter((c) => c.group === null), pin).map((c): Line => ({ kind: 'card', name: c.name, grouped: false, cardKind: c.kind, closeRequested: c.closeRequested }));
   const groups = new Map<string, CardRow[]>();
   for (const c of r.cards) if (c.group !== null) groups.set(c.group, [...(groups.get(c.group) ?? []), c]);
   for (const [name, members] of groups) {
     out.push({ kind: 'group', name });
-    for (const c of members) out.push({ kind: 'card', name: c.name, grouped: true, cardKind: c.kind, closeRequested: c.closeRequested });
+    for (const c of pinnedFirst(members, pin)) out.push({ kind: 'card', name: c.name, grouped: true, cardKind: c.kind, closeRequested: c.closeRequested });
   }
   return out;
 }
