@@ -12,7 +12,7 @@ let last: HTMLElement | null = null;
 const visible = (el: Element): boolean => el.isConnected && el.getClientRects().length > 0;
 
 /** Shadow DOM(기존 방식 PluginView) 안까지 내려간 포커스 요소 */
-function deepActive(): Element | null {
+export function deepActive(): Element | null {
   let ae = document.activeElement;
   while (ae?.shadowRoot?.activeElement) ae = ae.shadowRoot.activeElement;
   return ae;

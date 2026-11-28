@@ -46,6 +46,9 @@ function hookDrag(): void {
 
 let seq = 0;
 
+/** 어느 자식 웹뷰의 페이지가 눌릴 때마다 오른다 — 창 문서에는 그 누름의 mousedown 이 오지 않는다 (상태 표시줄 팝오버 닫기) */
+export const nativePresses = ref(0);
+
 const hits = (o: DOMRect, r: DOMRect): boolean =>
   o.width > 0 && o.height > 0 && o.left < r.right && o.right > r.left && o.top < r.bottom && o.bottom > r.top;
 
@@ -217,7 +220,9 @@ export function useNativePreview(opts: {
     const here = windowLabel !== null ? { target: windowLabel } : undefined;
     void t.event.listen('preview', (e) => {
       const p = e.payload as PreviewEvent & { label: string };
-      if (p.label === label) opts.onEvent(p);
+      if (p.label !== label) return;
+      if (p.kind === 'focus') nativePresses.value++;
+      opts.onEvent(p);
     }, here).then((f) => {
       if (unmounted) f();
       else off = f;
