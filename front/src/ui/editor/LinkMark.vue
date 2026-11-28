@@ -10,12 +10,14 @@ const props = defineProps<{ card: Tab }>();
 const ctx = useSessionScope().ctx;
 
 const parent = computed(() => (props.card.kind === 'deck' || props.card.kind === 'settings' || props.card.kind === 'downloads' ? null : parentOf(ctx, props.card)));
-const live = computed(() => props.card.kind !== 'deck' && props.card.linkedFrom !== undefined && parent.value?.card != null && isShown(ctx, props.card.linkedFrom));
-const title = computed(() => (parent.value === null ? '' : parent.value.card !== null ? `연결됨: ${parent.value.name} 에서` : `연결됨: ${parent.value.name} (닫힘)`));
+// 부모가 다른 창에 있어도 열린 것이다 (ticket card-link-cross-window)
+const opened = computed(() => parent.value !== null && (parent.value.card !== null || parent.value.other !== null));
+const live = computed(() => props.card.kind !== 'deck' && props.card.linkedFrom !== undefined && opened.value && isShown(ctx, props.card.linkedFrom));
+const title = computed(() => (parent.value === null ? '' : opened.value ? `연결됨: ${parent.value.name} 에서` : `연결됨: ${parent.value.name} (닫힘)`));
 </script>
 
 <template>
-  <span v-if="parent !== null" class="link-mark codicon codicon-link" :class="{ live, closed: parent.card === null }" :title="title" />
+  <span v-if="parent !== null" class="link-mark codicon codicon-link" :class="{ live, closed: !opened }" :title="title" />
 </template>
 
 <style scoped>

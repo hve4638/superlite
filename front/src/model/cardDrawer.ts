@@ -4,11 +4,12 @@
 //   비보존은 세션 메모리) `$refs` 키에 목록 하나로 둔다 — 같은 card 를 연 모든 자리가 같은 목록을 본다. 항목을 열면 본 것(seen)으로
 //   적고, 그 파일·URL 은 이 card 에 연결된 card 로 뜬다 (editors.openLinked).
 // - 연결: 이 card 에서 열린 card — 탭의 linkedFrom 이 이 card 의 id 인 것. "출처만 기억하는 관계" 라 그룹·순서·닫기와 무관하다.
+//   같은 묶음의 다른 창에 있는 card 도 연결이다 (ticket card-link-cross-window — editors.otherCards, 누르면 그 창이 앞으로 온다).
 // - 요청: 이 card 에서 온 확인 요청(requestGate 의 ask, git 자격 증명). 기존 확인 경로(확인 창·카드 알림)는 그대로이고 여기서도 보인다.
 //   이 창 메모리 — 대기 중인 것과 최근에 끝난 것 몇 건.
 // 모듈 최상위 부작용 없음.
 import { reactive } from '@vue/reactivity';
-import type { Card, LinkMode, Tab } from './editors';
+import type { Card, LinkMode, OtherCard, Tab } from './editors';
 import type { SessionCtx } from './session';
 import type { ContextMenuItem } from './workbench';
 
@@ -62,11 +63,18 @@ export function cardName(c: Card): string {
   return c.label ?? c.name;
 }
 
-/** 연결된 card 의 부모 — 이 세션에 열려 있으면 card, 닫혔으면 null. name 은 열려 있으면 지금 이름, 아니면 연결한 때의 이름 */
-export function parentOf(ctx: SessionCtx, c: Card): { card: Card | null; name: string } | null {
+/** 연결된 card 의 부모 — 이 창에 열려 있으면 card, 다른 창에 있으면 other, 닫혔으면 둘 다 null. name 은 열려 있으면 지금 이름, 아니면
+ *  연결한 때의 이름 */
+export function parentOf(ctx: SessionCtx, c: Card): { card: Card | null; other: OtherCard | null; name: string } | null {
   if (c.linkedFrom === undefined) return null;
   const p = findCard(ctx, c.linkedFrom);
-  return { card: p, name: p !== null ? cardName(p) : c.linkedName ?? c.linkedFrom };
+  const o = p === null ? findOther(ctx, c.linkedFrom) : null;
+  return { card: p, other: o, name: p !== null ? cardName(p) : o !== null ? o.name : c.linkedName ?? c.linkedFrom };
+}
+
+/** 다른 창에서 서랍 id 로 card 를 찾는다 */
+export function findOther(ctx: SessionCtx, id: string): OtherCard | null {
+  return ctx.editors.otherCards().find((o) => o.id === id || o.did === id) ?? null;
 }
 
 /** 서랍 id 의 card 가 지금 화면에 보이는가 — 어느 그룹이든 활성 탭(덱이면 그 활성 card)이 그것. 연결 표시의 색 (ticket card-link-drawer,
@@ -77,7 +85,7 @@ export function isShown(ctx: SessionCtx, id: string): boolean {
     if (!t || t.kind === 'settings' || t.kind === 'downloads') return false;
     const c = t.kind === 'deck' ? t.cards.tabs.find((x) => x.id === t.cards.activeTabId) : t;
     return c !== undefined && (c.id === id || drawerId(ctx, c) === id);
-  });
+  }) || ctx.editors.otherCards().some((o) => o.shown && (o.id === id || o.did === id));
 }
 
 /** 이 세션에서 서랍 id 로 card 를 찾는다 (탭 id·보관소 id 둘 다) — 여러 자리에 있으면 첫 것 */
@@ -103,6 +111,11 @@ export function linkedTo(ctx: SessionCtx, id: string): Card[] {
   return out;
 }
 
+/** 다른 창에서 이 card 에 연결된 card 들 */
+export function linkedElsewhere(ctx: SessionCtx, id: string): OtherCard[] {
+  return ctx.editors.otherCards().filter((o) => o.linkedFrom === id);
+}
+
 /** card 를 보이게 — 덱 안이면 그 덱에서 활성, 아니면 탭 활성 */
 export function showCard(ctx: SessionCtx, c: Card): void {
   const loc = ctx.editors.locate(c.id);
@@ -111,14 +124,22 @@ export function showCard(ctx: SessionCtx, c: Card): void {
 }
 
 /** 탭·card 우클릭 메뉴의 부모로 돌아가기 (사용자 2026-11-27, 본문의 출처 칩을 대신한다) — 연결된 card 면 항목과 구분선, 아니면 빈 목록.
- *  덱 탭이면 보이는 card 의 부모. 부모가 닫혔으면 흐린 항목 */
+ *  덱 탭이면 보이는 card 의 부모. 부모가 다른 창에 있으면 그 창을 앞으로 올려 보인다 (사용자 2026-11-28). 닫혔으면 흐린 항목 */
 export function backToParentItems(ctx: SessionCtx, t: Tab): ContextMenuItem[] {
   const c = t.kind === 'deck' ? t.cards.tabs.find((x) => x.id === t.cards.activeTabId) : t.kind === 'settings' || t.kind === 'downloads' ? undefined : t;
   const p = c === undefined ? null : parentOf(ctx, c);
   if (p === null) return [];
-  const card = p.card;
+  const { card, other } = p;
+  const open = card !== null || other !== null;
   return [
-    { label: card !== null ? `Back to ${p.name}` : `Back to ${p.name} (closed)`, enabled: card !== null, run: () => card !== null && showCard(ctx, card) },
+    {
+      label: open ? `Back to ${p.name}` : `Back to ${p.name} (closed)`,
+      enabled: open,
+      run: () => {
+        if (card !== null) showCard(ctx, card);
+        else if (other !== null) ctx.editors.showOther(other);
+      },
+    },
     { separator: true },
   ];
 }

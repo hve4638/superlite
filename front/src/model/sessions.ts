@@ -1,7 +1,8 @@
 import { effect, reactive, watch } from '@vue/reactivity';
 import type { ThinBackend } from '../backend/types';
 import { activeCtx } from './ctx';
-import { deckMetaOf, type OpenRequest, type SplitSide, type TabHandoff } from './editors';
+import { deckMetaOf, type OpenRequest, type OtherCard, type SplitSide, type TabHandoff } from './editors';
+import { drawerId, findCard, showCard } from './cardDrawer';
 import { notify } from './notifications';
 import { createSessionCtx, type SessionCtx, type SessionSnapshot } from './session';
 import { applyFontZoom, fontZoom, type FontZoom, type TerminalInstance, type TerminalSnapshot } from './terminal';
@@ -196,6 +197,7 @@ function addLocal(tab: SessionTab, backend?: ThinBackend): SessionCtx {
   ctxs.set(tab.id, ctx);
   sessions.list.push({ ...tab });
   bindOpenPriority(tab, ctx);
+  bindOtherWindows(tab, ctx);
   // 요청자 요청은 그 세션의 연결로 오므로 컨텍스트에 묶어 처리기로 넘긴다 (탭은 id 로 재조회 —
   // 이름·root 는 이후 바뀐다)
   ctx.backend.onRequest?.((method, params) => {
@@ -277,6 +279,7 @@ function removeLocal(id: string): void {
   initFailed.delete(id);
   untrackWorkspace(id);
   broadcastPriority(id, null); // 다른 창이 옛 순위를 믿고 이 창으로 열기를 넘기지 않게
+  broadcastCards(id, null);
   if (idx !== -1) sessions.list.splice(idx, 1);
   ctx.linked.dispose();
   ctx.backend.dispose?.();
@@ -570,12 +573,23 @@ export function initSessions(): void {
     if (p.rank === null) remoteRank.delete(key);
     else remoteRank.set(key, { rank: p.rank, ts: p.ts });
   });
+  // 늦게 뜬 창의 물음 — 순위와 card 목록(ticket card-link-cross-window)을 함께 답한다
   listenHere('open-priority-query', () => {
     for (const t of sessions.list) {
       const c = ctxs.get(t.id);
-      if (c) broadcastPriority(t.id, bestRank(c));
+      if (c) {
+        broadcastPriority(t.id, bestRank(c));
+        broadcastCards(t.id, c);
+      }
     }
   });
+  listenHere('card-links', (e) => {
+    const p = e.payload as CardsNotice;
+    const key = `${p.window}\n${p.session}`;
+    if (p.cards === null) otherCards.delete(key);
+    else otherCards.set(key, p.cards);
+  });
+  listenHere('card-show', (e) => onCardShow(e.payload as { session: string; id: string }));
   listenHere('open-file-request', (e) => onOpenFileRequest(e.payload as OpenFileRequest));
   // 서브 창에서 포커스된 편집기 파일 — 이 창(메인) 탐색기가 따라간다. 창은 앞으로 오지 않는다
   listenHere('explorer-reveal', (e) => {
@@ -1075,6 +1089,7 @@ function openHere(ctx: SessionCtx, req: OpenRequest): unknown {
       case 'url': return e.openUrl(req.url, { proxy: req.proxy, app: req.app });
       case 'folder': return e.openFolderTab(req.path);
       case 'settings': return e.openSettings(req.page);
+    case 'linked': return e.openLinked(null, req.from, req.what, req.mode);
     }
   } finally {
     receivingOpen = false;
@@ -1111,4 +1126,69 @@ export function hasAnyDirty(): boolean {
  *  죽이지 않기 위해 합집합이 필요하다). sessions.list 와 각 목록을 읽어 반응성이 잡힌다 */
 export function allTerminals(): TerminalInstance[] {
   return sessions.list.flatMap((t) => ctxs.get(t.id)?.terminals.terminals.list ?? []);
+}
+
+// ---- 창을 넘은 card 연결 (ticket card-link-cross-window, 사용자 결정 2026-11-28). 카드 서랍의 연결 목록·사슬 색·Back to·연결 열기는
+// 연결된 card 와 부모가 다른 창에 있어도 이어져야 한다. 각 창이 세션마다 자기 card 목록(editors.cardsHere — 탭 id·서랍 id·이름·
+// 연결 출처·보이는가·본 시각)을 같은 묶음의 창들에 card-links 로 알리고(바뀔 때마다, 늦게 뜬 창의 open-priority-query 에도), 받은
+// 창은 otherCards 에 모아 editors 의 OtherWindows seam 으로 내놓는다. 다른 창의 card 를 보이기는 card-show, 그 창에서 연결 열기는
+// open-file-request 의 kind 'linked'. 세션은 열기 우선순위와 같은 세션 키(tab.id)로 맞춘다
+
+/** cards null = 이 창에서 그 세션이 빠졌다 */
+type CardsNotice = { window: string; session: string; cards: OtherCard[] | null };
+
+/** 다른 창의 card — 키 "창\n세션키". 서랍·사슬이 그리므로 반응형 */
+const otherCards = reactive(new Map<string, OtherCard[]>());
+
+function cardsOf(ctx: SessionCtx): OtherCard[] {
+  return ctx.editors.cardsHere((c) => drawerId(ctx, c)).map((c) => ({ ...c, window: windowLabel! }));
+}
+
+function broadcastCards(id: string, ctx: SessionCtx | null): void {
+  if (!multiWindow()) return;
+  const payload: CardsNotice = { window: windowLabel!, session: id, cards: ctx === null ? null : cardsOf(ctx) };
+  void groupWindows().then((ws) => {
+    for (const w of ws) void tauri!.core.invoke('forward', { toWindow: w, event: 'card-links', payload }).catch(() => {});
+  });
+}
+
+/** 세션 컨텍스트마다 — card 목록이 바뀌면 알리고(한 번에 몰린 변화는 한 번), 다른 창 seam 을 건다 */
+function bindOtherWindows(tab: SessionTab, ctx: SessionCtx): void {
+  if (!multiWindow()) return;
+  const id = tab.id;
+  let queued = false;
+  // 본 시각은 반응형이 아니라 활성 탭이 바뀔 때 함께 바뀐다 — 그 변화로 다시 읽는다 (같은 문자열이면 알리지 않는다)
+  watch(() => JSON.stringify(cardsOf(ctx)), () => {
+    if (queued) return;
+    queued = true;
+    queueMicrotask(() => {
+      queued = false;
+      if (ctxs.get(id) === ctx) broadcastCards(id, ctx);
+    });
+  }, { immediate: true });
+  ctx.editors.setOtherWindows({
+    cards: () => [...otherCards].flatMap(([k, list]) => (k.endsWith(`\n${id}`) ? list : [])),
+    show: (c) => {
+      void tauri!.core.invoke('forward', { toWindow: c.window, event: 'card-show', payload: { session: id, id: c.id } }).catch(() => {
+        otherCards.delete(`${c.window}\n${id}`);
+      });
+    },
+    open: (window, req) => {
+      const payload: OpenFileRequest = { ...req, session: id };
+      void tauri!.core.invoke('forward', { toWindow: window, event: 'open-file-request', payload }).catch(() => {
+        otherCards.delete(`${window}\n${id}`);
+        void openHere(ctx, req);
+      });
+    },
+  });
+}
+
+/** 다른 창이 이 창의 card 를 보여 달라고 했다 (서랍의 연결 항목·Back to) — 그 card 를 보이고 창을 앞으로 */
+function onCardShow(p: { session: string; id: string }): void {
+  const ctx = ctxs.get(p.session);
+  const c = ctx && findCard(ctx, p.id);
+  if (!ctx || !c) return;
+  showCard(ctx, c);
+  activateSession(p.session);
+  void tauri?.window.getCurrentWindow().setFocus();
 }

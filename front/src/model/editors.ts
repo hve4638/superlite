@@ -343,7 +343,44 @@ export type OpenRequest =
   | { kind: 'diff'; path: string; deleted?: boolean; commit?: string; from?: string; against?: string }
   | { kind: 'url'; url: string; proxy?: boolean; app?: string }
   | { kind: 'folder'; path: string }
-  | { kind: 'settings'; page?: SettingsPage };
+  | { kind: 'settings'; page?: SettingsPage }
+  /** 연결 열기 (openLinked, ticket card-link-cross-window) — 부모는 보낸 창에 있다. 받은 창은 자기 안에서만 자리를 고른다 */
+  | { kind: 'linked'; from: { id: string; name: string }; what: LinkWhat; mode: 'window' | 'new' };
+
+/** 연결 열기의 대상 — file 은 편집기가 쓰는 경로(wire) */
+export type LinkWhat = { file: string; line?: number } | { url: string; proxy?: boolean };
+
+/** 같은 묶음의 다른 창에 있는 card (ticket card-link-cross-window) — sessions 가 창 사이 방송으로 모은다. 서랍의 연결 목록·사슬 색·
+ *  Back to·연결 열기가 창을 넘어 본다 */
+export interface OtherCard {
+  window: string;
+  /** 탭 id */
+  id: string;
+  /** 서랍 id (cardDrawer.drawerId — 보존 card 는 보관소 id) */
+  did: string;
+  name: string;
+  kind: Card['kind'];
+  /** 플러그인 card 의 아이콘 */
+  icon?: string;
+  /** 파일·프리뷰는 경로, URL 은 주소 */
+  target?: string;
+  linkedFrom?: string;
+  linkedName?: string;
+  /** 그 창 어느 그룹의 활성 card 인가 */
+  shown: boolean;
+  /** 이 card 를 든 그룹 탭을 마지막으로 본 시각 (ms) — 연결 창 고르기(linkedWindowOf)가 창을 넘어 견준다 */
+  seen: number;
+}
+
+/** 다른 창 seam (ticket card-link-cross-window) — editors 가 창을 모르기 위한 것 (setRemoteOpener 와 같은 꼴). sessions 가 건다 */
+export interface OtherWindows {
+  /** 다른 창들의 card — 이 창에도 있는 id 는 sessions 가 아니라 otherCards 가 거른다 (옮긴 직후 옛 방송) */
+  cards(): OtherCard[];
+  /** 그 창을 앞으로 올리고 그 card 를 보인다 */
+  show(c: OtherCard): void;
+  /** 그 창에서 연다 */
+  open(window: string, req: OpenRequest): void;
+}
 
 /** 화면 배치 트리 — 리프는 그룹 id, 분기는 행(row: 좌우)/열(column: 상하) 컨테이너.
  *  그룹 순회는 flat 한 editors.groups 로 하고, 이 트리는 배치·분할 위치만 담당한다. */
@@ -1188,19 +1225,24 @@ export function createEditors(backend: ThinBackend) {
    *  - new: 늘 열기 우선순위의 그룹에 새 탭. 그 뒤 window 열기는 마지막으로 본 연결 창으로 간다.
    *  넣을 그룹에 같은 파일 card 가 이미 있으면(파일 card id 는 경로로 정해져 한 그룹에 둘을 둘 수 없다) 그것을 보이기만 하고 출처는 바꾸지
    *  않는다. 부모가 이 창에 없으면 보통 열기. 파일은 openFile 과 같은 종류(HTML 은 설정대로 프리뷰)이고, 플러그인 뷰가 맡는 파일과
-   *  .slview 는 openFile 그대로 연다 (연결 없이 — 그 탭은 플러그인·slview 가 만든다). 다른 창으로의 열기 넘김(openElsewhere)은 하지 않는다 */
+   *  .slview 는 openFile 그대로 연다 (연결 없이 — 그 탭은 플러그인·slview 가 만든다).
+   *  다른 창 (ticket card-link-cross-window, 사용자 결정 2026-11-28 A안): window 의 "같은 대상" 과 "연결 창" 은 같은 묶음의 다른 창까지
+   *  찾는다 — 연결 창은 이 창 것과 다른 창 것 가운데 마지막으로 본 것. 다른 창이면 그 창에 연결 열기를 넘긴다. 연결 창이 어디에도 없을
+   *  때(와 new)는 창 간 열기 우선순위(openElsewhere)를 따른다. deck 은 부모 자리라 넘기지 않는다.
+   *  parentTabId 가 null 이면 다른 창이 넘긴 열기다 — 부모가 없고, 이 창 안에서만 고른다 (다시 넘기면 핑퐁) */
   async function openLinked(
-    parentTabId: string,
+    parentTabId: string | null,
     from: { id: string; name: string },
-    what: { file: string; line?: number } | { url: string; proxy?: boolean },
+    what: LinkWhat,
     mode: LinkMode = 'window',
   ): Promise<void> {
     if (!('url' in what) && (isSlview(what.file) || (what.line === undefined && viewOpener !== null && (await viewOpener(what.file))))) {
       if (isSlview(what.file)) await openFile(what.file);
       return;
     }
-    const loc = locate(parentTabId);
-    if (loc === null) {
+    const passed = parentTabId === null;
+    const loc = passed ? null : locate(parentTabId);
+    if (!passed && loc === null) {
       if ('url' in what) openUrl(what.url, { proxy: what.proxy });
       else if (what.line !== undefined) void openFileAt(what.file, what.line);
       else void openFile(what.file);
@@ -1209,6 +1251,7 @@ export function createEditors(backend: ThinBackend) {
     const reveal = (): void => {
       if (!('url' in what) && what.line !== undefined) editors.pendingReveal = { path: what.file, line: what.line };
     };
+    const pass = (window: string): void => others!.open(window, { kind: 'linked', from, what, mode: 'window' });
     if (mode === 'window') {
       const same = linkedCardOf(from.id, what);
       if (same) {
@@ -1216,6 +1259,8 @@ export function createEditors(backend: ThinBackend) {
         reveal();
         return;
       }
+      const there = passed ? undefined : otherCards().find((o) => o.linkedFrom === from.id && sameTarget(o, what));
+      if (there) return pass(there.window);
     }
     // 파일은 id 가 경로로 정해진다 — 넣을 그룹에 이미 있으면 보이기만
     const fileKind = 'url' in what ? null : what.line === undefined && isHtml(what.file) && settings.htmlOpen === 'preview' ? 'preview' : 'file';
@@ -1227,8 +1272,15 @@ export function createEditors(backend: ThinBackend) {
       reveal();
       return true;
     };
-    const parentTop = loc.deck ?? loc.tab;
-    const host = mode === 'deck' ? { group: loc.group, tab: parentTop } : mode === 'window' ? linkedWindowOf(from.id, parentTop.id) : null;
+    const parentTop = loc === null ? null : loc.deck ?? loc.tab;
+    const host = mode === 'deck' ? { group: loc!.group, tab: parentTop! } : mode === 'window' ? linkedWindowOf(from.id, parentTop?.id ?? null) : null;
+    if (mode === 'window' && !passed) {
+      // 다른 창의 연결 창 — 그 창의 그룹 탭마다 본 시각이 실려 온다 (card 마다 같은 탭이면 같은 값). 이 창 것보다 나중에 봤으면 그리로
+      const seenHere = host !== null && 'seen' in host ? host.seen : -1;
+      const best = otherCards().filter((o) => o.linkedFrom === from.id).reduce<OtherCard | null>((b, o) => (b === null || o.seen > b.seen ? o : b), null);
+      if (best !== null && best.seen > seenHere) return pass(best.window);
+    }
+    if (host === null && mode !== 'deck' && !passed && openElsewhere({ kind: 'linked', from, what, mode })) return;
     const group = host?.group ?? openTarget();
     if (showIfOpen(group)) return;
 
@@ -1247,8 +1299,8 @@ export function createEditors(backend: ThinBackend) {
       // deck: 부모 뒤로 — 같은 부모에서 먼저 연 card 들이 이어져 있으면 그 뒤. window: 연결 창의 끝
       let at: number | undefined;
       if (mode === 'deck') {
-        const cards = loc.deck?.cards.tabs ?? [];
-        at = loc.deck ? cards.indexOf(loc.tab as Card) + 1 : 1;
+        const cards = loc!.deck?.cards.tabs ?? [];
+        at = loc!.deck ? cards.indexOf(loc!.tab as Card) + 1 : 1;
         while (at < cards.length && cards[at].linkedFrom === from.id) at++;
       }
       if (!addCard(host.tab.id, card, { groupId: group.id, index: at })) return;
@@ -1280,9 +1332,14 @@ export function createEditors(backend: ThinBackend) {
     return null;
   }
 
+  /** 다른 창 card 가 대상과 같은가 (linkedCardOf 의 같은 대상 규칙) */
+  function sameTarget(o: OtherCard, what: LinkWhat): boolean {
+    return 'url' in what ? o.kind === 'url' && o.target === what.url : (o.kind === 'file' || o.kind === 'preview') && o.target === what.file;
+  }
+
   /** 부모 fromId 의 연결 창 가운데 마지막으로 본 것 — 부모가 선 그룹 탭(parentTopId)은 빼고, 그 부모에 연결된 card 를 든 그룹 탭.
-   *  본 차례(seenAt)가 없으면(새로고침 직후) 최근 포커스한 그룹·그 그룹의 탭 MRU 순 */
-  function linkedWindowOf(fromId: string, parentTopId: string): { group: EditorGroup; tab: Tab } | null {
+   *  본 차례(seenAt)가 없으면(새로고침 직후) 최근 포커스한 그룹·그 그룹의 탭 MRU 순. seen 은 그 본 시각 (다른 창 것과 견준다) */
+  function linkedWindowOf(fromId: string, parentTopId: string | null): { group: EditorGroup; tab: Tab; seen: number } | null {
     const ahead = (a: number[], b: number[]): boolean => {
       const i = a.findIndex((v, j) => v !== b[j]);
       return i !== -1 && a[i] > b[i];
@@ -1301,7 +1358,7 @@ export function createEditors(backend: ThinBackend) {
         if (best === null || ahead(key, best.key)) best = { group: g, tab: t, key };
       }
     }
-    return best;
+    return best === null ? null : { group: best.group, tab: best.tab, seen: best.key[0] };
   }
 
   /** 터미널 탭 제목 갱신 — tmux 세션 이름이 오면(termTmux) 'bash' 자리에 들어간다 (카드 포함) */
@@ -1358,15 +1415,16 @@ export function createEditors(backend: ThinBackend) {
     editors.groupMru.unshift(id);
   }); // @vue/reactivity 의 watch 는 스케줄러가 없어 동기 — 대입 직후 openTarget 이 새 순서를 본다
 
-  /** 탭·card 를 마지막으로 본 차례 (이 창 메모리, ticket card-link-drawer) — 연결 창 고르기(linkedWindowOf)가 쓴다. 덱으로 감싸면 탭 id
-   *  가 바뀌므로 보이는 card id 도 함께 적는다 */
+  /** 탭·card 를 마지막으로 본 시각 (이 창 메모리, ticket card-link-drawer) — 연결 창 고르기(linkedWindowOf)가 쓴다. 덱으로 감싸면 탭 id
+   *  가 바뀌므로 보이는 card id 도 함께 적는다. 다른 창 것과 견주므로 차례가 아니라 시각(ms)이고, 같은 ms 에도 앞서도록 늘 1 이상 는다
+   *  (ticket card-link-cross-window) */
   const seenAt = new Map<string, number>();
   let seenSeq = 0;
   watch(() => {
     const t = activeTab();
     return t === null ? '' : t.kind === 'deck' ? `${t.id}\n${t.cards.activeTabId ?? ''}` : t.id;
   }, (k) => {
-    seenSeq++;
+    seenSeq = Math.max(seenSeq + 1, Date.now());
     for (const id of k.split('\n')) if (id !== '') seenAt.set(id, seenSeq);
   }, { immediate: true });
 
@@ -1379,6 +1437,48 @@ export function createEditors(backend: ThinBackend) {
   }
   function openElsewhere(req: OpenRequest): boolean {
     return remoteOpener?.(req) ?? false;
+  }
+
+  let others: OtherWindows | null = null;
+  function setOtherWindows(o: OtherWindows): void {
+    others = o;
+  }
+  /** 이 창의 card — 탭 id 와 서랍 id(didOf, 보관소를 아는 쪽이 준다). 다른 창에 방송하는 목록 (ticket card-link-cross-window) */
+  function cardsHere(didOf: (c: Card) => string): Omit<OtherCard, 'window'>[] {
+    const out: Omit<OtherCard, 'window'>[] = [];
+    for (const g of editors.groups) {
+      const top = g.tabs.find((t) => t.id === g.activeTabId);
+      const shownId = top === undefined ? undefined : top.kind === 'deck' ? top.cards.activeTabId : top.id;
+      for (const t of g.tabs) {
+        if (t.kind === 'settings' || t.kind === 'downloads') continue;
+        const cards = t.kind === 'deck' ? t.cards.tabs : [t];
+        const seen = Math.max(seenAt.get(t.id) ?? 0, ...cards.map((c) => seenAt.get(c.id) ?? 0));
+        for (const c of cards) {
+          const target = c.kind === 'url' ? c.url : c.kind === 'file' || c.kind === 'preview' ? c.path : undefined;
+          out.push({
+            id: c.id, did: didOf(c), name: c.label ?? c.name, kind: c.kind, shown: t === top && c.id === shownId, seen,
+            ...(c.kind === 'plugin' && c.icon !== undefined ? { icon: c.icon } : {}),
+            ...(target !== undefined ? { target } : {}),
+            ...(c.linkedFrom !== undefined ? { linkedFrom: c.linkedFrom, linkedName: c.linkedName } : {}),
+          });
+        }
+      }
+    }
+    return out;
+  }
+  /** 다른 창의 card — 이 창에도 있는 id 는 뺀다 (옮겨 온 직후 그 창의 옛 방송) */
+  function otherCards(): OtherCard[] {
+    const list = others?.cards() ?? [];
+    if (list.length === 0) return list;
+    const here = new Set<string>();
+    for (const g of editors.groups) for (const t of g.tabs) {
+      here.add(t.id);
+      if (t.kind === 'deck') for (const c of t.cards.tabs) here.add(c.id);
+    }
+    return list.filter((o) => !here.has(o.id));
+  }
+  function showOther(c: OtherCard): void {
+    others?.show(c);
   }
 
   /** 그룹을 지정하지 않은 열기의 대상 그룹 (ticket editor-group-open-priority) — 순위(high > 보통 > low)가 가장
@@ -2740,7 +2840,7 @@ export function createEditors(backend: ThinBackend) {
     splitGroup, closeEmptyGroup, toggleGroupLock, setGroupOpenPriority, updateContent, changeEol, setOrphaned, remapPaths, closePathTabs,
     reloadDocFromDisk, hasDirtyDocs, saveActive, overwriteConflict, revertConflict, changeIndent,
     snapshot, restore, hydrate, takeTabForHandoff, acceptTab,
-    openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener,
+    openTerminalTab, closeTerminalTabs, setTerminalCloser, renameTerminalTab, setDeckName, focusTerminalTab, setRemoteOpener, setOtherWindows, cardsHere, otherCards, showOther,
     addCard, attachCards, setActiveCard, moveCards, closeCard, swapCard, pathCard, activeLeaf, openCardInDeck, openLinked, insertTab, openDeckTab, hostOf, refreshDeckTitle, toggleCardBar,
     renameDeck, renameCard, applyDeckMeta, locate, openCardsDeck, onCardEvent, onDocSaved, ensureDoc,
   };

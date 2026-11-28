@@ -1,4 +1,4 @@
-import { Card, LinkMode, Tab } from './editors'
+import { Card, LinkMode, OtherCard, Tab } from './editors'
 import { SessionCtx } from './session'
 import { ContextMenuItem } from './workbench'
 
@@ -23,10 +23,16 @@ export fn drawerId(ctx, card) -> id {
 }
 export fn cardName, findCard, linkedTo, showCard
 export fn parentOf(ctx, card) -> parent? {
-  role: 연결된 card 의 부모 — 열려 있으면 card 와 지금 이름, 닫혔으면 card null 과 연결한 때의 이름
+  role: 연결된 card 의 부모 — 이 창에 열려 있으면 card 와 지금 이름, 다른 창에 있으면 other(OtherCard)와 그 이름 (ticket card-link-cross-window), 닫혔으면 둘 다 null 과 연결한 때의 이름
+}
+export fn findOther(ctx, id) -> OtherCard? {
+  role: 다른 창에서 서랍 id(또는 탭 id)로 card 찾기 — editors.otherCards (ticket card-link-cross-window)
+}
+export fn linkedElsewhere(ctx, id) -> OtherCard[] {
+  role: 다른 창에서 이 card 에 연결된 card 들 — 서랍 연결 목록이 이 창 것 뒤에 "다른 창" 표시로 보이고, 누르면 editors.showOther 로 그 창이 앞으로 온다 (사용자 결정 2026-11-28)
 }
 export fn backToParentItems(ctx, tab) -> items {
-  role: 탭·card 우클릭 메뉴의 부모로 돌아가기 (사용자 2026-11-27, 본문 출처 칩 대신) — 연결된 card 면 항목과 구분선, 덱 탭은 보이는 card 기준, 부모가 닫혔으면 흐린 항목
+  role: 탭·card 우클릭 메뉴의 부모로 돌아가기 (사용자 2026-11-27, 본문 출처 칩 대신) — 연결된 card 면 항목과 구분선, 덱 탭은 보이는 card 기준, 부모가 다른 창에 있으면 그 창을 앞으로 올려 보인다(editors.showOther, 사용자 결정 2026-11-28), 어느 창에도 없으면 흐린 항목
 }
 export fn openLinkedFrom(ctx, parent, what, mode?) {
   role: parent 에 연결된 card 로 연다 (editors.openLinked, mode 기본 window) — 서랍 참조·sl open·터미널 링크 클릭이 부른다
@@ -35,7 +41,7 @@ export fn linkModeOf(event, terminal?) -> mode? {
   role: 누름 → 연결 열기의 자리 (사용자 결정 2026-11-27) — 휠 클릭 deck, Ctrl+클릭 new, 그냥 클릭 window. 터미널 링크는 그냥 클릭이 커서·선택 몫이라 한 단계씩 민다: Ctrl+클릭 window, Ctrl+Shift+클릭 new, 휠 deck, 그 밖은 null(열지 않음)
 }
 export fn isShown(ctx, id) -> bool {
-  role: 서랍 id 의 card 가 지금 화면에 보이는가 (어느 그룹이든 활성 탭, 덱이면 그 활성 card) — 연결 표시(LinkMark)의 색
+  role: 서랍 id 의 card 가 지금 화면에 보이는가 (어느 그룹이든 활성 탭, 덱이면 그 활성 card) — 연결 표시(LinkMark)의 색. 다른 창의 보이는 card 도 센다 (ticket card-link-cross-window)
 }
 export type DrawerPane
 export type DrawerUi

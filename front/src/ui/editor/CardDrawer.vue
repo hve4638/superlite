@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
-import type { Card, PluginTab, TerminalTab } from '../../model/editors';
+import type { Card, OtherCard, PluginTab, TerminalTab } from '../../model/editors';
 import { baseName } from '../../model/editors';
-import { cardName, drawerId, drawerUi, linkedTo, linkModeOf, openLinkedFrom, parseRefs, REFS_KEY, requestsOf, showCard, type CardRef, type CardRequest, type DrawerPane } from '../../model/cardDrawer';
+import { cardName, drawerId, drawerUi, linkedElsewhere, linkedTo, linkModeOf, openLinkedFrom, parseRefs, REFS_KEY, requestsOf, showCard, type CardRef, type CardRequest, type DrawerPane } from '../../model/cardDrawer';
 import { forwardSupported } from '../../model/forward';
 import { useSessionScope } from './sessionScope';
 
 // 카드 서랍 (ticket card-link-drawer) — 카드 모서리 칸(CardCorner) 맨 위. 모양은 사용자 선택(2026-11-26): 펼치면 후보 D 의 글자 칩 줄
-// ("요청 N · 참조 N · 연결 N" + 접기), 접으면 후보 C 처럼 버튼 하나(대기 요청·안 본 참조 수 배지). 칩을 누르면 그 목록이 칩 줄의 안쪽
+// ("요청 N · 참조 N · 연결 N" + 접기), 접으면 후보 C 처럼 버튼 하나(대기 요청·안 본 참조 수 배지, 아이콘은 서랍 상자 archive — 사용자 2026-11-28, docs/design/card-drawer-fab-icons.html B). 칩을 누르면 그 목록이 칩 줄의 안쪽
 // (칸이 위에 붙으면 아래, 아래에 붙으면 위)으로 열린다. 접힌 버튼, 펼친 때는 접기 버튼을 끌면 모서리 칸 전체가 옮겨 간다 (사용자
 // 2026-11-26) — 떠 있는 창을 끄는 것과 같은 자리 기록($corner). 움직이지 않고 떼면 그냥 누름이다. 모델은 model/cardDrawer — 참조는 card 의 상태 보관소 `$refs`, 연결은
 // 탭의 linkedFrom, 요청은 이 창 메모리
@@ -50,6 +50,8 @@ onBeforeUnmount(() => {
 // 최근 것이 위
 const refList = computed(() => [...refs.value].reverse());
 const links = computed(() => linkedTo(ctx, cardId.value));
+/** 다른 창에 있는 연결 (ticket card-link-cross-window) — 이 창 것 뒤에 "다른 창" 표시로 */
+const linksElsewhere = computed(() => linkedElsewhere(ctx, cardId.value));
 /** 요청은 터미널 card 의 tmux 세션 id 로 모인다 (requestGate·자격 증명이 아는 자리) */
 const requests = computed<CardRequest[]>(() => {
   if (props.tab.kind !== 'terminal') return [];
@@ -59,7 +61,7 @@ const requests = computed<CardRequest[]>(() => {
 
 const count = computed(() => ({
   req: requests.value.filter((r) => r.state === 'pending').length,
-  link: links.value.length,
+  link: links.value.length + linksElsewhere.value.length,
   ref: refs.value.filter((r) => !r.seen).length,
 }));
 /** 접힌 버튼의 배지 — 사용자가 볼 것(대기 요청·안 본 참조) */
@@ -178,7 +180,7 @@ function dropRef(r: CardRef): void {
 function goLink(c: Card): void {
   showCard(ctx, c);
 }
-function linkIcon(c: Card): string {
+function linkIcon(c: Card | OtherCard): string {
   if (c.kind === 'url') return 'globe';
   if (c.kind === 'terminal') return 'terminal';
   if (c.kind === 'folder') return 'folder';
@@ -200,7 +202,7 @@ function reqSub(r: CardRequest): string {
 <template>
   <div ref="root" class="card-drawer" :class="{ up }">
     <button v-if="!open" class="drawer-fab" :class="{ dragging }" title="서랍 — 요청·참조·연결 (끌어서 옮기기)" @pointerdown="pressDown" @click="toggle">
-      <span class="codicon codicon-check" />
+      <span class="codicon codicon-archive" />
       <span v-if="waiting > 0" class="drawer-badge" :class="{ warn: count.req > 0 }">{{ waiting }}</span>
     </button>
     <div v-else class="drawer-chips" :class="{ dragging }">
@@ -224,12 +226,19 @@ function reqSub(r: CardRequest): string {
         </div>
       </template>
       <template v-else-if="pane === 'link'">
-        <div v-if="links.length === 0" class="empty">이 카드에서 연 카드가 없습니다</div>
+        <div v-if="links.length + linksElsewhere.length === 0" class="empty">이 카드에서 연 카드가 없습니다</div>
         <div v-for="c in links" :key="c.id" class="item" :title="c.path || c.name" @click="goLink(c)">
           <span class="codicon" :class="`codicon-${linkIcon(c)}`" />
           <div class="text">
             <div class="name">{{ cardName(c) }}</div>
           </div>
+        </div>
+        <div v-for="o in linksElsewhere" :key="o.id" class="item" :title="`${o.target ?? o.name} — 다른 창`" @click="ctx.editors.showOther(o)">
+          <span class="codicon" :class="`codicon-${linkIcon(o)}`" />
+          <div class="text">
+            <div class="name">{{ o.name }}</div>
+          </div>
+          <span class="codicon codicon-multiple-windows elsewhere" title="다른 창에 있습니다" />
         </div>
       </template>
       <template v-else>
@@ -445,6 +454,11 @@ button {
 }
 .item:hover .item-x {
   visibility: visible;
+}
+/* 다른 창에 있는 연결 (ticket card-link-cross-window) */
+.elsewhere {
+  flex: none;
+  opacity: 0.7;
 }
 .item-x:hover {
   background: var(--vscode-toolbar-hoverBackground);

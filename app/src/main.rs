@@ -2249,15 +2249,17 @@ fn list_subs(state: tauri::State<AppState>, window: tauri::Window) -> Vec<String
 /// 폴더·설정, 종류는 payload 의 kind. 파일 전용이던 때의 이름을 이 허용 목록 때문에 그대로 둔다).
 /// 서브 창은 Download 목록이 없어 다운로드를 소속 메인 창에 넘기고(download-request) 결과를 돌려받는다(download-settled,
 /// ticket sub-window-sidebar-remove). 서브 창은 탐색기도 없어 포커스된 편집기 파일을 메인 창 탐색기에 알린다(explorer-reveal).
+/// 카드 서랍의 연결이 창을 넘도록 창마다 card 목록을 알리고(card-links) 다른 창의 card 를 앞으로 올린다(card-show,
+/// ticket card-link-cross-window).
 /// native 는 payload 내용을 모른다
 #[tauri::command]
 fn forward(app: tauri::AppHandle, to_window: String, event: String, payload: serde_json::Value) -> Result<(), String> {
     // 창 간 중계 전용 이벤트만 — 웹뷰가 native 전용 이벤트(sessions-changed 등)를 위조해 다른
     // 창에 보내는 통로가 되지 않게
-    const ALLOWED: [&str; 11] = [
+    const ALLOWED: [&str; 13] = [
         "session-move-request", "tabs-move-request", "tabs-handoff", "session-recall", "session-recalled",
         "open-priority", "open-priority-query", "open-file-request", "download-request", "download-settled",
-        "explorer-reveal",
+        "explorer-reveal", "card-links", "card-show",
     ];
     if !ALLOWED.contains(&event.as_str()) {
         return Err("허용되지 않은 이벤트".into());
