@@ -9,6 +9,9 @@ import { createAgentStatus } from './agent';
 import { emitEvent } from './pluginBus';
 import { tauri } from './tauri';
 
+/** 새 card 가 보관소에 설 자리 — 주인이 있으면 그 아래(그룹은 주인의 것), 없으면 그 그룹 */
+export type CardSeat = { group?: string | null; owner?: string };
+
 export interface TerminalInstance {
   id: number;
   title: string;
@@ -22,6 +25,9 @@ export interface TerminalInstance {
   ready: Promise<{ id: string; name: string }>;
   /** 이 창이 새로 만든 터미널이다 (attach·인수가 아니다) — tmux 세션이 확정되면 덱 모델(model/decks)이 보관소에 등록하고 지운다 */
   fresh?: boolean;
+  /** 보관소에 등록할 때 함께 실을 자리 (와이어 v62) — 그룹 경로 또는 주인 card 의 id. 등록 뒤에 따로 고치면 그 요청이 등록을 앞질러
+   *  "없는 card" 로 거절된다 (데몬이 요청마다 따로 처리한다) */
+  seat?: CardSeat;
   /** 바닥 신호 (ticket agent-hooks-status, model/agent) — 보이지 않는 동안 출력이 왔다 / BEL 이 왔다. 보거나 입력하면 지운다 */
   activity?: boolean;
   bell?: boolean;
@@ -201,13 +207,14 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
   /** opts.cwd (와이어 v25): 새 셸의 작업 폴더 — 카드 생성 동사가 워크트리를 준다. 없으면 root.
    *  카드(at.host)면 그 탭의 터미널이 속한 덱 id 를 넘긴다 (와이어 v29) — 새 세션 환경에 남아 같은 덱의 카드가 된다.
    *  탭이 터미널이 아니면(파일 탭의 카드) 덱이 없어 넘기지 않는다 — 그 세션은 혼자인 새 덱 */
-  function createTerminal(at?: TerminalTabAt, opts: { cwd?: string } = {}): TerminalInstance {
+  function createTerminal(at?: TerminalTabAt, opts: { cwd?: string; seat?: CardSeat } = {}): TerminalInstance {
     // 보관소 덱 열쇠가 있는 덱 탭이면 그 열쇠 — 새 세션 환경에 남아 보관소 맞추기(reconcile)도 같은 덱으로 들인다
     const key = at?.host !== undefined ? deckKeyOf(at.host) : undefined;
     const tmuxId = key === undefined && at?.host !== undefined ? tabTmuxOf(at.host) : undefined;
     const deck = key ?? (tmuxId !== undefined ? deckOf(tmuxId) : undefined);
     const inst = register(backend.createTerminal(80, 24, undefined, opts.cwd, deck), 'bash', undefined, at);
     inst.fresh = true;
+    if (opts.seat !== undefined) inst.seat = opts.seat;
     if (deck !== undefined && !storeOn()) void inst.ready.then(() => ensureDeck(deck)).catch((e: unknown) => notify('error', `Deck name: ${errText(e)}`));
     // 보관소가 없는 백엔드 — 이름 붙인 single 탭이 이 터미널로 덱이 됐으면 그 이름을 새 tmux 덱에 편다 (목록 폴링이 null 로 덮지 않게)
     const named = deck === undefined && at?.host !== undefined ? editorsM.hostOf(at.host)?.tab : undefined;
@@ -718,17 +725,17 @@ export function createTerminals(backend: ThinBackend, editorsM: ReturnType<typeo
 
   /** 카드 그룹 지정·해제 (와이어 v28, ticket card-hierarchy) — `superlite group`·`ungroup`·카드 목록 드래그가 부른다 */
   function groupListed(tmuxId: string, group: string | null): Promise<void> {
-    return groupListedMany([tmuxId], group);
+    return groupListedMany([{ id: tmuxId, group }]);
   }
 
   /** 여러 카드의 그룹을 한 번에 (그룹 이름 변경·그룹 통째 해제) — 목록 갱신은 마지막 한 번. 갱신은 세션 수만큼
    *  프로세스를 띄우는 무거운 조회라 카드마다 부르면 그만큼 느려진다 */
-  async function groupListedMany(tmuxIds: string[], group: string | null): Promise<void> {
+  async function groupListedMany(list: { id: string; group: string | null }[]): Promise<void> {
     if (storeOn()) {
-      for (const id of tmuxIds) await backend.storeCardUpdate!(id, { group });
+      for (const { id, group } of list) await backend.storeCardUpdate!(id, { group });
     } else {
       if (!backend.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
-      for (const id of tmuxIds) await backend.groupTerminal(id, group);
+      for (const { id, group } of list) await backend.groupTerminal(id, group);
     }
     await refreshTerminals();
   }
@@ -904,8 +911,8 @@ export const killListedTerminal = (tmuxId: string): Promise<void> => ctx().termi
 export const killDeckListed = (deck: string): Promise<void> => ctx().terminals.killDeck(deck);
 export const groupListedTerminal = (tmuxId: string, group: string | null): Promise<void> =>
   ctx().terminals.groupListed(tmuxId, group);
-export const groupListedTerminals = (tmuxIds: string[], group: string | null): Promise<void> =>
-  ctx().terminals.groupListedMany(tmuxIds, group);
+export const groupListedTerminals = (list: { id: string; group: string | null }[]): Promise<void> =>
+  ctx().terminals.groupListedMany(list);
 export const renameListedTerminal = (tmuxId: string, name: string): Promise<void> =>
   ctx().terminals.renameListed(tmuxId, name);
 export const gitAuthListedTerminal = (tmuxId: string, mode: GitAuthMode): Promise<void> =>

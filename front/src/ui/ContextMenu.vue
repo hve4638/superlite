@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import { closeContextMenu, workbench, type ContextMenuItem } from '../model/workbench';
+import { settings } from '../model/settings';
 
 const menuEl = ref<HTMLElement | null>(null);
 const pos = ref({ x: workbench.contextMenu.x, y: workbench.contextMenu.y });
@@ -8,6 +9,21 @@ const ready = ref(false);
 /** 펼친 하위 메뉴 — 한 단계만. owner 는 그 하위 메뉴를 가진 항목의 순번 */
 const sub = ref<{ owner: number; items: ContextMenuItem[]; x: number; y: number; ready: boolean } | null>(null);
 const subEl = ref<HTMLElement | null>(null);
+
+/** 아이콘 칸 (ticket context-menu-icons, 사용자 선택 2026-11-26) — 체크와 아이콘이 맨 앞 한 칸을 같이 쓴다(Windows 11 메뉴 방식).
+ *  아이콘·체크 항목이 하나도 없는 메뉴이거나 설정 contextMenu.icons 를 끄면 칸 없이 종전 모습 */
+function iconColumn(items: ContextMenuItem[]): boolean {
+  return settings.contextMenu.icons && items.some((it) => it.icon !== undefined || it.checked !== undefined);
+}
+const mainIcons = computed(() => iconColumn(workbench.contextMenu.items));
+const subIcons = computed(() => (sub.value ? iconColumn(sub.value.items) : false));
+/** codicon 에 맞는 꼴이 없어 직접 그리는 아이콘 — 스타일의 mask 로 글자색을 입힌다 */
+const DRAWN = new Set(['scissors', 'clipboard']);
+function iconClass(item: ContextMenuItem): string[] {
+  if (item.checked !== undefined) return item.checked ? ['codicon', 'codicon-check', 'is-check'] : [];
+  if (item.icon === undefined) return [];
+  return DRAWN.has(item.icon) ? ['drawn', `drawn-${item.icon}`] : ['codicon', `codicon-${item.icon}`];
+}
 
 function runItem(item: ContextMenuItem, i = -1, ev?: MouseEvent): void {
   if (item.separator || item.enabled === false) return;
@@ -85,6 +101,7 @@ onBeforeUnmount(() => {
     <div
       ref="menuEl"
       class="ctx-menu"
+      :class="{ 'with-icons': mainIcons }"
       :style="{ left: `${pos.x}px`, top: `${pos.y}px`, visibility: ready ? 'visible' : 'hidden' }"
       @mousedown.stop
       @contextmenu.stop.prevent
@@ -109,7 +126,8 @@ onBeforeUnmount(() => {
           @click="runItem(item, i, $event)"
           @mouseenter="hoverItem(item, i, $event)"
         >
-          <span v-if="item.checked !== undefined" class="codicon ctx-check" :class="{ 'codicon-check': item.checked }" />
+          <span v-if="mainIcons" class="ctx-icon" :class="iconClass(item)" />
+          <span v-else-if="item.checked !== undefined" class="codicon ctx-check" :class="{ 'codicon-check': item.checked }" />
           <span class="ctx-label">{{ item.label }}</span>
           <span v-if="item.keybinding" class="ctx-kb">{{ item.keybinding }}</span>
           <span v-if="item.submenu" class="codicon codicon-chevron-right ctx-sub" />
@@ -120,6 +138,7 @@ onBeforeUnmount(() => {
       v-if="sub"
       ref="subEl"
       class="ctx-menu"
+      :class="{ 'with-icons': subIcons }"
       :style="{ left: `${sub.x}px`, top: `${sub.y}px`, visibility: sub.ready ? 'visible' : 'hidden' }"
       @mousedown.stop
       @contextmenu.stop.prevent
@@ -127,7 +146,8 @@ onBeforeUnmount(() => {
       <template v-for="(item, i) in sub.items" :key="i">
         <div v-if="item.separator" class="ctx-sep" />
         <div v-else class="ctx-item" :class="{ disabled: item.enabled === false }" @click="runItem(item)">
-          <span v-if="item.checked !== undefined" class="codicon ctx-check" :class="{ 'codicon-check': item.checked }" />
+          <span v-if="subIcons" class="ctx-icon" :class="iconClass(item)" />
+          <span v-else-if="item.checked !== undefined" class="codicon ctx-check" :class="{ 'codicon-check': item.checked }" />
           <span class="ctx-label">{{ item.label }}</span>
           <span v-if="item.keybinding" class="ctx-kb">{{ item.keybinding }}</span>
         </div>
@@ -172,6 +192,38 @@ onBeforeUnmount(() => {
   width: 16px;
   margin-left: 4px;
   font-size: 14px;
+}
+.ctx-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-left: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  opacity: 0.6;
+}
+/* 체크는 흐리지 않는다. 마우스를 올린 줄의 아이콘은 선명하게 */
+.ctx-icon.is-check,
+.ctx-item:not(.disabled):hover .ctx-icon,
+.ctx-item.open .ctx-icon {
+  opacity: 1;
+}
+.with-icons .ctx-label {
+  padding-left: 8px;
+}
+.ctx-icon.drawn {
+  background: currentColor;
+  mask: var(--drawn) center / 14px 14px no-repeat;
+}
+/* 가위 — 직접 그린 것 */
+.drawn-scissors {
+  --drawn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.1'%3E%3Ccircle cx='4' cy='12' r='2'/%3E%3Ccircle cx='12' cy='12' r='2'/%3E%3Cpath d='M5.4 10.6 12 2M10.6 10.6 4 2'/%3E%3C/svg%3E");
+}
+/* 클립보드 — Lucide clipboard (https://lucide.dev, ISC License, Copyright (c) Lucide Icons and Contributors), slcode 아이콘과 같은 꼴 */
+.drawn-clipboard {
+  --drawn: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect width='8' height='4' x='8' y='2' rx='1'/%3E%3Cpath d='M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2'/%3E%3C/svg%3E");
 }
 .ctx-sub {
   margin-right: 8px;

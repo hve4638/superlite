@@ -131,7 +131,7 @@ function openFolderEntry(): void {
 /** + 옆 드롭다운(Windows Terminal 의 v) — 열기 방식이 늘면 여기로 */
 function openAddMenu(e: MouseEvent): void {
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  openContextMenu(r.left, r.bottom + 4, [{ label: 'Open Folder...', run: openFolderEntry }]);
+  openContextMenu(r.left, r.bottom + 4, [{ label: 'Open Folder...', icon: 'folder', run: openFolderEntry }]);
 }
 
 // 세션 탭 드래그 순서 이동 — 세션 탭끼리만 오가는 로컬 상태 (에디터 탭 DnD 와 무관).
@@ -243,9 +243,9 @@ function onTabContextMenu(e: MouseEvent, tab: SessionTab): void {
   void listWindows().then((wins) => {
     const others = wins.filter((w) => w.label !== windowLabel);
     openContextMenu(e.clientX, e.clientY, [
-      { label: 'Move to New Window', run: () => detachSessionNearby(tab.id) },
+      { label: 'Move to New Window', icon: 'window', run: () => detachSessionNearby(tab.id) },
       ...(others.length ? [{ separator: true }] : []),
-      ...others.map((w) => ({ label: `Move to Window "${w.title}"`, run: () => moveSessionToWindow(tab.id, w.label) })),
+      ...others.map((w) => ({ label: `Move to Window "${w.title}"`, icon: 'window', run: () => moveSessionToWindow(tab.id, w.label) })),
     ]);
   });
 }

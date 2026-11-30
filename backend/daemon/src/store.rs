@@ -353,7 +353,7 @@ pub(crate) async fn set_git_auth(root: &str, id: &str, mode: Option<&str>) -> Re
 }
 
 /// tmux 세션 환경변수에 옛 빌드가 읽는 값을 적는다 — 실패는 무시한다 (원본은 보관소다). 터미널 card 만 (id 가 `$…`)
-async fn mirror(method: &str, p: &Value) {
+async fn mirror(method: &str, p: &Value, out: &Value) {
     let tmux::Mode::Tmux { bin } = tmux::mode() else { return };
     let term = |v: &Value| v.as_str().filter(|id| id.starts_with('$')).map(str::to_string);
     let _ = match method {
@@ -364,13 +364,15 @@ async fn mirror(method: &str, p: &Value) {
                 _ => Ok(()),
             }
         }
-        "cardUpdate" if p.get("group").is_some() => match term(&p["card"]) {
-            Some(id) => tmux::set_group(bin, &id, p["group"].as_str().filter(|g| !g.is_empty())).await,
-            None => Ok(()),
-        },
         "deckRename" => tmux::set_deck(bin, p["deck"].as_str().unwrap_or(""), p["name"].as_str().filter(|n| !n.is_empty())).await,
         _ => Ok(()),
     };
+    // 그룹 — 보관소가 고친 card 전부 (주인의 그룹을 고치면 아래 card 도 따라간다, 와이어 v62). 새 card 가 그룹과 함께 온 것도 여기서 적는다
+    if let Some(groups) = out["groups"].as_object() {
+        for (id, g) in groups.iter().filter(|(id, _)| id.starts_with('$')) {
+            let _ = tmux::set_group(bin, id, g.as_str()).await;
+        }
+    }
 }
 
 /// 프런트 요청 (와이어 v34) — storeSnapshot·storeDeckNew·storeDeckRename·storeCardAdd·storeCardMove·storeCardUpdate·
@@ -429,7 +431,7 @@ pub(crate) async fn request(method: &str, p: &Value, s: &Arc<Session>) -> Result
         _ => {}
     }
     let out = call(&inner, params.clone()).await?;
-    mirror(&inner, &params).await;
+    mirror(&inner, &params, &out).await;
     // 제거된 터미널 card 는 tmux 세션도 끝낸다. 보존 끄기(unpreserve)는 card 가 프런트의 것으로 돌아갈 뿐이라 끝내지 않는다
     if let tmux::Mode::Tmux { bin } = tmux::mode() {
         let gone: Vec<&Value> = match inner.as_str() {

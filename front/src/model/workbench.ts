@@ -31,6 +31,9 @@ export interface ContextMenuItem {
   swatches?: { color: string; title: string; checked?: boolean; run: () => void }[];
   /** 하위 메뉴 — 마우스를 올리거나 누르면 옆에 펼친다 (한 단계만). 이 항목의 run 은 쓰지 않는다 */
   submenu?: ContextMenuItem[];
+  /** 항목 앞 아이콘 — codicon 이름(codicon- 접두사 없이)이나 ContextMenu 가 직접 그리는 scissors·clipboard.
+   *  checked 가 있는 항목은 그 자리에 체크를 그리므로 쓰지 않는다. 설정 contextMenu.icons 가 꺼지면 그리지 않는다 (ticket context-menu-icons) */
+  icon?: string;
 }
 
 /**

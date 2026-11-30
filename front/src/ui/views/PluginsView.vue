@@ -289,35 +289,35 @@ function onContextMenu(e: MouseEvent, p: PluginRecord, found: SearchHit['found']
   const uninstallLabel = `${p.machine !== '' ? `Uninstall from ${p.machine}` : 'Uninstall'}${why}`;
   openContextMenu(e.clientX, e.clientY, [
     ...(item && found.step === 'older'
-      ? [{ label: `Downgrade to ${foundText(item)}`, run: () => switchTo(p, item, 'Downgrade') }, { separator: true }]
+      ? [{ label: `Downgrade to ${foundText(item)}`, icon: 'arrow-down', run: () => switchTo(p, item, 'Downgrade') }, { separator: true }]
       : []),
     ...(item && found.step === 'other'
-      ? [{ label: `Switch to ${foundText(item)}`, run: () => switchTo(p, item, 'Switch') }, { separator: true }]
+      ? [{ label: `Switch to ${foundText(item)}`, icon: 'arrow-swap', run: () => switchTo(p, item, 'Switch') }, { separator: true }]
       : []),
     ...(p.id !== p.dir
-      ? [p.status === 'disabled' ? { label: 'Enable', run: () => toggle(p) } : { label: `Disable${why}`, enabled: why === '', run: () => toggle(p) }, { separator: true }]
+      ? [p.status === 'disabled' ? { label: 'Enable', icon: 'pass', run: () => toggle(p) } : { label: `Disable${why}`, icon: 'circle-slash', enabled: why === '', run: () => toggle(p) }, { separator: true }]
       : []),
     ...(sourceOf(p)
       ? [
-          { label: 'Update', run: () => update(p) },
-          { label: 'Check for Updates', run: () => void checkSourceUpdates(p) },
-          { label: uninstallLabel, enabled: why === '', run: remove },
+          { label: 'Update', icon: 'arrow-up', run: () => update(p) },
+          { label: 'Check for Updates', icon: 'refresh', run: () => void checkSourceUpdates(p) },
+          { label: uninstallLabel, icon: 'trash', enabled: why === '', run: remove },
           { separator: true },
         ]
       : [
-          ...(p.machine !== '' || formerBundled(p) ? [{ label: uninstallLabel, enabled: why === '', run: remove }, { separator: true }] : []),
+          ...(p.machine !== '' || formerBundled(p) ? [{ label: uninstallLabel, icon: 'trash', enabled: why === '', run: remove }, { separator: true }] : []),
         ]),
-    ...(installableHere(p) ? [{ label: `Install on ${m}`, run: () => installRemote(p, m) }, { separator: true }] : []),
+    ...(installableHere(p) ? [{ label: `Install on ${m}`, icon: 'download', run: () => installRemote(p, m) }, { separator: true }] : []),
     // 새 방식 — main 은 그 세션 머신의 node 하나에서 돈다 (ticket plugin-main-renderer 2단계). 다시 띄우면 그 머신의 main 전부가 다시 켜진다
     ...(p.main
       ? [
-          { label: `Restart Mains on ${p.machine || 'This PC'}`, run: () => void restartMain(p.machine).catch((err) => notify('error', `Restart failed: ${errText(err)}`)) },
-          { label: 'Open Main Log', run: () => void openMainLog(p.machine).catch((err) => notify('error', `Open Main Log: ${errText(err)}`)) },
+          { label: `Restart Mains on ${p.machine || 'This PC'}`, icon: 'debug-restart', run: () => void restartMain(p.machine).catch((err) => notify('error', `Restart failed: ${errText(err)}`)) },
+          { label: 'Open Main Log', icon: 'output', run: () => void openMainLog(p.machine).catch((err) => notify('error', `Open Main Log: ${errText(err)}`)) },
           { separator: true },
         ]
       : []),
-    { label: 'Reload Plugins', run: () => { void loadMarket(true); void loadPlugins(); } },
-    { label: 'Plugin Settings (Dev Folders)', run: openSettings },
+    { label: 'Reload Plugins', icon: 'refresh', run: () => { void loadMarket(true); void loadPlugins(); } },
+    { label: 'Plugin Settings (Dev Folders)', icon: 'gear', run: openSettings },
   ]);
 }
 </script>

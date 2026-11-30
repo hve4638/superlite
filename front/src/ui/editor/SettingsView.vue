@@ -34,6 +34,11 @@ function setHtmlOpen(e: Event): void {
   void saveSettings();
 }
 
+function setMenuIcons(e: Event): void {
+  settings.contextMenu.icons = (e.target as HTMLInputElement).checked;
+  void saveSettings();
+}
+
 // 메인 창 AFK (ticket plugin-main-renderer) — 0 이하·숫자 아님은 무시하고 입력란을 지금 값으로 되돌린다
 function setAfk(e: Event): void {
   const el = e.target as HTMLInputElement;
@@ -182,6 +187,15 @@ function setPluginValue(entry: PluginSettingsEntry, it: SettingItem, e: Event): 
           window, and an away window is picked last. A pinned window or the window that last focused the card stays main.
         </p>
         <input class="num" type="number" min="1" :value="settings.mainWindow.afkMinutes" @change="setAfk($event)">
+      </section>
+
+      <section v-if="page === 'window'">
+        <h2>Window: Context Menu Icons</h2>
+        <p class="desc">Show an icon in front of each right-click menu item. Check marks are shown either way.</p>
+        <label class="check">
+          <input type="checkbox" :checked="settings.contextMenu.icons" @change="setMenuIcons($event)">
+          Show icons in context menus
+        </label>
       </section>
 
       <section v-if="page === 'editor'">

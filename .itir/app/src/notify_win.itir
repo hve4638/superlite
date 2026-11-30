@@ -1,9 +1,12 @@
-role: 항상 위 알림 창 (ticket topmost-notify-window, 조사 docs/report/topmost-notify-window-research.md) — 앱 전체에 하나인 창(label notify, front notify.html): 장식 없음·투명·항상 위·작업 표시줄 밖·활성화하지 않음(focused·focusable false), Windows 그림자와 창 효과는 끈다(그림자는 보이지 않는 테두리로 흰 띠, Acrylic 은 비활성 창에서 단색 — 실기 2026-11-18). 본 창과 같은 browser_args() 를 반드시 준다(다르면 WebView2 환경 생성이 조용히 실패). 보이기·숨기기는 SW_SHOWNOACTIVATE·SW_HIDE. 클릭 때 WebView2 가 포커스를 가져가는 것은 막을 수 없어, 알림 창이 앞 창이 되면 SetWinEventHook(EVENT_SYSTEM_FOREGROUND) 로 알아채 마우스 단추를 모두 뗀 뒤 원래 앞 창으로 되돌린다. 우클릭은 Win32 TrackPopupMenu 의 "숨기기"(메뉴 동안 잠시 앞으로, 닫히면 되돌림). 자리는 state.json 의 notifyWindow(물리 px 사각형 x·y·width·height) — 끌기 끝·크기 맞춤 때 쓰고, 다시 만들 때 사각형 가운데가 어느 모니터 작업 영역에도 없으면 주 모니터 오른쪽 아래. 창은 늘 작업 영역 안에 둔다(clamp_into — 처음 띄울 때·끌기를 놓을 때·크기 맞춤 때, 끄는 동안은 붙잡지 않는다 — 위아래 모니터 사이를 넘을 때 작업 표시줄에서 걸렸다, 사용자 2026-11-22). 작업 표시줄도 항상 위 창이라 겹친 부분은 작업 표시줄이 앞으로 오면 가려지기 때문이다 (ticket notify-box-taskbar-hide-sync, 사용자 결정 2026-11-22: 작업 표시줄 위로 올리기는 하지 않는다). 세션·포커스 순서·창 목록(list_windows)에서 빠지고, 마지막 본 창이 닫히면 같이 닫힌다(close_if_alone)
+role: 항상 위 알림 창 (ticket topmost-notify-window, 조사 docs/report/topmost-notify-window-research.md) — 앱 전체에 하나인 창(label notify, front notify.html): 장식 없음·투명·항상 위·작업 표시줄 밖·활성화하지 않음(focused·focusable false), Windows 그림자와 창 효과는 끈다(그림자는 보이지 않는 테두리로 흰 띠, Acrylic 은 비활성 창에서 단색 — 실기 2026-11-18). 본 창과 같은 browser_args() 를 반드시 준다(다르면 WebView2 환경 생성이 조용히 실패). 보이기·숨기기는 SW_SHOWNOACTIVATE·SW_HIDE. 클릭 때 WebView2 가 포커스를 가져가는 것은 막을 수 없어, 알림 창이 앞 창이 되면 SetWinEventHook(EVENT_SYSTEM_FOREGROUND) 로 알아채 마우스 단추를 모두 뗀 뒤 원래 앞 창으로 되돌린다. 우클릭은 Win32 TrackPopupMenu(메뉴 동안 잠시 앞으로, 닫히면 되돌림) — 숨기기, 한 줄·두 줄, 글자 크기(폭을 따라 또는 12~48 가운데 하나), 내용에 맞춤, 이 모니터 조합에서 따로 기억. 자리·크기·형태·글자 크기는 모니터마다 한 벌을 state.json 의 notifyWindow 에 남긴다 (ticket notify-box-per-monitor-layouts, 사용자 결정 2026-11-30 — 상자는 하나이고 놓인 모니터에 따라 그 모니터에서 쓰던 모양으로 바뀐다): monitors(모니터 키 → NotifyLayout), last(모니터 조합 키 → 그 조합에서 상자가 마지막으로 있던 모니터), setups("이 모니터 조합에서 따로 기억" 을 켠 조합의 기록 — 그 조합에서는 monitors 보다 앞서고 거기서 바꾼 것은 다른 조합에 닿지 않는다). 모니터 키는 모델 식별값(Windows 장치 경로의 둘째 마디, 예 DELA0EC — \\.\DISPLAY1 같은 번호는 도킹·재부팅 때 바뀐다)이고 같은 모델 여러 대는 화면 배치의 왼쪽부터 #1·#2 를 붙인다, 조합 키는 모니터 키를 정렬해 + 로 이은 것. 창을 만들 때와 모니터 조합이 바뀌었을 때(2초마다 감시) 그 조합의 마지막 모니터(처음 보는 조합이면 창이 있는 모니터, 없으면 주 모니터)의 기록대로 놓고, 기록이 없는 모니터는 작업 영역 오른쪽 아래의 기본 모양(폭 280·한 줄·내용에 맞춤). 기록은 끌기 끝·크기 바꾸기 끝·높이 맞춤·메뉴 때 쓴다 — 그사이 모니터 조합이 바뀌었으면 쓰지 않고 그 조합의 자리로 간다(다른 조합의 기록이 흐트러지지 않게). 창 크기가 곧 상자 크기다 — 가장자리를 끌어 바꾸고(OS 크기 바꾸기도 창을 앞으로 가져와 직접 한다), 내용에 맞춤(fit)이면 높이만 페이지가 잰 값을 따른다. 옛 형식(사각형 하나)은 읽지 않는다. 창은 늘 작업 영역 안에 둔다(clamp_into — 처음 띄울 때·끌기를 놓을 때·크기 맞춤 때, 끄는 동안은 붙잡지 않는다 — 위아래 모니터 사이를 넘을 때 작업 표시줄에서 걸렸다, 사용자 2026-11-22). 작업 표시줄도 항상 위 창이라 겹친 부분은 작업 표시줄이 앞으로 오면 가려지기 때문이다 (ticket notify-box-taskbar-hide-sync, 사용자 결정 2026-11-22: 작업 표시줄 위로 올리기는 하지 않는다). 세션·포커스 순서·창 목록(list_windows)에서 빠지고, 마지막 본 창이 닫히면 같이 닫힌다(close_if_alone)
 
 export val LABEL
-export type NotifyRect
+export type NotifyForm
+export type NotifyLayout
+export type NotifyState
+export type LayoutMsg
 export fn notify_window_open(reveal) {
-  role: Tauri command — 알림 창 열기. 없으면 저장된 사각형(또는 기본 자리)으로 만든다. 이미 있으면 reveal(기본 true)일 때 활성화 없이 다시 보인다 — 숨겨져 있었으면 먼저 페이지에 notify-window-clear 를 보내 상자를 비운다(다시 띄운 상자는 그 뒤의 알림만 담는다, ticket notify-options) — 본 창 부팅은 false 로 불러 숨긴 창을 그대로 둔다. 전체 화면이라 숨긴 동안은 다시 보이지 않는다. async — 창을 만드는 커맨드는 메인 스레드를 피한다
+  role: Tauri command — 알림 창 열기. 없으면 이 모니터 조합의 기록(또는 기본 자리)으로 만든다. 이미 있으면 reveal(기본 true)일 때 활성화 없이 다시 보인다 — 숨겨져 있었으면 먼저 페이지에 notify-window-clear 를 보내 상자를 비운다(다시 띄운 상자는 그 뒤의 알림만 담는다, ticket notify-options) — 본 창 부팅은 false 로 불러 숨긴 창을 그대로 둔다. 전체 화면이라 숨긴 동안은 다시 보이지 않는다. async — 창을 만드는 커맨드는 메인 스레드를 피한다
 }
 export fn notify_window_hide() {
   role: Tauri command — 알림 창 감추기(종 뷰에서 끌 때). 닫지 않으므로 줄과 자리가 남는다
@@ -18,13 +21,25 @@ export fn notify_window_drag_move() {
   role: Tauri command — 실제 커서 자리(cursor_position, 물리 px)에서 잡은 비율만큼 뺀 곳으로 창을 옮긴다. 작업 영역에 붙잡지 않는다
 }
 export fn notify_window_drag_end() {
-  role: Tauri command — 끌기 끝. 상자 가운데가 있는 모니터(가운데가 화면 밖이면 커서가 있는 모니터)의 작업 영역 안으로 옮기고 자리를 state.json 에
+  role: Tauri command — 끌기 끝. 상자 가운데가 있는 모니터(가운데가 화면 밖이면 커서가 있는 모니터)의 작업 영역 안으로 옮기고 자리를 state.json 에. 다른 모니터에 놓았으면 크기·형태·글자 크기를 그 모니터에서 쓰던 것으로 바꾼다(자리는 놓은 곳 — 잡은 자리가 커서 아래에 남는다, 처음 온 모니터면 지금 모양 그대로)
+}
+export fn notify_window_layout() {
+  role: Tauri command — 상자가 놓인 모니터의 형태·글자 크기·fit(LayoutMsg). 알림 창 페이지가 뜰 때 묻고, 그 뒤의 변화는 notify-window-layout 이벤트로 간다
+}
+export fn notify_window_resize_start(edge) {
+  role: Tauri command — 가장자리 끌어 크기 바꾸기 시작. edge 는 n·s·w·e(모서리는 둘을 붙인다). 위·아래를 잡으면 높이가 정해진다(fit 을 끈다 — 비어도 그 크기), 왼쪽·오른쪽만 잡으면 폭만 바뀌고 높이는 내용을 따른다
+}
+export fn notify_window_resize_move() {
+  role: Tauri command — 시작 때의 사각형에 실제 커서가 움직인 만큼을 더해 창 크기·자리를 바꾼다(잡은 가장자리의 반대쪽은 고정, 최소 200×32 논리 px)
+}
+export fn notify_window_resize_end() {
+  role: Tauri command — 크기 바꾸기 끝. 작업 영역보다 크면 줄이고 그 안으로 옮긴 뒤 state.json 에
 }
 export fn notify_window_menu() {
-  role: Tauri command — 우클릭 "숨기기" 메뉴 (메인 스레드에서 TrackPopupMenu). 숨기면 본 창마다 notify-window-hidden 을 보낸다 — 본 창이 종 뷰 "Show the notification box" 설정을 끈다 (ticket notify-box-taskbar-hide-sync)
+  role: Tauri command — 우클릭 메뉴 (메인 스레드에서 TrackPopupMenu, 고른 것은 메인 스레드 밖에서 처리). 숨기면 본 창마다 notify-window-hidden 을 보낸다 — 본 창이 종 뷰 "Show the notification box" 설정을 끈다 (ticket notify-box-taskbar-hide-sync). 형태·글자 크기·내용에 맞춤은 상자가 놓인 모니터의 기록을 고치고 페이지에 알린다. "이 모니터 조합에서 따로 기억" 은 켜면 지금 상자가 그 조합만의 기록이 되고 끄면 그 기록을 버리고 모니터 단위 기록으로 돌아간다
 }
-export fn notify_window_fit(width, height) {
-  role: Tauri command — 내용 크기(논리 px)에 창을 맞춘다. 화면 아래쪽 절반이면 아래 끝을, 오른쪽 절반이면 오른쪽 끝을 고정하고, 작업 영역 안으로 옮긴 뒤, 바뀌었으면 자리를 state.json 에
+export fn notify_window_fit(height) {
+  role: Tauri command — 내용 높이(논리 px)에 창 높이를 맞춘다(내용에 맞춤일 때만, 폭은 건드리지 않는다). 화면 아래쪽 절반이면 아래 끝을 고정하고, 작업 영역 안으로 옮긴 뒤, 바뀌었으면 자리를 state.json 에
 }
 export fn notify_window_go(label) {
   role: Tauri command — 가기: 출처 창을 최소화 해제 후 앞으로 (포커스를 옮긴다)

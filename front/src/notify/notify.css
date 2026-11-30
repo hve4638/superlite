@@ -3,28 +3,49 @@
    앱의 알림 창은 완전히 투명하고 창 효과·Windows 그림자를 쓰지 않는다. 반투명 상자·테두리·둥근 모서리는 여기서 그린다 */
 .nw * { box-sizing: content-box; }
 
-/* A2 상자 — 숯색 80%, 흰 테두리 12%, 폭 280px. 불투명도(--nw-a)·폭(--nw-w)·밀도(compact·normal·roomy)는 종 뷰의 디자인 설정이다 */
-.nw { position: relative; width: var(--nw-w, 280px); box-sizing: border-box; color: #f0f0f0; background: rgba(28, 28, 32, var(--nw-a, .8)); border: 1px solid rgba(255, 255, 255, .12);
-  border-radius: 10px; padding: 3px; font: 13px/1.5 'Segoe UI Variable', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
+/* A2 상자 — 숯색 80%, 흰 테두리 12%, 폭 280px 에 글자 12px. 불투명도(--nw-a)·밀도(compact·normal·roomy)는 설정 탭 Notifications 의 모양이고,
+   폭·높이·글자 크기는 box.ts 가 layout 대로 style 에 준다 (ticket notify-box-per-monitor-layouts). 치수는 모두 em 이다 — 글자 크기만 바꾸면 줄·점·여백이
+   함께 커진다. 괄호 안 px 는 글자 12px 일 때의 값(확정 모양) */
+.nw { position: relative; width: 280px; box-sizing: border-box; color: #f0f0f0; background: rgba(28, 28, 32, var(--nw-a, .8)); border: 1px solid rgba(255, 255, 255, .12);
+  border-radius: .833em; padding: .25em; font: 12px/1.5 'Segoe UI Variable', 'Segoe UI', 'Malgun Gothic', system-ui, sans-serif;
   user-select: none; cursor: default; }
+/* 높이가 정해진 상자 — 비어도 그 크기이고, 넘치는 줄은 box.ts 가 감춘다 */
+.nw.fixed { overflow: hidden; }
+/* 가장자리 위의 크기 바꾸기 커서 — box.ts 가 root 에 data-nw-edge 를 단다. 줄의 커서(가기)보다 앞선다 */
+[data-nw-edge='n'] .nw, [data-nw-edge='n'] .nw *, [data-nw-edge='s'] .nw, [data-nw-edge='s'] .nw * { cursor: ns-resize; }
+[data-nw-edge='w'] .nw, [data-nw-edge='w'] .nw *, [data-nw-edge='e'] .nw, [data-nw-edge='e'] .nw * { cursor: ew-resize; }
+[data-nw-edge='nw'] .nw, [data-nw-edge='nw'] .nw *, [data-nw-edge='se'] .nw, [data-nw-edge='se'] .nw * { cursor: nwse-resize; }
+[data-nw-edge='ne'] .nw, [data-nw-edge='ne'] .nw *, [data-nw-edge='sw'] .nw, [data-nw-edge='sw'] .nw * { cursor: nesw-resize; }
 
-/* 줄 하나 = 색 점 · 메시지 · 보낸 카드 이름. 시각은 두지 않는다. 가기가 있는 줄(.go)은 줄 전체가 누르는 자리다 */
-.nw .row { display: flex; align-items: center; gap: 8px; padding: 3px 5px 3px 9px; min-height: 20px; border-radius: 7px; }
+/* 줄 하나 = 색 점 · 메시지 · 보낸 카드 이름. 한 줄 형태는 시각을 두지 않는다. 가기가 있는 줄(.go)은 줄 전체가 누르는 자리다 */
+.nw .row { display: flex; align-items: center; gap: .667em; padding: .25em .417em .25em .75em; min-height: 1.667em; border-radius: .583em; }
 .nw .row:hover { background: rgba(255, 255, 255, .07); }
-.nw .dot { position: relative; width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.nw .dot { position: relative; width: .583em; height: .583em; border-radius: 50%; flex: none; }
 /* 밀도 — 줄 높이 약 22·26·30px */
-.nw.compact .row { padding-top: 1px; padding-bottom: 1px; }
-.nw.roomy .row { padding-top: 5px; padding-bottom: 5px; }
-.nw .txt { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+.nw.compact .row { padding-top: .083em; padding-bottom: .083em; }
+.nw.roomy .row { padding-top: .417em; padding-bottom: .417em; }
+.nw .txt { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: .667em; }
 /* 메시지가 앞, 보낸 카드 이름이 뒤에 흐리게 (사용자 지시 2026-11-21). 길면 메시지가 먼저 줄고 이름은 상자 폭의 절반 안에서 줄어든다 */
-.nw .t1 { flex: 0 1 auto; min-width: 0; font-size: 12px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nw .t2 { flex: 0 0 auto; max-width: 45%; font-size: 11.5px; opacity: .78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nw .t1 { flex: 0 1 auto; min-width: 0; font-size: 1em; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.nw .t2 { flex: 0 0 auto; max-width: 45%; font-size: .958em; opacity: .78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .nw .row.go { cursor: pointer; }
+/* 두 줄 형태 (사용자 결정 2026-11-30, 디자인 원본 ws docs/design/notify-box-resize.html) — 메시지를 위에, 아래에 카드 이름과 지난 시간.
+   지난 시간은 줄 오른쪽 끝에 맞춘다 — 숫자 폭이 같아(tabular-nums) 위아래 줄의 자리가 맞는다 */
+.nw.twoLine .row { gap: .8em; padding: .4em .7em .4em .85em; }
+.nw.twoLine .row + .row { box-shadow: 0 -1px 0 rgba(255, 255, 255, .06); }
+.nw.twoLine.compact .row { padding-top: .2em; padding-bottom: .2em; }
+.nw.twoLine.roomy .row { padding-top: .6em; padding-bottom: .6em; }
+.nw.twoLine .dot { width: .75em; height: .75em; }
+.nw.twoLine .txt { display: block; }
+.nw.twoLine .t1 { margin-bottom: -.1em; }
+.nw.twoLine .sub { display: flex; align-items: baseline; gap: .8em; font-size: .8em; opacity: .7; }
+.nw.twoLine .t2 { flex: 1 1 auto; min-width: 0; max-width: none; font-size: 1em; opacity: 1; }
+.nw.twoLine .ago { flex: none; font-variant-numeric: tabular-nums; }
 
 /* 빛 효과 (ticket notify-box-options-design, 사용자 결정 2026-11-23 — 디자인 원본 ws docs/design/notify-box-effects.html·notify-effect-options.html).
    상자 효과는 효과마다 상자 테두리 위에 얹는 층(.fx)이라 여러 개가 겹친다. 상자 안쪽에서만 그린다 — 앱의 알림 창은 상자 크기에 딱 맞아 바깥 빛은
    잘린다. --k = 그 줄의 색. 세부 옵션은 box.ts 가 층·줄에 --fx-<키> 로 준다(shared EFFECT_PARAMS, 괄호 안이 기본값) */
-.nw .fx { position: absolute; inset: -1px; border-radius: 10px; pointer-events: none; }
+.nw .fx { position: absolute; inset: -1px; border-radius: .833em; pointer-events: none; }
 /* 안쪽 빛 E6-35 — 색을 strength% 로 spread px 번지게, 테두리에 그 두 배를 섞고 duration 초 동안 사라진다 */
 .nw .fx-glow { border: 1px solid transparent; animation: nw-glow calc(var(--fx-duration, 1.8) * 1s) ease-out forwards; }
 @keyframes nw-glow {
@@ -55,6 +76,9 @@
   animation: nw-ripple .8s ease-out var(--fx-rings, 2); }
 @keyframes nw-ripple { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--k) 80%, transparent); } to { box-shadow: 0 0 0 calc(var(--fx-size, 7) * 1px) transparent; } }
 
-/* 알림이 없을 때 W1 — 폭 그대로, 높이 한 줄(32px), 가운데에 회색조·밝기 60%·진하기 30% 로고. 배경 무늬라 마우스에 반응하지 않는다 */
-.nw.empty { display: flex; justify-content: center; padding: 5px; }
-.nw.empty svg { display: block; width: 20px; height: 20px; filter: grayscale(1) brightness(.6); opacity: .3; pointer-events: none; }
+/* 알림이 없을 때 W1 — 폭 그대로, 높이 한 줄(32px), 가운데에 회색조·밝기 60%·진하기 30% 로고. 배경 무늬라 마우스에 반응하지 않는다.
+   높이가 정해진 상자는 그 크기 그대로이고 로고를 한가운데에 크게 둔다 */
+.nw.empty { display: flex; justify-content: center; padding: .417em; }
+.nw.empty svg { display: block; width: 1.667em; height: 1.667em; filter: grayscale(1) brightness(.6); opacity: .3; pointer-events: none; }
+.nw.fixed.empty { align-items: center; }
+.nw.fixed.empty svg { width: auto; height: min(38%, 9em); min-height: 1.667em; }

@@ -134,6 +134,7 @@ export function backToParentItems(ctx: SessionCtx, t: Tab): ContextMenuItem[] {
   return [
     {
       label: open ? `Back to ${p.name}` : `Back to ${p.name} (closed)`,
+      icon: 'arrow-left',
       enabled: open,
       run: () => {
         if (card !== null) showCard(ctx, card);

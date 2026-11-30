@@ -58,13 +58,13 @@ function memoMenu(e: MouseEvent, m: Memo) {
     { separator: true },
     { swatches: MEMO_COLORS.map((color, i) => ({ color, title: MEMO_COLOR_NAMES[i], checked: (memo.meta[m.key]?.color ?? 0) === i, run: () => setMemoColor(m.key, i) })) },
     { separator: true },
-    { label: 'Hide', run: () => hideMemo(m.key) },
-    { label: 'Delete', run: () => void deleteMemo(m.key) },
+    { label: 'Hide', icon: 'eye-closed', run: () => hideMemo(m.key) },
+    { label: 'Delete', icon: 'trash', run: () => void deleteMemo(m.key) },
   ]);
 }
 
 function addMenu(e: MouseEvent) {
-  openContextMenu(e.clientX, e.clientY, memoPlaces().map((p) => ({ label: `New memo (${p.label})`, keybinding: p.detail, run: () => newMemo(p.key, props.frame.id) })));
+  openContextMenu(e.clientX, e.clientY, memoPlaces().map((p) => ({ label: `New memo (${p.label})`, icon: 'note', keybinding: p.detail, run: () => newMemo(p.key, props.frame.id) })));
 }
 
 // 머리 빈 곳 끌기 — 묶음 옮기기. 다른 묶음 머리에 놓으면 합치기 (자리는 되돌린다)

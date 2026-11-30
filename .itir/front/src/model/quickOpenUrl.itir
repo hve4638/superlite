@@ -1,0 +1,5 @@
+role: Ctrl+P 의 주소 입력 (ticket quickopen-url) — 파일 모드 입력이 http:// · https:// 로 시작하면(대소문자 무시) ui QuickInput 이 파일 찾기 대신 그 주소를 내부 URL 탭으로 여는 항목 하나(commands.openUrlTab)를 보인다. 순수 함수, Node 테스트(front/test/quickOpenUrl.test.ts). 스킴 없는 주소(localhost:3000, www.…)는 파일 이름과 겹쳐 받지 않는다
+
+export fn urlOfQuery(query) -> string? {
+  role: 입력이 가리키는 주소 — 앞뒤 공백을 떼고, 스킴 뒤에 한 글자라도 있어야 한다. 주소가 아니면 null
+}

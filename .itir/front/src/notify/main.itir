@@ -1,5 +1,5 @@
 import { tauri } from '../model/tauri'
 import { mountNotifyBox } from './box'
-import { GO_EVENT, ITEM_EVENT, NotifyItem } from './shared'
+import { GO_EVENT, ITEM_EVENT, LAYOUT_EVENT, NotifyItem, NotifyWindowLayout } from './shared'
 
-role: 항상 위 알림 창 페이지 진입 — 상자(box)를 창 전체로 쓴다. ITEM_EVENT 로 항목을 받는다. 끌기는 직접(notify_window_drag_start·move·end — OS 끌기는 웹뷰에 포커스를 줘 창이 앞으로 온다), 우클릭은 Windows 메뉴의 숨기기(notify_window_menu), 가기는 출처 창 label 에 GO_EVENT + notify_window_go. 창 크기는 상자에 맞춘다(notify_window_fit — 투명한 빈 곳을 만들지 않는다). 스크립트 오류는 app_log 로
+role: 항상 위 알림 창 페이지 진입 — 상자(box)를 창 전체로 쓴다. ITEM_EVENT 로 항목을 받는다. 끌기는 직접(notify_window_drag_start·move·end — OS 끌기는 웹뷰에 포커스를 줘 창이 앞으로 온다), 우클릭은 Windows 메뉴의 숨기기(notify_window_menu), 가기는 출처 창 label 에 GO_EVENT + notify_window_go. 창 크기가 곧 상자 크기다 (ticket notify-box-per-monitor-layouts) — 폭은 늘 창 폭, 높이는 내용에 맞춤(fit)이면 상자가 잰 높이를 notify_window_fit 으로 알려 창을 맞추고(투명한 빈 곳을 만들지 않는다) 아니면 창 높이 그대로. 가장자리 끌기는 notify_window_resize_start·move·end 가 창을 바꾼다. 형태·글자 크기·fit 은 상자가 놓인 모니터의 것을 앱이 LAYOUT_EVENT 로 보내고 뜰 때는 notify_window_layout 으로 묻는다. 스크립트 오류는 app_log 로

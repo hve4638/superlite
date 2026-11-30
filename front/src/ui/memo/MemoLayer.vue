@@ -31,7 +31,7 @@ function addMenu(e: MouseEvent) {
     return;
   }
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
-  openContextMenu(r.left, r.bottom + 2, places.map((p) => ({ label: `New memo (${p.label})`, keybinding: p.detail, run: () => newMemo(p.key) })));
+  openContextMenu(r.left, r.bottom + 2, places.map((p) => ({ label: `New memo (${p.label})`, icon: 'note', keybinding: p.detail, run: () => newMemo(p.key) })));
 }
 function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && !e.defaultPrevented) hideMemos();
@@ -92,7 +92,7 @@ function cardMenu(e: MouseEvent, m: Memo) {
   openContextMenu(e.clientX, e.clientY, [
     { swatches: MEMO_COLORS.map((color, i) => ({ color, title: MEMO_COLOR_NAMES[i], checked: (memo.meta[m.key]?.color ?? 0) === i, run: () => setMemoColor(m.key, i) })) },
     { separator: true },
-    { label: 'Delete', run: () => void deleteMemo(m.key) },
+    { label: 'Delete', icon: 'trash', run: () => void deleteMemo(m.key) },
   ]);
 }
 function placeIcon(m: Memo): string {

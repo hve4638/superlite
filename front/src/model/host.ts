@@ -19,7 +19,8 @@ import { mobileShell } from './shell';
 import { loadMobileSessions } from './mobileSessions';
 import { configureWorkspaceStore } from './workspaceState';
 import type { SessionCtx } from './session';
-import { cardNameError } from './terminal';
+import { cardNameError, type CardSeat } from './terminal';
+import { parentGroup, resolveGroup } from './cardGroup';
 import { tauri } from './tauri';
 import {
   activateSession,
@@ -551,7 +552,8 @@ registerVerb({
     { name: 'name', kind: 'option' },
     { name: 'role', kind: 'option', help: 'default: worker' },
     { name: 'lane', kind: 'option', help: 'default: inherited from the requester' },
-    { name: 'group', kind: 'option', help: 'default: inherited from the requester' },
+    { name: 'group', kind: 'option', value: 'path', help: 'group path; . and .. are relative to this card\'s group (default: this card\'s group)' },
+    { name: 'child', kind: 'flag', help: 'nest the new card under this card' },
     { name: 'command', kind: 'rest', help: 'initial command typed into the new shell' },
   ],
   async run(a, v) {
@@ -563,17 +565,25 @@ registerVerb({
     const dir = a.cwd !== undefined ? resolveAgainst(v.cwd, a.cwd as string) : v.cwd;
     const mine = ctx.terminals.terminals.list.find((t) => t.tmux?.id === me);
     const place = mine ? ctx.terminals.hostTabFor(mine.id) : null;
-    const inst = ctx.terminals.createTerminal(place ? { host: place.tabId, groupId: place.groupId } : undefined, { cwd: dir });
+    // 그룹은 --group(경로 — `.`·`..` 은 요청자의 그룹 기준), 없으면 요청자 것을 물려받는다 — 캐시가 아니라 지금 읽는다 (바로 앞에
+    // `superlite group` 으로 요청자를 옮겼을 수 있다). 요청자 한 장만 읽어 목록 전체 훑기를 피한다 (와이어 v28).
+    // 카드로 앉지 못했으면(place 없음 — 요청자가 탭에 없다) 덱이 없어 그룹도 묶음도 없다
+    if ((a.group !== undefined || a.child === true) && place === null) throw new Error('요청자가 탭에 앉아 있지 않아 덱이 없다 — --group·--child 를 쓸 수 없다');
+    if (a.group !== undefined && a.child === true) throw new Error('--child 와 --group 은 함께 쓸 수 없다 (아래 card 는 주인과 같은 그룹이다)');
+    const mineGroup = place === null ? null : await groupOfCard(v, me);
+    const group = a.group !== undefined ? resolveGroup(a.group as string, mineGroup) : mineGroup;
+    // 자리(그룹·주인)는 보관소 등록 요청에 함께 싣는다 (와이어 v62) — 등록 뒤에 따로 고치면 그 요청이 등록을 앞질러 "없는 card" 로 거절됐다
+    const storeOn = ctx.terminals.storeOn();
+    if (a.child === true && !(storeOn && ctx.decks.store.cards.has(me))) throw new Error('--child 는 보관소에 남는 터미널 card 에서만 쓴다');
+    const seat: CardSeat | undefined = a.child === true ? { owner: me } : storeOn && group !== null ? { group } : undefined;
+    const inst = ctx.terminals.createTerminal(place ? { host: place.tabId, groupId: place.groupId } : undefined, { cwd: dir, seat });
     // 뒤에서 — 요청자 탭이 보던 카드(또는 탭 자신)를 되돌린다
     if (place) ctx.editors.setActiveCard(place.groupId, place.tabId, place.activeCard);
     const created = await inst.ready;
+    // 등록이 끝난 뒤에 돌려준다 — 받은 @id 로 곧바로 치는 sl group·pin·nest 가 등록을 앞지르지 않게
+    await ctx.decks.whenRegistered(created.id);
     if (a.name !== undefined) await ctx.terminals.renameListed(created.id, a.name as string);
-    // 그룹은 --group, 없으면 요청자 것을 물려받는다 — 캐시가 아니라 지금 읽는다 (바로 앞에 `superlite group` 으로
-    // 요청자를 옮겼을 수 있다). 요청자 한 장만 읽어 목록 전체 훑기를 피한다 (와이어 v28)
-    // 카드로 앉지 못했으면(place 없음 — 요청자가 탭에 없다) 덱이 없어 그룹도 없다
-    const group = place === null ? null : ((a.group as string | undefined) ?? (be.terminalInfo ? (await be.terminalInfo(me)).group : null));
-    if (a.group !== undefined && place === null) throw new Error('요청자가 탭에 앉아 있지 않아 덱이 없다 — --group 을 쓸 수 없다');
-    if (group !== null) await ctx.terminals.groupListed(created.id, group);
+    if (!storeOn && group !== null) await ctx.terminals.groupListed(created.id, group);
     const agents = await be.listAgents();
     const parent = agents.find((x) => x.id === me);
     await be.registerAgent({
@@ -672,6 +682,7 @@ registerVerb({
     // 자기 한 장을 묻는 데 1초대가 걸렸다 (2026-09-21 whoami 지연)
     const self = await be.terminalInfo(v.tmux);
     const reg = self.registration;
+    const owner = v.ctx.decks.store.cards.get(v.tmux)?.owner;
     return JSON.stringify({
       id: pubId(self.id),
       name: self.name,
@@ -684,6 +695,8 @@ registerVerb({
       ...(reg?.role ? { role: reg.role } : {}),
       ...(reg?.lane ? { lane: reg.lane } : {}),
       ...(reg?.parent ? { parent: pubId(reg.parent) } : {}),
+      // 주인 card (와이어 v62) — 이 card 가 그 아래에 묶였다. 에이전트 등록의 parent 와는 별개다 (card 목록의 묶음)
+      ...(owner ? { owner: pubId(owner) } : {}),
     });
   },
 });
@@ -698,17 +711,31 @@ registerVerb({
  * 관계는 없다 (사용자 결정 2026-09-15). 최상위 동사인 이유: 그룹은 카드 하나의 속성이 아니라 여러 카드를 아우르는 단위이고
  * 이후 동사(orchestrate 등)도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 resolveCard
  */
-async function groupCards(v: VerbCtx, group: string | null, targets: string[]): Promise<string> {
+async function groupCards(v: VerbCtx, spec: string | null, targets: string[]): Promise<string> {
   const be = v.ctx.backend;
   if (!be.listTerminals || !be.listAgents || !be.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
   const ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
-  for (const id of ids) await v.ctx.terminals.groupListed(id, group);
-  return ids.map((id) => (group === null ? `ungrouped ${pubId(id)}` : `grouped ${pubId(id)} → ${group}`)).join('\n');
+  // 그룹은 경로다 (와이어 v62) — `.`·`..` 로 시작하면 요청한 card 의 그룹 기준. ungroup(spec null)은 대상마다 한 단계 위 그룹으로
+  const relative = spec !== null && /^\.\.?(\/|$)/.test(spec);
+  if (relative && v.tmux === null) throw new Error(`"${spec}": 상대 그룹은 card 안에서만 쓸 수 있다`);
+  const fixed = spec === null ? null : resolveGroup(spec, relative ? await groupOfCard(v, v.tmux!) : null);
+  const out: string[] = [];
+  for (const id of ids) {
+    const group = spec === null ? parentGroup(await groupOfCard(v, id)) : fixed;
+    await v.ctx.terminals.groupListed(id, group);
+    out.push(group === null ? `ungrouped ${pubId(id)}` : `grouped ${pubId(id)} → ${group}`);
+  }
+  return out.join('\n');
+}
+/** card 의 지금 그룹 — 그 세션 한 장만 읽는다 (보관소가 tmux 세션 환경에 거울로 적는다) */
+async function groupOfCard(v: VerbCtx, id: string): Promise<string | null> {
+  const be = v.ctx.backend;
+  return be.terminalInfo ? (await be.terminalInfo(id)).group : null;
 }
 
 registerVerb({
   name: 'group',
-  help: 'Put cards into a group of this deck (created if missing; moved if in another group)',
+  help: 'Put cards into a group of this deck (created if missing; a/b nests b in a; . and .. are relative to this card\'s group)',
   args: [
     { name: 'group', kind: 'positional', required: true },
     { name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP },
@@ -718,9 +745,57 @@ registerVerb({
 
 registerVerb({
   name: 'ungroup',
-  help: 'Take cards out of their group',
+  help: 'Take cards out of their group (one level up)',
   args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
   run: (a, v) => groupCards(v, null, a.target as string[]),
+});
+
+/**
+ * 묶음 동사 nest·unnest (ticket card-group-anonymous-nested, 사용자 결정 2026-11-30, 와이어 v62) — card 를 다른 card(주인)의 아래에 넣고 뺀다.
+ * 묶음은 만들거나 해제하는 객체가 아니다: 아래 card 가 있는 card 가 card 목록에서 자기를 맨 위로 한 묶음으로 그려질 뿐이고, 아래 card 가
+ * 다 빠지면 보이지 않는다. 값은 보관소 card 의 owner. 아래 card 는 주인과 같은 그룹이 되고(주인의 그룹을 바꾸면 따라간다), 주인이 닫히면
+ * 한 단계 위로 풀린다. unnest 는 한 단계 위(주인의 주인, 없으면 묶음 밖)로. 새 card 를 처음부터 아래에 만드는 것은 card new --child.
+ * 그룹·고정과 같은 이유로 최상위 동사다. 대상 해석은 resolveCard (터미널 카드)
+ */
+async function nestCards(v: VerbCtx, owner: string | null, targets: string[]): Promise<string> {
+  const be = v.ctx.backend;
+  const { decks } = v.ctx;
+  if (!be.listTerminals || !be.listAgents || !v.ctx.terminals.storeOn()) throw new Error('이 세션의 백엔드는 카드 묶음을 지원하지 않는다');
+  const top = owner === null ? null : await resolveCard(v, owner);
+  const ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
+  const out: string[] = [];
+  for (const id of ids) {
+    const card = decks.store.cards.get(id);
+    if (!card) throw new Error(`보관소에 없는 card: ${pubId(id)}`);
+    if (top !== null) {
+      if (decks.store.cards.get(top)?.deck !== card.deck) throw new Error(`${pubId(id)} 와 ${pubId(top)} 는 같은 덱에 있어야 한다`);
+      await decks.setOwner(id, top);
+      out.push(`nested ${pubId(id)} under ${pubId(top)}`);
+    } else if (!card.owner) {
+      out.push(`not nested ${pubId(id)}`);
+    } else {
+      await decks.setOwner(id, decks.store.cards.get(card.owner)?.owner ?? null);
+      out.push(`unnested ${pubId(id)}`);
+    }
+  }
+  return out.join('\n');
+}
+
+registerVerb({
+  name: 'nest',
+  help: 'Nest cards under an owner card (shown as one bundle with the owner on top)',
+  args: [
+    { name: 'owner', kind: 'positional', required: true, help: TARGET_HELP },
+    { name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP },
+  ],
+  run: (a, v) => nestCards(v, a.owner as string, a.target as string[]),
+});
+
+registerVerb({
+  name: 'unnest',
+  help: 'Take cards out from under their owner card (one level up)',
+  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
+  run: (a, v) => nestCards(v, null, a.target as string[]),
 });
 
 /**

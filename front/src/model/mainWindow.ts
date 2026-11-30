@@ -102,10 +102,10 @@ export type MainWindow = ReturnType<typeof createMainWindow>;
 export const mainWindow = viewOf(() => ctx().mainWindow);
 
 /** 카드 메뉴의 고정 항목 둘 — 상태 표시줄 클릭 메뉴와 카드 우클릭 메뉴가 같이 쓴다. tmux 가 없으면(plain) 비활성 */
-export function pinMenuItems(mw: MainWindow, tmux: string | null): { label: string; enabled: boolean; run: () => void }[] {
+export function pinMenuItems(mw: MainWindow, tmux: string | null): { label: string; icon: string; enabled: boolean; run: () => void }[] {
   const pinned = tmux !== null && mw.info.get(tmux)?.pinned === true;
   return [
-    { label: 'Pin Main Connection', enabled: tmux !== null && !pinned, run: () => tmux !== null && mw.pin(tmux, true) },
-    { label: 'Unpin Main Connection', enabled: pinned, run: () => tmux !== null && mw.pin(tmux, false) },
+    { label: 'Pin Main Connection', icon: 'pin', enabled: tmux !== null && !pinned, run: () => tmux !== null && mw.pin(tmux, true) },
+    { label: 'Unpin Main Connection', icon: 'unpin', enabled: pinned, run: () => tmux !== null && mw.pin(tmux, false) },
   ];
 }

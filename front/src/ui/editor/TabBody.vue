@@ -117,8 +117,8 @@ const downloadLabel = computed(() => {
 function openExternallyMenu(e: MouseEvent, path: string): void {
   const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
   openContextMenu(r.left, r.bottom + 4, [
-    { label: 'Open Linked', run: () => void openExternally(path) },
-    { label: 'Open Read-Only', run: () => void openExternally(path, true) },
+    { label: 'Open Linked', icon: 'link-external', run: () => void openExternally(path) },
+    { label: 'Open Read-Only', icon: 'lock', run: () => void openExternally(path, true) },
   ]);
 }
 </script>

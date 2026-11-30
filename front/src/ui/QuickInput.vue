@@ -2,7 +2,8 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { closeQuickInput, workbench } from '../model/workbench';
 import { quickOpen } from '../model/files';
-import { commandList, isWorkbenchChord, recentCommands, runCommandFromPalette, type Command } from '../model/commands';
+import { commandList, isWorkbenchChord, openUrlTab, recentCommands, runCommandFromPalette, type Command } from '../model/commands';
+import { urlOfQuery } from '../model/quickOpenUrl';
 import { cardsOf, editors, openFile } from '../model/editors';
 import { openFolder, openFolderDialog, openRootDefault } from '../model/host';
 import { inApp } from '../model/window';
@@ -29,7 +30,12 @@ interface FolderItem {
   /** true 면 ".." 상위 이동 행 */
   up?: boolean;
 }
-type Item = FileItem | CmdItem | FolderItem;
+/** 파일 모드 입력이 주소면 이 항목 하나 (ticket quickopen-url) */
+interface UrlItem {
+  kind: 'url';
+  url: string;
+}
+type Item = FileItem | CmdItem | FolderItem | UrlItem;
 
 const widgetEl = ref<HTMLElement | null>(null);
 const inputEl = ref<HTMLInputElement | null>(null);
@@ -73,6 +79,8 @@ const isCommandMode = computed(() => !isFolderMode.value && query.value.startsWi
 const filter = computed(() =>
   (isCommandMode.value ? query.value.slice(1) : query.value).toLowerCase(),
 );
+// 파일 모드 입력이 http:// · https:// 로 시작하면 파일 찾기 대신 그 주소를 연다 (ticket quickopen-url)
+const queryUrl = computed(() => (isFolderMode.value || isCommandMode.value ? null : urlOfQuery(query.value)));
 
 // ------------------------------------------------------------ folder 모드
 // 입력을 "부모 디렉토리(마지막 '/' 까지)" + "타이핑 중 조각" 으로 쪼갠다.
@@ -148,7 +156,7 @@ let fileSeq = 0;
 watch(
   [isFolderMode, isCommandMode, filter],
   async () => {
-    if (isFolderMode.value || isCommandMode.value) return;
+    if (isFolderMode.value || isCommandMode.value || queryUrl.value !== null) return;
     const q = filter.value;
     // WHY: VS Code 의 빈 Ctrl+P 는 전체 파일이 아니라 에디터 히스토리를 보여준다.
     //      recency 추적이 없으므로 열린 탭 목록으로 근사하고, 없으면 백엔드 결과로 대체한다.
@@ -209,6 +217,7 @@ const items = computed<Item[]>(() => {
     };
     return out.sort((a, b) => rank(a) - rank(b));
   }
+  if (queryUrl.value !== null) return [{ kind: 'url', url: queryUrl.value }];
   return fileResults.value;
 });
 
@@ -326,6 +335,7 @@ function accept(it: Item): void {
   // WHY: VS Code 는 quick open 으로 연 에디터를 preview 로 열지 않는다
   //      (workbench.editor.enablePreviewFromQuickOpen 기본값 false)
   if (it.kind === 'file') void openFile(it.path);
+  else if (it.kind === 'url') openUrlTab(it.url);
   else runCommandFromPalette(it.cmd);
 }
 
@@ -436,6 +446,7 @@ const placeholder = computed(() =>
 
 function keyOf(it: Item): string {
   if (it.kind === 'command') return it.cmd.id;
+  if (it.kind === 'url') return it.url;
   return it.path;
 }
 </script>
@@ -487,6 +498,11 @@ function keyOf(it: Item): string {
         </template>
         <template v-else-if="it.kind === 'folder'">
           <span class="qi-label">{{ it.name }}</span>
+        </template>
+        <template v-else-if="it.kind === 'url'">
+          <span class="codicon codicon-globe qi-icon" />
+          <span class="qi-label">Open URL</span>
+          <span class="qi-desc">{{ it.url }}</span>
         </template>
         <template v-else>
           <span class="qi-label">
@@ -612,6 +628,9 @@ function keyOf(it: Item): string {
 .qi-row .file-icon {
   margin-right: 4px;
   line-height: 22px;
+}
+.qi-icon {
+  margin-right: 6px;
 }
 .qi-label {
   overflow: hidden;

@@ -50,21 +50,21 @@ function recentKey(pane: Pane, h: RemoteHost, p: string): string {
 function menuFor(pane: Pane, h: RemoteHost): ContextMenuItem[] {
   const items: ContextMenuItem[] = [
     h.favorite
-      ? { label: '즐겨찾기 제거', run: () => void setHostState('unfav', h.name) }
-      : { label: '즐겨찾기 추가', run: () => void setHostState('fav', h.name) },
+      ? { label: '즐겨찾기 제거', icon: 'star-full', run: () => void setHostState('unfav', h.name) }
+      : { label: '즐겨찾기 추가', icon: 'star-empty', run: () => void setHostState('fav', h.name) },
   ];
   // 고정(fix)은 즐겨찾기에서만 (사용자 결정) — ALL 의 즐겨찾기 항목도 FAVORITE 쪽에서 다룬다
   if (pane === 'favorite') {
     items.push(
       h.pinned
-        ? { label: '고정 해제', run: () => void setHostState('unpin', h.name) }
-        : { label: '상태 고정 (F)', key: 'f', enabled: !h.missing, run: () => void setHostState('pin', h.name) },
+        ? { label: '고정 해제', icon: 'unpin', run: () => void setHostState('unpin', h.name) }
+        : { label: '상태 고정 (F)', icon: 'pin', key: 'f', enabled: !h.missing, run: () => void setHostState('pin', h.name) },
     );
     if (h.drift) {
       items.push(
         { separator: true },
-        { label: '이 경고 숨김', run: () => void setHostState('ack', h.name) },
-        { label: '최신 상태로 갱신', run: () => void setHostState('refresh', h.name) },
+        { label: '이 경고 숨김', icon: 'eye-closed', run: () => void setHostState('ack', h.name) },
+        { label: '최신 상태로 갱신', icon: 'refresh', run: () => void setHostState('refresh', h.name) },
       );
     }
   }
@@ -75,7 +75,7 @@ function menuFor(pane: Pane, h: RemoteHost): ContextMenuItem[] {
     checked: h.mode === mode,
     run: () => void setHostState('mode', h.name, { mode }),
   });
-  items.push({ separator: true }, { label: 'Connection Mode', submenu: [modeItem('full', 'Full'), modeItem('lite', 'Lite', false), modeItem('minimal', 'Minimal')] });
+  items.push({ separator: true }, { label: 'Connection Mode', icon: 'plug', submenu: [modeItem('full', 'Full'), modeItem('lite', 'Lite', false), modeItem('minimal', 'Minimal')] });
   return items;
 }
 
@@ -88,9 +88,9 @@ function onRecentContextMenu(e: MouseEvent, h: RemoteHost, path: string, pinned:
   e.preventDefault();
   openContextMenu(e.clientX, e.clientY, [
     pinned
-      ? { label: '고정 해제', run: () => void togglePin(h.name, path) }
-      : { label: '상단에 고정 (P)', key: 'p', run: () => void togglePin(h.name, path) },
-    { label: '최근 목록에서 제거', run: () => void forgetItem(h.name, path) },
+      ? { label: '고정 해제', icon: 'unpin', run: () => void togglePin(h.name, path) }
+      : { label: '상단에 고정 (P)', icon: 'pin', key: 'p', run: () => void togglePin(h.name, path) },
+    { label: '최근 목록에서 제거', icon: 'close', run: () => void forgetItem(h.name, path) },
   ]);
 }
 

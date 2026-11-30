@@ -194,12 +194,12 @@ function onTabContextMenu(e: MouseEvent, tab: Tab): void {
   const y = e.screenY - DETACH_DY;
   openContextMenu(e.clientX, e.clientY, [
     ...backToParentItems(scope.ctx, tab),
-    { label: 'Move into New Window', enabled: multiWindow() && tab.kind !== 'downloads', run: () => detachEditorTab(props.group.id, tab.id, x, y) },
+    { label: 'Move into New Window', icon: 'window', enabled: multiWindow() && tab.kind !== 'downloads', run: () => detachEditorTab(props.group.id, tab.id, x, y) },
     { separator: true },
-    { label: 'Rename', enabled: fixed(tab) === false, run: () => { renaming.value = tab.id; } },
+    { label: 'Rename', icon: 'edit', enabled: fixed(tab) === false, run: () => { renaming.value = tab.id; } },
     { separator: true },
-    { label: 'New Terminal Card', keybinding: 'Alt+N', enabled: fixed(tab) === false, run: () => void createTerminal({ groupId: props.group.id, host: tab.id }) },
-    { label: cardBarShown(tab) ? 'Hide Card Bar' : 'Show Card Bar', keybinding: 'Alt+C', enabled: fixed(tab) === false, run: () => toggleCardBar(props.group.id, tab.id) },
+    { label: 'New Terminal Card', icon: 'terminal', keybinding: 'Alt+N', enabled: fixed(tab) === false, run: () => void createTerminal({ groupId: props.group.id, host: tab.id }) },
+    { label: cardBarShown(tab) ? 'Hide Card Bar' : 'Show Card Bar', icon: cardBarShown(tab) ? 'eye-closed' : 'eye', keybinding: 'Alt+C', enabled: fixed(tab) === false, run: () => toggleCardBar(props.group.id, tab.id) },
   ]);
 }
 /** 고정 탭 (설정·다운로드) — 덱이 아니라 이름 변경·card 가 없다 */

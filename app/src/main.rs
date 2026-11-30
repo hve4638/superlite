@@ -208,9 +208,10 @@ struct Persisted {
     /// 시작 때 비어 있지 않으면 지난 실행이 비정상 종료된 것 — 설정 restoreWindows 대로 되살린다
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     open: Vec<OpenWindow>,
-    /// 항상 위 알림 창의 마지막 사각형(물리 px, ticket topmost-notify-window) — 없으면 주 모니터 오른쪽 아래
-    #[serde(rename = "notifyWindow", default, skip_serializing_if = "Option::is_none")]
-    notify_window: Option<notify_win::NotifyRect>,
+    /// 항상 위 알림 창의 모니터별 자리·크기·형태(ticket topmost-notify-window → notify-box-per-monitor-layouts) — 기록이 없는
+    /// 모니터에서는 작업 영역 오른쪽 아래의 기본 모양. 옛 형식(사각형 하나)은 읽지 않는다
+    #[serde(rename = "notifyWindow", default, skip_serializing_if = "notify_win::NotifyState::is_empty")]
+    notify_window: notify_win::NotifyState,
 }
 
 /// 열려 있는 메인 창 하나 — 세션 탭 root 들(빈 세션 제외, 서브 창 미러 제외)과 활성 탭 인덱스
@@ -3046,6 +3047,10 @@ fn main() {
             notify_win::notify_window_drag_move,
             notify_win::notify_window_drag_end,
             notify_win::notify_window_fit,
+            notify_win::notify_window_layout,
+            notify_win::notify_window_resize_start,
+            notify_win::notify_window_resize_move,
+            notify_win::notify_window_resize_end,
             notify_win::notify_window_go,
             #[cfg(desktop)]
             preview::preview_open,
@@ -3381,11 +3386,11 @@ mod tests {
             recents: paths(&["/a"]),
             pinned: vec![PinGroup { alias: Some("g".into()), roots: paths(&["/a", "/b"]) }],
             zoom: 2,
-            notify_window: Some(notify_win::NotifyRect { x: -1650, y: 900, width: 420, height: 48 }),
+            notify_window: serde_json::from_str(r#"{"monitors":{"DELA0EC":{"x":-1650,"y":900,"width":420,"height":48,"fit":true}}}"#).unwrap(),
             ..Default::default()
         };
         save_state(Some(&path), &p);
-        assert!(std::fs::read_to_string(&path).unwrap().contains(r#""notifyWindow":{"x":-1650,"y":900,"width":420,"height":48}"#));
+        assert!(std::fs::read_to_string(&path).unwrap().contains(r#""notifyWindow":{"monitors":{"DELA0EC":{"x":-1650,"y":900,"width":420,"height":48,"fit":true,"form":"line","font":0}},"last":{}}"#));
         let back = load_state(Some(&path));
         assert_eq!(back.recents, p.recents);
         assert_eq!(back.pinned, p.pinned);
@@ -3396,7 +3401,7 @@ mod tests {
         std::fs::write(&path, r#"{"version":2,"recents":["/a"],"bundles":[["/a","/b"]]}"#).unwrap();
         assert_eq!(load_state(Some(&path)).zoom, 0);
         assert!(load_state(Some(&path)).pinned.is_empty());
-        assert!(load_state(Some(&path)).notify_window.is_none());
+        assert!(load_state(Some(&path)).notify_window.is_empty());
         std::fs::write(&path, r#"{"version":1,"workspaces":[{"root":"/a"}]}"#).unwrap();
         assert!(load_state(Some(&path)).recents.is_empty());
         let _ = std::fs::remove_file(&path);

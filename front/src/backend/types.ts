@@ -347,6 +347,9 @@ export interface StoreCard {
   closeRequested?: boolean;
   /** 고정 (와이어 v59, ticket card-group-demo-review) — 자기 그룹(그룹 없으면 그룹 밖 구역)의 맨 위에 모이고, 끌어서 그 구역을 벗어나지 못한다 */
   pinned?: boolean;
+  /** 주인 card 의 id (와이어 v62, ticket card-group-anonymous-nested) — 이 card 가 그 아래에 묶였다. 아래 card 가 있는 card 는 자기를 맨 위로 한
+   *  묶음으로 그려진다 (묶음이라는 객체는 없다). 아래 card 는 늘 주인과 같은 group 이다 (보관소가 지킨다) */
+  owner?: string | null;
 }
 
 /** storeSnapshot 결과 — rev 는 이 root 의 변경 번호, open 은 어느 프런트든 연 deck 열쇠 */
@@ -647,13 +650,15 @@ export interface ThinBackend {
   storeDeckRename?(deck: string, name: string | null): Promise<void>;
   /** card 등록 (보존 켜기) — id 를 주지 않으면 발급한다 (터미널은 tmux 세션 id 를 준다). 없는 deck 열쇠는 그 열쇠로 deck 이
    *  생긴다. 이미 있는 id 면 desc·group 은 준 것만 바뀌고 자리는 deck 이 다르거나 index 를 줬을 때만 바뀐다. 반환은 card id */
-  storeCardAdd?(deck: string, card: { id?: string; kind: string; desc?: Record<string, unknown>; group?: string | null }, index?: number): Promise<string>;
+  storeCardAdd?(deck: string, card: { id?: string; kind: string; desc?: Record<string, unknown>; group?: string | null; owner?: string }, index?: number): Promise<string>;
   /** card 자리 옮기기 — 다른 deck 으로도. 비게 된 deck 은 사라진다 */
   storeCardMove?(card: string, deck: string, index: number): Promise<void>;
   /** deck 의 표시 상태 (와이어 v36) — multi·unlinked 는 켜기만 한다 (일방향) */
   storeDeckUpdate?(deck: string, patch: { multi?: true; unlinked?: true }): Promise<void>;
-  /** card 의 desc·group·name·pinned 고치기 — 주지 않은 것은 그대로, group·name null 은 해제 (name 은 와이어 v36, pinned 는 와이어 v59) */
-  storeCardUpdate?(card: string, patch: { desc?: Record<string, unknown>; group?: string | null; name?: string | null; closeRequested?: true; pinned?: boolean }): Promise<void>;
+  /** card 의 desc·group·name·pinned·owner 고치기 — 주지 않은 것은 그대로, group·name null 은 해제 (name 은 와이어 v36, pinned 는 와이어 v59).
+   *  owner(와이어 v62)는 주인 card 의 id — 그 아래로 넣고 그룹도 주인의 것으로, null 은 떼어 낸다. group 은 `/` 로 이은 경로이고, 주인의
+   *  group 을 고치면 아래 card 가 따라가며 아래 card 의 group 만 고치면 주인에게서 떨어진다 */
+  storeCardUpdate?(card: string, patch: { desc?: Record<string, unknown>; group?: string | null; name?: string | null; closeRequested?: true; pinned?: boolean; owner?: string | null }): Promise<void>;
   /** card 제거 — 멱등 (없던 card 면 null). 터미널 card 는 데몬이 tmux 세션도 끝낸다 (unpreserve 제외) */
   storeCardRemove?(card: string, reason: StoreRemoveReason): Promise<StoreCard | null>;
   /** deck 통째 제거 (Ctrl+x) — 제거된 card 들 */

@@ -263,16 +263,17 @@ const STYLES: { key: FolderStyle; label: string; icon: string }[] = [
 function menuFor(entry: DirEntry | null): ContextMenuItem[] {
   const viewItems: ContextMenuItem[] = STYLES.map((s) => ({
     label: `View: ${s.label}${style.value === s.key ? ' ✓' : ''}`,
+    icon: s.icon.slice('codicon-'.length),
     run: () => setFolderStyle(props.groupId, props.tabId, s.key),
   }));
   const ops: ContextMenuItem[] = outside.value ? [] : [
-    { label: 'New File...', run: () => startCreate('createFile') },
-    { label: 'New Folder...', run: () => startCreate('createDir') },
+    { label: 'New File...', icon: 'file', run: () => startCreate('createFile') },
+    { label: 'New Folder...', icon: 'folder', run: () => startCreate('createDir') },
   ];
   // 'Open in New Session' — 그 폴더(빈 영역은 현재 폴더)를 root 로 하는 새 세션 탭. 같은 root 세션이 있으면
   // 포커스만. 워크스페이스 밖(절대 경로)에서도 그대로 — 밖을 탐색하다 세션으로 여는 경로
   const session = (dir: string): ContextMenuItem[] => [
-    { label: 'Open in New Session', run: () => openFolder(toAbsPath(dir, workbench.rootPath)) },
+    { label: 'Open in New Session', icon: 'add', run: () => openFolder(toAbsPath(dir, workbench.rootPath)) },
     { separator: true },
   ];
   if (!entry) return [...session(props.path), ...ops, ...(ops.length ? [{ separator: true }] : []), ...viewItems];
@@ -280,11 +281,11 @@ function menuFor(entry: DirEntry | null): ContextMenuItem[] {
     ...(entry.kind === 'directory' ? session(entry.path) : []),
     ...ops,
     ...(ops.length ? [{ separator: true }] : []),
-    { label: 'Copy Path', run: () => void navigator.clipboard.writeText(entry.path) },
+    { label: 'Copy Path', icon: 'link', run: () => void navigator.clipboard.writeText(entry.path) },
     ...(outside.value ? [] : [
       { separator: true },
-      { label: 'Rename...', keybinding: 'F2', run: () => startRename(entry) },
-      { label: 'Delete', keybinding: 'Delete', run: () => void askDelete(entry) },
+      { label: 'Rename...', icon: 'edit', keybinding: 'F2', run: () => startRename(entry) },
+      { label: 'Delete', icon: 'trash', keybinding: 'Delete', run: () => void askDelete(entry) },
     ]),
     { separator: true },
     ...viewItems,

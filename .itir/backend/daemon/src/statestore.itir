@@ -31,7 +31,7 @@ class Store {
     role: 읽고 migrate, root 마다 fix_root 로 칸의 형을 바로잡는다 (형이 틀린 칸의 unwrap panic 방지) — 없으면 빈 보관소, 해석 못 하는 파일은 .corrupt 로 옮기고 빈 보관소, 채워지지 않은 빈 deck 은 걷는다
   }
   fn apply(method, p) -> result_events_dirty {
-    role: 요청 하나 — snapshot·deckNew(알림 없음, 빈 deck 은 snapshot 에 없다, key 를 주면 그 열쇠로 — 있는 열쇠면 멱등)·deckRename·deckUpdate(multi·unlinked 켜기만 — VERSION 2)·cardAdd(있는 id 면 고쳐 쓰기)·cardMove·cardUpdate(name 은 VERSION 2 — 표시 이름, 빈 값은 해제. closeRequested 는 VERSION 3 — true 만 듣는 켜기 전용, snapshot·알림의 card 는 늘 bool. pinned 는 VERSION 4 — true·false 로 켜고 끄는 고정, 역시 늘 bool, 와이어 v59, ticket card-group-demo-review)·cardRemove(멱등, unpreserve 는 cardRemoved 없음)·deckRemove·stateGet·stateSet(알림에 rev 없음)
+    role: 요청 하나 — snapshot·deckNew(알림 없음, 빈 deck 은 snapshot 에 없다, key 를 주면 그 열쇠로 — 있는 열쇠면 멱등)·deckRename·deckUpdate(multi·unlinked 켜기만 — VERSION 2)·cardAdd(있는 id 면 고쳐 쓰기)·cardMove·cardUpdate(name 은 VERSION 2 — 표시 이름, 빈 값은 해제. closeRequested 는 VERSION 3 — true 만 듣는 켜기 전용, snapshot·알림의 card 는 늘 bool. pinned 는 VERSION 4 — true·false 로 켜고 끄는 고정, 역시 늘 bool, 와이어 v59, ticket card-group-demo-review)·cardRemove(멱등, unpreserve 는 cardRemoved 없음)·deckRemove·stateGet·stateSet(알림에 rev 없음) 주인(VERSION 5, 와이어 v62, ticket card-group-anonymous-nested): card 의 owner 는 그 card 가 아래에 묶인 card 의 id. cardAdd 의 새 card 는 owner 와 함께 올 수 있고(그룹은 주인의 것 — 준 group 은 무시), cardUpdate 의 owner 는 id 면 그 아래로(그룹도 주인의 것으로, 자기 아래 card 까지), null 이면 떼어 낸다(그룹은 그대로). 없는 주인·순환은 거절. group 을 고치면 자기 아래 card 전부에 내려 적고, 주인과 다른 group 이 되면 주인에게서 떨어진다. card 가 빠지면(cardRemove·deckRemove) 그 아래 card 는 한 단계 위로 풀린다. group 값은 `/` 로 이은 경로다(보관소는 해석하지 않는다). cardAdd·cardUpdate 의 결과 groups {id: group} 는 고친 card 전부 — 본 데몬이 tmux 세션 환경에 거울로 적는다
   }
 }
 class Shared {

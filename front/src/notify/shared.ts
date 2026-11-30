@@ -31,6 +31,8 @@ export interface NotifyItem {
   key: string;
   /** 이 시간(ms)이 지나면 저절로 사라진다. 없으면 카드를 보거나 지울 때까지 */
   ttl?: number;
+  /** 온 시각(ms) — 두 줄 형태가 지난 시간을 그린다 */
+  at: number;
 }
 
 /** 지우기 — 그 key 의 줄 */
@@ -89,11 +91,10 @@ export function effectMs(id: EffectId, o: EffectOptions): number {
   return id === 'ripple' ? o.ripple.rings * 800 : o[id].duration * 1000;
 }
 
-/** 상자 모양과 빛 효과 (설정 탭 Notifications 분류) */
+/** 상자 모양과 빛 효과 (설정 탭 Notifications 분류) — 모니터와 무관하게 한 벌이다. 크기·형태·글자 크기는 NotifyLayout */
 export interface NotifyLook {
   /** 배경 불투명도 % */
   opacity: number;
-  width: number;
   density: 'compact' | 'normal' | 'roomy';
   /** 새 줄이 올 때 상자 효과 */
   effects: BoxEffect[];
@@ -105,9 +106,31 @@ export interface NotifyLook {
   effectOptions: EffectOptions;
 }
 export const DEFAULT_LOOK: NotifyLook = {
-  opacity: 80, width: 280, density: 'normal', effects: ['glow'], repeatEffects: [], repeatSeconds: 30, rowEffects: [],
+  opacity: 80, density: 'normal', effects: ['glow'], repeatEffects: [], repeatSeconds: 30, rowEffects: [],
   effectOptions: defaultEffectOptions(),
 };
+
+/** 상자 형태 (ticket notify-box-per-monitor-layouts, 사용자 결정 2026-11-30) — line 한 줄(메시지 · 카드 이름), twoLine 두 줄(메시지 / 카드 이름 · 지난 시간) */
+export const NOTIFY_FORMS = ['line', 'twoLine'] as const;
+export type NotifyForm = (typeof NOTIFY_FORMS)[number];
+/** 상자의 크기·형태·글자 크기 — 상자를 끌어 늘리고 우클릭 메뉴로 고른다. 앱은 모니터마다 한 벌을 state.json 에 두고(app notify_win),
+ *  웹은 겹침 층이 든다. 크기는 CSS px. height null 은 내용에 맞춤(알림 수만큼), 값이 있으면 비어도 그 크기다. font 0 은 폭을 따라(autoFont) */
+export interface NotifyLayout {
+  width: number;
+  height: number | null;
+  form: NotifyForm;
+  font: number;
+}
+export const DEFAULT_LAYOUT: NotifyLayout = { width: 280, height: null, form: 'line', font: 0 };
+/** 직접 고르는 글자 크기(px) — 우클릭 메뉴의 목록. app notify_win 의 FONTS 와 같다 */
+export const NOTIFY_FONTS = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48] as const;
+/** 끌어서 줄일 수 있는 가장 작은 크기(CSS px) — app notify_win 의 MIN_WIDTH·MIN_HEIGHT 와 같다 */
+export const NOTIFY_MIN_WIDTH = 200;
+export const NOTIFY_MIN_HEIGHT = 32;
+/** 폭을 따르는 글자 크기 — 폭 280 에서 12px(확정 모양 A2), 넓히면 비례해 커진다. 줄·점·여백은 글자 크기를 따른다(notify.css 의 em) */
+export function autoFont(width: number): number {
+  return Math.max(12, Math.min(56, (width * 12) / 280));
+}
 
 export const NOTIFY_LABEL = 'notify';
 export const ITEM_EVENT = 'notify-window-item';
@@ -116,6 +139,14 @@ export const DROP_EVENT = 'notify-window-drop';
 export const LOOK_EVENT = 'notify-window-look';
 export const READY_EVENT = 'notify-window-ready';
 export const CLEAR_EVENT = 'notify-window-clear';
+/** 앱(Rust)이 알림 창 페이지에 — 상자가 놓인 모니터의 형태·글자 크기·내용에 맞춤 여부(NotifyWindowLayout). 크기는 창 크기가 곧 상자 크기다 */
+export const LAYOUT_EVENT = 'notify-window-layout';
+/** LAYOUT_EVENT·notify_window_layout 의 내용 — fit 이면 높이를 내용에 맞춘다 */
+export interface NotifyWindowLayout {
+  fit: boolean;
+  form: NotifyForm;
+  font: number;
+}
 /** 앱 알림 창의 우클릭 "숨기기" — 앱(Rust)이 본 창마다 보내고, 본 창은 "Show the notification box" 설정을 끈다 (ticket notify-box-taskbar-hide-sync) */
 export const HIDDEN_EVENT = 'notify-window-hidden';
 

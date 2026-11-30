@@ -161,7 +161,7 @@ function post(p: Post): void {
   if (fresh && settings.notifyWindow.enabled) {
     const s = settings.notifyWindow;
     forwardToNotifyWindow({
-      color: n.opts.color, title: n.title, message: n.message, key, go: n.go,
+      color: n.opts.color, title: n.title, message: n.message, key, go: n.go, at: n.at,
       ...(s.dismissSeconds > 0 ? { ttl: s.dismissSeconds * 1000 } : {}),
     });
   } else if (replaced) {
@@ -424,7 +424,7 @@ export function setNotifySetting<K extends keyof Settings['notifyWindow']>(key: 
 export function notifyLook(): NotifyLook {
   const s = settings.notifyWindow;
   return {
-    opacity: s.opacity, width: s.width, density: s.density,
+    opacity: s.opacity, density: s.density,
     effects: [...s.effects], repeatEffects: [...s.repeatEffects], repeatSeconds: s.repeatSeconds, rowEffects: [...s.rowEffects],
     effectOptions: JSON.parse(JSON.stringify(s.effectOptions)) as NotifyLook['effectOptions'],
   };

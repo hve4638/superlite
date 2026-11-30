@@ -43,7 +43,8 @@ export interface Settings {
   statusBar: { cpu: boolean; mem: boolean; disk: boolean };
   /** 알림 (ticket topmost-notify-window-usage → notify-box-options-design) — 설정 탭의 Notifications 분류가 바꾸고, 종 뷰 아래 막대가
    *  enabled·soundEnabled 를 켜고 끈다. enabled 를 끄면 상자를 감추고 보내지 않는다(종 뷰 보관·소리·깜빡임은 그대로).
-   *  dismissSeconds 가 0 이 아니면 그 시간 뒤 저절로 사라진다(카드를 보면 늘 사라진다). 모양은 opacity(%)·width(px)·density */
+   *  dismissSeconds 가 0 이 아니면 그 시간 뒤 저절로 사라진다(카드를 보면 늘 사라진다). 모양은 opacity(%)·density — 크기·형태·글자 크기는
+   *  상자를 끌거나 우클릭해 정하고 설정에 두지 않는다 (ticket notify-box-per-monitor-layouts, 앱은 모니터마다 state.json 에) */
   notifyWindow: {
     enabled: boolean;
     /** 알림 소리 (ticket notify-sound) — 상자에 오를 알림이 오면 sound 를 soundVolume(0~100)으로. 상자를 꺼도 따로 난다 */
@@ -70,12 +71,13 @@ export interface Settings {
     keepInactive: number;
     hideInFullscreen: boolean;
     opacity: number;
-    width: number;
     density: 'compact' | 'normal' | 'roomy';
   };
   /** 실험 기능 — 기본 꺼짐. nativeBrowserTab: 데스크톱 앱의 URL 탭을 iframe 대신 앱 창에 붙인 자식 웹뷰(진짜 브라우저)로 연다
    *  (ticket browser-tab-full). 웹 모드·모바일은 늘 iframe. 바꾸면 열린 URL 탭이 곧바로 엔진을 바꿔 다시 연다 */
   experimental: { nativeBrowserTab: boolean };
+  /** 우클릭 메뉴 (ticket context-menu-icons) — icons 를 끄면 항목 앞 아이콘을 그리지 않는다(체크 표시는 그대로). 설정 탭 Window 분류 */
+  contextMenu: { icons: boolean };
 }
 export type NotifyColorMode = 'show' | 'silent' | 'hide';
 export type NotifyThreshold = 'off' | NotifyPriority;
@@ -110,10 +112,10 @@ export const DEFAULTS: Settings = {
     keepInactive: 200,
     hideInFullscreen: false,
     opacity: 80,
-    width: 280,
     density: 'normal',
   },
   experimental: { nativeBrowserTab: false },
+  contextMenu: { icons: true },
 };
 
 function cloneDefaults(): Settings {
@@ -195,11 +197,12 @@ export function applySettingsText(text: string): void {
     keepInactive: num(nw.keepInactive, dn.keepInactive, 0, 100000),
     hideInFullscreen: bool(nw.hideInFullscreen, dn.hideInFullscreen),
     opacity: num(nw.opacity, dn.opacity, 30, 100),
-    width: num(nw.width, dn.width, 200, 480),
     density: nw.density === 'compact' || nw.density === 'normal' || nw.density === 'roomy' ? nw.density : dn.density,
   };
   const ex = (raw as { experimental?: Record<string, unknown> }).experimental ?? {};
   settings.experimental = { nativeBrowserTab: bool(ex.nativeBrowserTab, d.experimental.nativeBrowserTab) };
+  const cm = (raw as { contextMenu?: Record<string, unknown> }).contextMenu ?? {};
+  settings.contextMenu = { icons: bool(cm.icons, d.contextMenu.icons) };
 }
 
 /** 효과별 세부 옵션 — 범위 밖·모르는 값은 그 옵션의 기본값 */

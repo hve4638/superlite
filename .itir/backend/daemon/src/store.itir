@@ -40,8 +40,8 @@ export fn term_ended(root) {
 export fn front_gone(session) {
   role: 프런트 연결 소실 (main ConnCleanup) — 그 프런트가 연 deck 을 버린다
 }
-fn mirror(method, p) {
-  role: tmux 세션 환경변수에 옛 빌드가 읽는 값을 적는다 — cardAdd·cardMove 는 덱 id, cardUpdate 는 그룹, deckRename 은 덱 이름. 터미널 card 만, 실패는 무시
+fn mirror(method, p, out) {
+  role: tmux 세션 환경변수에 옛 빌드가 읽는 값을 적는다 — cardAdd·cardMove 는 덱 id, cardUpdate 는 그룹, deckRename 은 덱 이름. 터미널 card 만, 실패는 무시 그룹은 보관소 결과의 groups {id: group} 로 적는다 (와이어 v62) — 주인의 그룹을 고치면 아래 card 도 따라가고, 새 card 가 그룹과 함께 온 것도 적힌다
 }
 fn fresh_id(prefix) -> id {
   role: 본 데몬이 만드는 열쇠·card id `<접두><16진>` — deckNew 의 key 와 id 없는 cardAdd 의 card.id 를 여기서 채워, 응답이 유실돼 다시 보내도 보관소가 멱등으로 받는다 (중복 card 방지)

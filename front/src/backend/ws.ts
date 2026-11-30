@@ -958,7 +958,7 @@ export class WsBackend implements ThinBackend {
   async storeDeckRename(deck: string, name: string | null): Promise<void> {
     await this.call('storeDeckRename', { deck, name });
   }
-  async storeCardAdd(deck: string, card: { id?: string; kind: string; desc?: Record<string, unknown>; group?: string | null }, index?: number): Promise<string> {
+  async storeCardAdd(deck: string, card: { id?: string; kind: string; desc?: Record<string, unknown>; group?: string | null; owner?: string }, index?: number): Promise<string> {
     return (await this.call<{ id: string }>('storeCardAdd', { deck, index, card: { ...card, desc: card.desc ?? {} } })).id;
   }
   async storeCardMove(card: string, deck: string, index: number): Promise<void> {
@@ -967,7 +967,7 @@ export class WsBackend implements ThinBackend {
   async storeDeckUpdate(deck: string, patch: { multi?: true; unlinked?: true }): Promise<void> {
     await this.call('storeDeckUpdate', { deck, ...patch });
   }
-  async storeCardUpdate(card: string, patch: { desc?: Record<string, unknown>; group?: string | null; name?: string | null; closeRequested?: true; pinned?: boolean }): Promise<void> {
+  async storeCardUpdate(card: string, patch: { desc?: Record<string, unknown>; group?: string | null; name?: string | null; closeRequested?: true; pinned?: boolean; owner?: string | null }): Promise<void> {
     await this.call('storeCardUpdate', { card, ...patch });
   }
   async storeCardRemove(card: string, reason: StoreRemoveReason): Promise<StoreCard | null> {

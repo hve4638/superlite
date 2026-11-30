@@ -7,7 +7,8 @@ import { registerCommand, unregisterCommands } from './commands'
 import { globToRegExp } from './glob'
 import { showViewlet, workbench } from './workbench'
 import { errText, notify } from './notifications'
-import { CardNotice, CardNoticeAction } from './terminal'
+import { CardNotice, CardNoticeAction, CardSeat } from './terminal'
+import { resolveGroup } from './cardGroup'
 import { clearFromPlugin, noticeFromPlugin } from './notifyFeed'
 import { resolvePluginNotifyOpts } from './notifyOptions'
 import { activeCtx, ctx } from './ctx'
@@ -29,7 +30,7 @@ export fn pluginTabId(pluginId, viewId, key?) -> Text {
   role: 탭 id 규칙
 }
 export fn openView(pluginId, viewId, state?, opts?, at?, others?) {
-  role: 뷰 열기 — 같은 id 가 at(기본 활성 세션)·others 에 있으면(숨긴 deck 의 보존 card 포함) 그 세션 안에서 활성화만, 없으면 at 에 탭 또는 덱의 카드 (opener·near 는 at 에서 찾는다). 등록 안 된 뷰는 throw. opts.replace 면 교체(replaceView)
+  role: 뷰 열기 — 같은 id 가 at(기본 활성 세션)·others 에 있으면(숨긴 deck 의 보존 card 포함) 그 세션 안에서 활성화만, 없으면 at 에 탭 또는 덱의 카드 (opener·near 는 at 에서 찾는다). 등록 안 된 뷰는 throw. opts.replace 면 교체(replaceView) as:'card' + preserve 의 child(요청자 card 아래에 묶는다)·group(경로 — `.`·`..` 은 요청자의 그룹 기준)은 seatFor 가 자리로 풀어 decks.seatNext 로 등록 요청에 싣는다 (와이어 v62, ticket card-group-anonymous-nested). 보존하지 않는 card·보관소에 없는 요청자·둘을 함께 쓰는 것은 throw
 }
 fn replaceView(pluginId, viewId, id, state, opts, at) {
   role: 교체 (ticket plugin-card-replace, 사용자 확정 2026-11-02) — 대상(replaceTarget: 터미널 card 의 tmux id 또는 이 플러그인의 card 탭 id, 덱 안의 것만. 다른 플러그인의 card·서비스 card 안의 셸·덱 밖 탭·숨긴 deck 은 throw)과 다른 id 의 새 card 를 만든다. staged 가 없으면 즉시 replaceAt, 있으면 숨긴 교체 card 로 둔다 (대상 하나에 하나 — 보존 card 는 보관소 id 를 지금 정해 ctx.card·서비스 owner 가 확정 뒤에도 같게). 숨긴 card 는 TabBody 가 숨긴 채 그리고(stagedOf), card 목록·보관소에는 없다. 확정(ctx.commitReplace)이면 replaceAt, 취소(ctx.cancelReplace·대상의 ctx.cancelStaged·대상이 그 세션의 자리에서 사라짐 — ensureHooked 의 watch)면 decks.endStaged (card.removed cancelled, replacing = 대상 card id)

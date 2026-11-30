@@ -23,7 +23,8 @@ import { registerCommand, unregisterCommands } from './commands';
 import { globToRegExp } from './glob';
 import { showViewlet, workbench } from './workbench';
 import { errText, notify } from './notifications';
-import type { CardNotice, CardNoticeAction } from './terminal';
+import type { CardNotice, CardNoticeAction, CardSeat } from './terminal';
+import { resolveGroup } from './cardGroup';
 import { activateSession, allSessionCtxs, sessionCtxOf, sessions } from './sessions';
 import { clearFromPlugin, noticeFromPlugin } from './notifyFeed';
 import { resolvePluginNotifyOpts } from './notifyOptions';
@@ -163,9 +164,33 @@ export function openView(pluginId: string, viewId: string, state?: unknown, opts
     // near 는 deprecated — opener + end 와 같다 (ticket plugin-card-open-after-close)
     const opener = opts.opener ?? opts.near;
     const end = opts.opener === undefined || opts.end === true;
-    if (!(opener !== undefined && openAfter(tab, opener, at, end, opts.opener !== undefined && opts.focus === true))) at.editors.openCardInDeck(tab, opts.deck);
+    const seat = seatFor(opts, opener, at);
+    if (seat !== null) at.decks.seatNext(tab, seat);
+    const after = opener !== undefined && openAfter(tab, opener, at, end, opts.opener !== undefined && opts.focus === true);
+    if (!after && seat?.owner !== undefined) throw new Error('child: 요청자 card 가 이 창에 열려 있지 않다');
+    if (!after) at.editors.openCardInDeck(tab, opts.deck);
   } else at.editors.insertTab(tab);
   if (opts?.reveal) revealSession(at);
+}
+
+/** 새 보존 card 가 보관소에 설 자리 (OpenViewOpts.child·group, 와이어 v62) — child 는 요청자 card 아래, group 은 요청자의 그룹 기준 경로.
+ *  둘 다 없으면 null. 보관소에 남지 않는 card(preserve 아님)와 보관소에 없는 요청자는 throw */
+function seatFor(opts: OpenViewOpts, opener: string | undefined, at: SessionCtx): CardSeat | null {
+  if (opts.child !== true && opts.group === undefined) return null;
+  if (opts.preserve !== true) throw new Error('child·group 은 preserve 와 함께 쓴다 (보관소에 남는 card 만 묶인다)');
+  if (opts.child === true && opts.group !== undefined) throw new Error('child 와 group 은 함께 쓸 수 없다 (아래 card 는 주인과 같은 그룹이다)');
+  const { store, sidOf } = at.decks;
+  let sid: string | undefined;
+  if (opener !== undefined) {
+    const loc = at.terminals.terminals.list.some((t) => t.tmux?.id === opener) ? null : (findTab(opener, at.editors.editors.groups) ?? findServiceCard(opener, at));
+    sid = loc === null ? opener : sidOf(loc.tab as Card);
+  }
+  const mine = sid !== undefined ? store.cards.get(sid) : undefined;
+  if (opts.child === true) {
+    if (sid === undefined || mine === undefined) throw new Error('child: opener 가 보관소에 남는 card 여야 한다 (터미널 card·보존 플러그인 card)');
+    return { owner: sid };
+  }
+  return { group: resolveGroup(opts.group!, mine?.group ?? null) };
 }
 
 /** 요청자(터미널 tmux id 또는 플러그인 탭·카드 id) 바로 다음 자리에, end 면 그 덱 맨 끝에 붙인다 — addCard quiet 라 요청자 화면을 빼앗지

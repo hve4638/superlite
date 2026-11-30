@@ -230,7 +230,7 @@ port ThinBackend {
     role: deck 이름 — null 이면 해제
   }
   fn storeCardAdd(deck, card, index?) -> id {
-    role: card 등록 (보존 켜기) — id 를 주지 않으면 발급, 없는 deck 열쇠는 그 열쇠로 deck 이 생긴다. 이미 있는 id 면 desc·group 은 준 것만, 자리는 deck 이 다르거나 index 를 줬을 때만 바뀐다 (와이어 params {deck, index?, card})
+    role: card 등록 (보존 켜기) — id 를 주지 않으면 발급, 없는 deck 열쇠는 그 열쇠로 deck 이 생긴다. 이미 있는 id 면 desc·group 은 준 것만, 자리는 deck 이 다르거나 index 를 줬을 때만 바뀐다 (와이어 params {deck, index?, card}) card 에 group(경로)·owner(주인 card 의 id)를 함께 실을 수 있다 (와이어 v62) — 등록 뒤에 따로 고치면 그 요청이 등록을 앞지를 수 있다
   }
   fn storeCardMove(card, deck, index) {
     role: card 자리 옮기기 — 다른 deck 으로도, 비게 된 deck 은 사라진다
@@ -239,7 +239,7 @@ port ThinBackend {
     role: deck 의 표시 상태 (와이어 v36, ticket deck-unify-all-tabs) — multi·unlinked 를 켜기만 한다 (일방향). 와이어 params {deck, multi?, unlinked?}
   }
   fn storeCardUpdate(card, patch) {
-    role: card 의 desc·group·name·closeRequested·pinned 고치기 — 주지 않은 것은 그대로, group·name null 은 해제 (와이어 params {card, desc?, group?, name?, closeRequested?, pinned?} — name 은 와이어 v36, card 표시 이름. closeRequested 는 와이어 v53, true 만 듣는다 — 켜기만. pinned 는 와이어 v59, true·false 로 켜고 끈다 — ticket card-group-demo-review)
+    role: card 의 desc·group·name·closeRequested·pinned 고치기 — 주지 않은 것은 그대로, group·name null 은 해제 (와이어 params {card, desc?, group?, name?, closeRequested?, pinned?} — name 은 와이어 v36, card 표시 이름. closeRequested 는 와이어 v53, true 만 듣는다 — 켜기만. pinned 는 와이어 v59, true·false 로 켜고 끈다 — ticket card-group-demo-review) owner(와이어 v62, ticket card-group-anonymous-nested)는 주인 card 의 id — 그 아래로 넣고 그룹도 주인의 것으로, null 은 떼어 낸다. group 은 `/` 로 이은 경로이고 주인의 group 을 고치면 아래 card 가 따라가며, 아래 card 의 group 만 고치면 주인에게서 떨어진다
   }
   fn storeCardRemove(card, reason) -> StoreCard? {
     role: card 제거 — 멱등, 터미널 card 는 데몬이 tmux 세션도 끝낸다 (unpreserve 제외). 와이어 result {removed}
@@ -408,7 +408,7 @@ export type ProcResult
 export type ServiceEvent
 // 상태 보관소의 deck (와이어 v34) {key, name, cards(보존 card id 순서), multi?, unlinked?(와이어 v36 — single/multi 상태와 이름 연동, 켜기만)}
 export type StoreDeck
-// 상태 보관소의 보존 card {id, kind, desc, deck, group, name?(와이어 v36 — 표시 이름, null 이면 기본: 터미널은 tmux 세션 이름), closeRequested?(와이어 v53 — 닫기 요청을 받았다, 켜기만), pinned?(와이어 v59 — 고정, 자기 그룹의 맨 위에 모인다)} — kind·desc 는 보관소가 해석하지 않는다
+// 상태 보관소의 보존 card {id, kind, desc, deck, group, name?(와이어 v36 — 표시 이름, null 이면 기본: 터미널은 tmux 세션 이름), closeRequested?(와이어 v53 — 닫기 요청을 받았다, 켜기만), pinned?(와이어 v59 — 고정, 자기 그룹의 맨 위에 모인다)} — kind·desc 는 보관소가 해석하지 않는다 owner?(와이어 v62 — 주인 card 의 id, 이 card 가 그 아래에 묶였다. group 은 같은 판부터 `/` 로 이은 경로)
 export type StoreCard
 // storeSnapshot 결과 {rev, decks, cards, open}
 export type StoreSnapshot

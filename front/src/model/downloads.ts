@@ -226,9 +226,9 @@ export function downloadContextMenu(e: MouseEvent, id: number): void {
   e.preventDefault();
   const picked = tauri !== undefined && it.resume.target !== null;
   openContextMenu(e.clientX, e.clientY, [
-    { label: 'Retry', run: () => retryDownload(id) },
-    { label: 'Save As...', enabled: picked && it.kind === 'file', run: () => void saveDownloadAs(it) },
-    { label: 'Open Folder', enabled: picked, run: () => revealFailed(it) },
+    { label: 'Retry', icon: 'refresh', run: () => retryDownload(id) },
+    { label: 'Save As...', icon: 'save', enabled: picked && it.kind === 'file', run: () => void saveDownloadAs(it) },
+    { label: 'Open Folder', icon: 'folder', enabled: picked, run: () => revealFailed(it) },
   ]);
 }
 

@@ -11,10 +11,10 @@
 // 프런트가 판정한다 (card x = close, deck Ctrl+x = deck-close, deck x 로 그 자리가 닫힐 때 = cleanup) — 훅을 받은 services 가
 // releaseCardServices 를 부른다. 창·ws 탭 닫기와 창 이동은 정리가 아니라 내지 않는다.
 // card.hidden·shown: 보관소 open(모든 프런트가 연 deck 열쇠의 합)에서 deck 이 빠지고 들어올 때 그 deck 의 보존 card 마다.
-import { reactive, watch } from '@vue/reactivity';
+import { reactive, toRaw, watch } from '@vue/reactivity';
 import type { RemoteMode, StoreCard, StoreDeck, StoreEvent, ThinBackend } from '../backend/types';
 import { cardsOf, type Card, type DeckTab, type PluginTab, type createEditors } from './editors';
-import { confirmKill, type TerminalInstance, type createTerminals } from './terminal';
+import { confirmKill, type CardSeat, type TerminalInstance, type createTerminals } from './terminal';
 import { emitEvent } from './pluginBus';
 import { ctx } from './ctx';
 import { errText, notify } from './notifications';
@@ -372,13 +372,24 @@ export function createDecks(
 
   /** card 를 보관소에 등록한다 — 자리에서의 보존 card 순서대로 index. deck 이름은 붙이지 않는다 (null = 첫 card 이름, `deck N` 자동 이름은
    *  폐기 — 사용자 결정 2026-10-02). multi 는 아래 watch 가 보관소에 올린다 */
-  async function register(p: Place, c: Card, id: string, kind: string, desc: Record<string, unknown>): Promise<void> {
+  function register(p: Place, c: Card, id: string, kind: string, desc: Record<string, unknown>, seat: CardSeat = {}): Promise<void> {
+    const done = registerNow(p, c, id, kind, desc, seat).finally(() => registrations.delete(id));
+    registrations.set(id, done);
+    return done;
+  }
+  /** 등록이 끝나기를 기다린다 — 등록 중이 아니면 바로. 새 card 를 만든 직후 그 card 를 고치는 쪽(sl card new)이 쓴다: 보관소 요청은
+   *  데몬이 따로따로 처리해 등록보다 먼저 닿을 수 있다 */
+  async function whenRegistered(id: string): Promise<void> {
+    await registrations.get(id);
+  }
+  const registrations = new Map<string, Promise<void>>();
+  async function registerNow(p: Place, c: Card, id: string, kind: string, desc: Record<string, unknown>, seat: CardSeat): Promise<void> {
     const key = await keyOf(p.tab);
     const pres = p.tab.cards.tabs.filter((x) => x === c || (preserved(x) && store.cards.get(sidOf(x) ?? '')?.deck === key));
     // 등록 중 표시는 그 card 의 알림이 올 때 내린다 — 응답이 알림보다 먼저 와도 그 사이의 맞추기가 빼지 않게
     registering.add(id);
     try {
-      await backend.storeCardAdd!(key, { id, kind, desc }, Math.max(0, pres.indexOf(c)));
+      await backend.storeCardAdd!(key, { id, kind, desc, ...seat }, Math.max(0, pres.indexOf(c)));
     } catch (e) {
       registering.delete(id);
       throw e;
@@ -407,7 +418,7 @@ export function createDecks(
     const p = placeOfTerm(inst.id);
     if (!p) return;
     if (fresh) {
-      void register(p, p.tab.cards.tabs.find((c) => c.kind === 'terminal' && c.term === inst.id)!, inst.tmux.id, 'terminal', {})
+      void register(p, p.tab.cards.tabs.find((c) => c.kind === 'terminal' && c.term === inst.id)!, inst.tmux.id, 'terminal', {}, inst.seat)
         .catch((e: unknown) => notify('error', `Register terminal card: ${errText(e)}`));
     } else {
       adopt(p);
@@ -440,7 +451,14 @@ export function createDecks(
     if (!store.live || !backend.storeCardAdd) return;
     const id = freshCardId();
     card.card = id;
-    void register(p, card, id, 'plugin', pluginDesc(card)).catch((e: unknown) => notify('error', `Register card: ${errText(e)}`));
+    const seat = seats.get(toRaw(card));
+    seats.delete(toRaw(card));
+    void register(p, card, id, 'plugin', pluginDesc(card), seat).catch((e: unknown) => notify('error', `Register card: ${errText(e)}`));
+  }
+  /** 곧 덱에 앉을 플러그인 보존 card 의 자리 (views.open 의 child·group, 와이어 v62) — 등록 요청에 함께 싣는다 */
+  const seats = new WeakMap<object, CardSeat>();
+  function seatNext(card: PluginTab, seat: CardSeat): void {
+    seats.set(toRaw(card), seat);
   }
   function pluginDesc(card: PluginTab): Record<string, unknown> {
     const base = `plugin:${card.pluginId}/${card.viewId}`;
@@ -773,7 +791,7 @@ export function createDecks(
   }
 
   // ---- 고정 (ticket card-group-demo-review, 사용자 결정 2026-11-23, 와이어 v59) — 보관소 card 의 pinned. 고정된 card 는 자기 그룹의 맨 위에
-  //      모인다 (pinnedFirst — 덱의 card 순서는 그대로 두고 그리는 곳이 가른다). 보관소에 없는 card(파일·폴더·비보존)는 고정할 수 없다
+  //      모인다 (model/cardGroup 의 cardTree — 덱의 card 순서는 그대로 두고 그리는 곳이 가른다). 보관소에 없는 card(파일·폴더·비보존)는 고정할 수 없다
 
   /** 고정된 card 인가 */
   function pinned(c: Card): boolean {
@@ -786,15 +804,22 @@ export function createDecks(
     await backend.storeCardUpdate(id, { pinned: on });
   }
 
+  // ---- 주인 (ticket card-group-anonymous-nested, 사용자 결정 2026-11-30, 와이어 v62) — 보관소 card 의 owner. 아래 card 가 있는 card 는 자기를
+  //      맨 위로 한 묶음으로 그려진다 (model/cardGroup 의 cardTree). 접힌 상태는 이 창의 것이라 보관소에 적지 않는다
+
+  /** 보관소 card 를 주인 아래로 넣거나(그룹도 주인의 것이 된다) 떼어 낸다 (null) — 없는 card·순환은 보관소가 거절한다 */
+  async function setOwner(id: string, owner: string | null): Promise<void> {
+    if (!backend.storeCardUpdate) throw new Error('이 세션의 백엔드는 card 묶음을 지원하지 않는다');
+    await backend.storeCardUpdate(id, { owner });
+  }
+  /** 접힌 것들 — `<덱 열쇠>\0g:<그룹 경로>` 또는 `<덱 열쇠>\0c:<주인 card id>` */
+  const folded = reactive(new Set<string>());
+
   return {
     store, load, places, sidOf, preserved, removeCard, closeDeck, openDeck, updatePluginDesc, sharedFor, replaceCard, endStaged,
     deckMulti, renameDeck, renameCard, renameStoreDeck, renameStoreCard, markCloseRequested, pinned, setPinned,
+    setOwner, folded, whenRegistered, seatNext,
   };
-}
-
-/** 고정된 것을 앞으로 — 한 구역(그룹 하나·그룹 밖) 안의 순서를 그대로 둔 채 가른다 (card 목록·Sessions 뷰 호버 목록 공통) */
-export function pinnedFirst<T>(items: T[], pinned: (x: T) => boolean): T[] {
-  return [...items.filter(pinned), ...items.filter((x) => !pinned(x))];
 }
 
 // ---- 활성 세션 전달 shim

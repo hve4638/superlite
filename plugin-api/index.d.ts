@@ -475,6 +475,14 @@ export interface OpenViewOpts {
   opener?: string;
   /** opener 와 함께 — 요청자 바로 다음이 아니라 그 덱 맨 끝에 */
   end?: boolean;
+  /** as:'card' + preserve + opener — 새 card 를 요청자 card 의 아래에 묶는다 (ticket card-group-anonymous-nested, 와이어 v62). 아래 card 가
+   *  있는 card 는 card 목록에서 자기를 맨 위로 한 묶음으로 그려진다: 따로 만들거나 해제하는 것이 없고, 아래 card 가 다 빠지면 묶음도
+   *  보이지 않는다. 아래 card 는 늘 요청자와 같은 그룹이고, 요청자가 닫히면 한 단계 위로 풀린다. 요청자가 보관소에 남는 card(터미널
+   *  card·보존 플러그인 card)가 아니거나 이 창에 열려 있지 않으면 throw. group 과 함께 쓸 수 없다 */
+  child?: boolean;
+  /** as:'card' + preserve — 새 card 의 그룹. `/` 로 이은 경로(`BACKEND/REVIEW`)이고, `.`·`..` 로 시작하면 요청자(opener) card 의 그룹
+   *  기준이다 (`.` 요청자의 그룹, `..` 그 위 그룹, `./X` 요청자 그룹 안의 X). 없으면 그룹 없이 선다. 이름 단계는 `/` 를 담지 못한다 */
+  group?: string;
   /** opener 와 함께 — 사용자가 그 순간 요청자 카드를 보고 있으면 새 카드를 보인다. 다른 카드를 보고 있으면 조용히 연다 */
   focus?: boolean;
   /** 사용자가 누른 동작으로 부를 때만 — 뷰가 다른 세션에 열려 있거나 그 세션에 열리면 그 세션으로 옮겨 보인다. 빼면 세션을 옮기지 않는다: 배경에서

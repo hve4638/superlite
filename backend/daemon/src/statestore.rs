@@ -38,8 +38,9 @@ use crate::{err, log_line};
 /// 프로토콜 번호 — 하위 호환이 깨질 때만 올린다 (지금까지 없다)
 pub(crate) const PROTO: u64 = 1;
 /// 보관소 구현 버전 — 인계 판정. 보관소의 동작·스키마를 바꾸면 올린다 (2: card name·deckUpdate — ticket deck-unify-all-tabs,
-/// 3: card closeRequested — ticket card-close-request-style, 4: card pinned — ticket card-group-demo-review)
-pub(crate) const VERSION: u64 = 4;
+/// 3: card closeRequested — ticket card-close-request-style, 4: card pinned — ticket card-group-demo-review,
+/// 5: card owner·group 경로 — ticket card-group-anonymous-nested)
+pub(crate) const VERSION: u64 = 5;
 /// 파일 스키마 버전
 const SCHEMA: u64 = 1;
 /// 연결 0 으로 버티는 시간 — 본 데몬 교체 사이의 틈은 파일이 잇는다
@@ -60,8 +61,8 @@ pub(crate) async fn connect(sock: &Path) -> std::io::Result<Stream> {
 // ---------------------------------------------------------------- 모델
 
 /// 파일 내용 한 벌 — `{schema, cards: {nextId, roots: {<root>: {rev, decks: [{key, name, cards: [id], multi?, unlinked?}], cards: {id:
-/// {kind, desc, deck, group, name?, closeRequested?, pinned?}}, state: {id: {key: value}}}}}}`. deck 의 multi·unlinked 와 card 의 name 은 VERSION 2,
-/// card 의 closeRequested 는 VERSION 3, pinned 는 VERSION 4 에서 더한 칸이라 없으면 false·null 이다 (스키마는 그대로 — 옛 파일을 그대로 읽는다). deck 열쇠(`d<n>`)와 card id(`c<n>`)는 nextId 하나에서 나와 파일
+/// {kind, desc, deck, group, name?, closeRequested?, pinned?, owner?}}, state: {id: {key: value}}}}}}`. deck 의 multi·unlinked 와 card 의 name 은 VERSION 2,
+/// card 의 closeRequested 는 VERSION 3, pinned 는 VERSION 4, owner 는 VERSION 5 에서 더한 칸이라 없으면 false·null 이다 (스키마는 그대로 — 옛 파일을 그대로 읽는다). deck 열쇠(`d<n>`)와 card id(`c<n>`)는 nextId 하나에서 나와 파일
 /// 전체에서 유일하다 (card id 는 서비스 owner 라 root 가 달라도 겹치면 안 된다)
 pub(crate) struct Store {
     path: PathBuf,
@@ -131,7 +132,55 @@ fn fix_root(r: &mut Value) {
 }
 
 fn card_json(id: &str, c: &Value) -> Value {
-    json!({"id": id, "kind": c["kind"], "desc": c["desc"], "deck": c["deck"], "group": c["group"], "name": c["name"], "closeRequested": c["closeRequested"] == true, "pinned": c["pinned"] == true})
+    json!({"id": id, "kind": c["kind"], "desc": c["desc"], "deck": c["deck"], "group": c["group"], "name": c["name"], "closeRequested": c["closeRequested"] == true, "pinned": c["pinned"] == true, "owner": c["owner"]})
+}
+
+// ---- 주인 (와이어 v62, ticket card-group-anonymous-nested, 사용자 결정 2026-11-30) — card 의 owner 는 "이 card 가 그 아래에 묶인 card" 의 id.
+//      묶음이라는 객체는 없다: 아래 card 가 없으면 아무것도 아니고, 있으면 창이 주인을 맨 위로 한 묶음으로 그린다. 아래 card 는 늘 주인과
+//      같은 그룹이다 — 주인의 group 을 고치면 아래로 내려 적고(regroup), 아래 card 하나의 group 만 고치면 주인에게서 떨어진다.
+//      주인이 사라지면 아래 card 는 한 단계 위(주인의 주인, 없으면 맨 바깥)로 풀린다
+
+/// id 의 바로 아래 card 들
+fn kids(r: &Value, id: &str) -> Vec<String> {
+    r["cards"].as_object().map(|m| m.iter().filter(|(_, c)| c["owner"] == id).map(|(k, _)| k.clone()).collect()).unwrap_or_default()
+}
+
+/// id 의 group 을 적고 아래 card 전부에 내려 적는다 — 고친 id 들 (id 자신 포함, 값이 같았어도). 순환은 owner 를 걸 때 막아 여기엔 없다
+fn regroup(r: &mut Value, id: &str, group: &Value) -> Vec<String> {
+    let mut done = Vec::new();
+    let mut todo = vec![id.to_string()];
+    while let Some(x) = todo.pop() {
+        r["cards"][&x]["group"] = group.clone();
+        todo.extend(kids(r, &x));
+        done.push(x);
+    }
+    done
+}
+
+/// owner 로 쓸 수 있는가 — 있는 card 이고 id 자신이나 id 의 아래가 아니다 (순환)
+fn check_owner(r: &Value, id: &str, owner: &str) -> Result<(), String> {
+    if !r["cards"][owner].is_object() {
+        return Err(format!("없는 card: {owner}"));
+    }
+    let mut up = Some(owner.to_string());
+    while let Some(x) = up {
+        if x == id {
+            return Err("card 를 자기 자신이나 자기 아래의 card 아래에 넣을 수 없다".into());
+        }
+        up = r["cards"][&x]["owner"].as_str().map(str::to_string);
+    }
+    Ok(())
+}
+
+/// 고친 card 들의 알림 + 결과에 실을 {id: group} (본 데몬이 tmux 세션 환경변수에 거울로 적는다)
+fn regrouped(root: &str, r: &mut Value, ids: &[String], evs: &mut Vec<Value>) -> Value {
+    let mut groups = Map::new();
+    for id in ids {
+        let card = card_json(id, &r["cards"][id]);
+        groups.insert(id.clone(), card["group"].clone());
+        evs.push(ev(root, r, json!({"event": "card", "card": card})));
+    }
+    Value::Object(groups)
 }
 
 fn deck_pos(r: &Value, key: &str) -> Option<usize> {
@@ -180,15 +229,20 @@ fn place(r: &mut Value, id: &str, deck: &str, index: Option<u64>) -> Option<Stri
 }
 
 /// card 한 장을 지운다 (deck 목록·card·state). 없던 card 면 None
-fn remove_card(r: &mut Value, id: &str) -> Option<Value> {
+/// card 를 뺀다 — 그 아래 card 들은 한 단계 위(뺀 card 의 주인, 없으면 맨 바깥)로 풀린다. 뺀 card 와 풀린 id 들
+fn remove_card(r: &mut Value, id: &str) -> Option<(Value, Vec<String>)> {
     let c = r["cards"].as_object_mut()?.remove(id)?;
+    let freed = kids(r, id);
+    for k in &freed {
+        r["cards"][k]["owner"] = c["owner"].clone();
+    }
     if let Some(i) = c["deck"].as_str().and_then(|d| deck_pos(r, d)) {
         r["decks"][i]["cards"].as_array_mut().unwrap().retain(|x| x != id);
     }
     if let Some(s) = r["state"].as_object_mut() {
         s.remove(id);
     }
-    Some(card_json(id, &c))
+    Some((card_json(id, &c), freed))
 }
 
 fn removed_ev(root: &str, r: &mut Value, card: &Value, reason: &str) -> Value {
@@ -297,28 +351,37 @@ impl Store {
                     None => (self.next_id("c"), false),
                 };
                 let mut left = None;
+                let mut touched = vec![id.clone()];
                 if known {
                     if !c["desc"].is_null() {
                         r["cards"][&id]["desc"] = c["desc"].clone();
                     }
                     if c.get("group").is_some() {
-                        r["cards"][&id]["group"] = json!(c["group"].as_str());
+                        touched = regroup(r, &id, &json!(c["group"].as_str()));
                     }
                     if r["cards"][&id]["deck"] != deck || p["index"].is_u64() {
                         left = place(r, &id, deck, p["index"].as_u64());
                     }
                 } else {
+                    // 새 card 는 주인과 함께 올 수 있다 (와이어 v62) — 그룹은 주인의 것을 따른다 (준 group 은 무시)
+                    let owner = c["owner"].as_str();
+                    if let Some(o) = owner {
+                        check_owner(r, &id, o)?;
+                    }
+                    let group = match owner {
+                        Some(o) => r["cards"][o]["group"].clone(),
+                        None => json!(c["group"].as_str().filter(|g| !g.is_empty())),
+                    };
                     let desc = if c["desc"].is_null() { json!({}) } else { c["desc"].clone() };
-                    r["cards"][&id] = json!({"kind": kind, "desc": desc, "deck": null, "group": c["group"].as_str()});
+                    r["cards"][&id] = json!({"kind": kind, "desc": desc, "deck": null, "group": group, "owner": owner});
                     place(r, &id, deck, p["index"].as_u64());
                 }
-                let card = card_json(&id, &r["cards"][&id]);
-                evs.push(ev(root, r, json!({"event": "card", "card": card})));
+                let groups = regrouped(root, r, &touched, &mut evs);
                 if let Some(l) = left {
                     evs.push(deck_ev(root, r, &l));
                 }
                 evs.push(deck_ev(root, r, deck));
-                json!({"id": id})
+                json!({"id": id, "groups": groups})
             }
             "cardMove" => {
                 let id = p["card"].as_str().ok_or("card 없음")?;
@@ -343,8 +406,25 @@ impl Store {
                 if !p["desc"].is_null() {
                     r["cards"][id]["desc"] = p["desc"].clone();
                 }
-                if p.get("group").is_some() {
-                    r["cards"][id]["group"] = json!(p["group"].as_str().filter(|g| !g.is_empty()));
+                // 주인 (와이어 v62) — id 면 그 card 아래로 (그룹도 주인의 것으로), null 이면 떼어 낸다 (그룹은 그대로)
+                let mut touched = vec![id.to_string()];
+                if let Some(o) = p.get("owner") {
+                    match o.as_str() {
+                        Some(o) => {
+                            check_owner(r, id, o)?;
+                            r["cards"][id]["owner"] = json!(o);
+                            let group = r["cards"][o]["group"].clone();
+                            touched = regroup(r, id, &group);
+                        }
+                        None => r["cards"][id]["owner"] = Value::Null,
+                    }
+                } else if p.get("group").is_some() {
+                    // 아래 card 는 주인과 같은 그룹이다 — 다른 그룹으로 보내면 주인에게서 떨어진다. 자기 아래 card 는 데리고 간다
+                    let group = json!(p["group"].as_str().filter(|g| !g.is_empty()));
+                    if r["cards"][id]["group"] != group {
+                        r["cards"][id]["owner"] = Value::Null;
+                    }
+                    touched = regroup(r, id, &group);
                 }
                 // 표시 이름 — null·빈 값은 해제 (기본 이름을 따른다)
                 if p.get("name").is_some() {
@@ -358,20 +438,20 @@ impl Store {
                 if let Some(pinned) = p["pinned"].as_bool() {
                     r["cards"][id]["pinned"] = json!(pinned);
                 }
-                let card = card_json(id, &r["cards"][id]);
-                evs.push(ev(root, r, json!({"event": "card", "card": card})));
-                json!({})
+                let groups = regrouped(root, r, &touched, &mut evs);
+                json!({"groups": groups})
             }
             // 멱등 — 없던 card 면 removed null 이고 알림도 없다. unpreserve(보존 끄기)는 cardRemoved 를 내지 않는다
             "cardRemove" => {
                 let id = p["card"].as_str().ok_or("card 없음")?;
                 let reason = p["reason"].as_str().unwrap_or("close");
-                let Some(card) = remove_card(r, id) else {
+                let Some((card, freed)) = remove_card(r, id) else {
                     return Ok((json!({"removed": null}), evs, false));
                 };
                 if reason != "unpreserve" {
                     evs.push(removed_ev(root, r, &card, reason));
                 }
+                regrouped(root, r, &freed, &mut evs);
                 if let Some(d) = card["deck"].as_str() {
                     evs.push(deck_ev(root, r, d));
                 }
@@ -387,9 +467,12 @@ impl Store {
                     .collect();
                 let mut removed = Vec::new();
                 for id in ids {
-                    if let Some(card) = remove_card(r, &id) {
+                    if let Some((card, freed)) = remove_card(r, &id) {
                         evs.push(removed_ev(root, r, &card, "deck-close"));
                         removed.push(card);
+                        // 다른 deck 에 있던 아래 card 만 남는다 (같은 deck 의 것은 이어서 빠진다) — 알림은 남은 것에만
+                        let left: Vec<String> = freed.into_iter().filter(|k| r["cards"][k]["deck"] != key).collect();
+                        regrouped(root, r, &left, &mut evs);
                     }
                 }
                 if deck_pos(r, key).is_some() {
@@ -828,6 +911,44 @@ mod tests {
         assert_eq!(call(&mut s, "snapshot", json!({})).0["cards"][0]["pinned"], true);
         call(&mut s, "cardUpdate", json!({"card": "$1", "pinned": false}));
         assert_eq!(call(&mut s, "snapshot", json!({})).0["cards"][0]["pinned"], false);
+    }
+
+    #[test]
+    fn card_owner_rules() {
+        let mut s = store();
+        call(&mut s, "cardAdd", json!({"deck": "d1", "card": {"id": "$1", "kind": "terminal", "group": "A"}}));
+        // 새 card 가 주인과 함께 오면 그룹은 주인의 것 (준 group 은 무시)
+        let (out, _) = call(&mut s, "cardAdd", json!({"deck": "d1", "card": {"id": "$2", "kind": "terminal", "owner": "$1", "group": "X"}}));
+        assert_eq!(out["groups"]["$2"], "A");
+        call(&mut s, "cardAdd", json!({"deck": "d1", "card": {"id": "$3", "kind": "terminal"}}));
+        call(&mut s, "cardUpdate", json!({"card": "$3", "owner": "$2"}));
+        let card = |s: &mut Store, id: &str| call(s, "snapshot", json!({})).0["cards"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap().clone();
+        assert_eq!((card(&mut s, "$3")["owner"].as_str(), card(&mut s, "$3")["group"].as_str()), (Some("$2"), Some("A")));
+        // 순환·없는 주인은 거절
+        assert!(s.apply("cardUpdate", &json!({"root": "/ws", "card": "$1", "owner": "$3"})).is_err());
+        assert!(s.apply("cardUpdate", &json!({"root": "/ws", "card": "$1", "owner": "$1"})).is_err());
+        assert!(s.apply("cardUpdate", &json!({"root": "/ws", "card": "$1", "owner": "$9"})).is_err());
+        // 주인의 그룹을 고치면 아래 card 전부가 따라간다 — 주인 관계는 그대로
+        let (out, e) = call(&mut s, "cardUpdate", json!({"card": "$1", "group": "B/C"}));
+        assert_eq!(e[0]["card"]["id"], "$1");
+        assert_eq!(out["groups"], json!({"$1": "B/C", "$2": "B/C", "$3": "B/C"}));
+        assert_eq!(card(&mut s, "$3")["owner"], "$2");
+        // 아래 card 하나만 다른 그룹으로 보내면 주인에게서 떨어지고, 자기 아래 card 는 데리고 간다. 같은 그룹을 다시 적는 것은 떼지 않는다
+        call(&mut s, "cardUpdate", json!({"card": "$3", "group": "B/C"}));
+        assert_eq!(card(&mut s, "$3")["owner"], "$2");
+        call(&mut s, "cardUpdate", json!({"card": "$2", "group": null}));
+        assert_eq!((card(&mut s, "$2")["owner"].is_null(), card(&mut s, "$2")["group"].is_null(), card(&mut s, "$3")["group"].is_null()), (true, true, true));
+        assert_eq!(card(&mut s, "$3")["owner"], "$2");
+        // 주인이 사라지면 아래 card 는 한 단계 위로 — $2 를 다시 $1 아래에 넣고 $2 를 빼면 $3 은 $1 아래
+        call(&mut s, "cardUpdate", json!({"card": "$2", "owner": "$1"}));
+        let (_, e) = call(&mut s, "cardRemove", json!({"card": "$2"}));
+        assert!(e.iter().any(|x| x["event"] == "card" && x["card"]["id"] == "$3" && x["card"]["owner"] == "$1"));
+        call(&mut s, "cardRemove", json!({"card": "$1"}));
+        assert_eq!((card(&mut s, "$3")["owner"].is_null(), card(&mut s, "$3")["group"].as_str()), (true, Some("B/C")));
+        // 떼어 내기 — 그룹은 그대로
+        call(&mut s, "cardAdd", json!({"deck": "d1", "card": {"id": "$4", "kind": "terminal", "owner": "$3"}}));
+        call(&mut s, "cardUpdate", json!({"card": "$4", "owner": null}));
+        assert_eq!((card(&mut s, "$4")["owner"].is_null(), card(&mut s, "$4")["group"].as_str()), (true, Some("B/C")));
     }
 
     #[test]

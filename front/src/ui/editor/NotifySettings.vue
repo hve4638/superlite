@@ -16,7 +16,6 @@ type NW = Settings['notifyWindow'];
 type Section = 'silent' | 'hide';
 const DISMISS: [number, string][] = [[0, 'When the card is viewed'], [30, 'After 30 s'], [60, 'After 1 min'], [300, 'After 5 min'], [900, 'After 15 min']];
 const KEEP = [50, 200, 1000];
-const WIDTHS = [240, 280, 320, 360];
 const DENSITY: [NW['density'], string][] = [['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']];
 const COLORS: DotColor[] = [...NOTIFY_COLORS, 'none'];
 /** 슬라이더 칸 — 왼쪽 끝이 off, 칸을 오를수록 더 높은 우선순위까지 걸린다 */
@@ -116,7 +115,7 @@ const SAMPLES = [
 ] as const;
 /** 보기 줄을 다시 올린다 — 맨 위 줄이 새로 와서 On arrival 효과가 난다 */
 function playArrival(): void {
-  for (const [i, it] of SAMPLES.entries()) preview?.add({ ...it, id: `preview-${i}`, key: `preview-${i}`, src: '', go: false });
+  for (const [i, it] of SAMPLES.entries()) preview?.add({ ...it, id: `preview-${i}`, key: `preview-${i}`, src: '', go: false, at: Date.now() });
 }
 function playRepeat(): void {
   preview?.look(notifyLook());
@@ -334,12 +333,10 @@ function setVolume(e: Event, save: boolean): void {
         <span class="reset small" :class="{ hidden: nw.opacity === DEFAULTS.notifyWindow.opacity }" title="Reset to default" @click.prevent="setNotifySetting('opacity', DEFAULTS.notifyWindow.opacity)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 6.2A5 5 0 1 1 3.4 10.4" /><path d="M2.6 3.2v3.2h3.2" /></svg></span>
         <span class="hint">Background only; text stays solid</span>
       </label>
-      <label class="opt">
-        <span class="lab">Width</span>
-        <select class="select" :value="nw.width" @change="setNotifySetting('width', Number(val($event)))">
-          <option v-for="w in WIDTHS" :key="w" :value="w">{{ w }} px</option>
-        </select>
-      </label>
+      <div class="opt">
+        <span class="lab">Size</span>
+        <span class="hint">Drag the edges of the box to resize it. Right-click the box for one or two lines and text size.{{ inApp ? ' Remembered per monitor.' : '' }}</span>
+      </div>
       <label class="opt">
         <span class="lab">Density</span>
         <select class="select" :value="nw.density" @change="setNotifySetting('density', val($event) as NW['density'])">

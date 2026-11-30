@@ -27,7 +27,8 @@ export const DND_CARD = 'application/x-superlite-card';
  *  (출처 행이 옮겨져 사라지면 dragend 를 내지 않는 엔진이 있다). group 은 그룹 헤더 끌기 — 그 그룹의 card 들을 다른 card 바가 통째로
  *  받는다 (ticket deck-card-drag-add, 탭 바는 받지 않는다) */
 export const cardDrag = reactive({
-  src: null as null | { ctx: object; groupId: number; hostTabId: string; card: Card },
+  // kids — 그 card 아래에 묶인 card 들 (주인을 다른 덱으로 끌면 함께 간다, ticket card-group-anonymous-nested)
+  src: null as null | { ctx: object; groupId: number; hostTabId: string; card: Card; kids: Card[] },
   group: null as null | { ctx: object; groupId: number; hostTabId: string; name: string; cards: Card[] },
 });
 

@@ -186,15 +186,15 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
   return [
     // 폴더 행 — 그 폴더를 root 로 하는 새 세션 탭 (이미 열린 세션이면 포커스만, 원격이면 그 호스트의 경로)
     ...(node.kind === 'directory' && !multi
-      ? [{ label: 'Open in New Session', run: () => openFolder(toAbsPath(node.path, workbench.rootPath)) }, { separator: true }]
+      ? [{ label: 'Open in New Session', icon: 'add', run: () => openFolder(toAbsPath(node.path, workbench.rootPath)) }, { separator: true }]
       : []),
     // 파일 행 — 이 PC 의 기본 앱으로 열고 저장을 원본에 올린다 (ticket external-shared-link, 앱 전용). 편집기 안내 화면과
     // 달리 확장자를 가리지 않는다 (txt 등, 사용자 요청 2026-10-07)
     ...(node.kind === 'file' && sessionsKind() === 'app'
       ? [
-          { label: 'Open Externally', enabled: !multi, run: () => void openExternally(node.path) },
+          { label: 'Open Externally', icon: 'link-external', enabled: !multi, run: () => void openExternally(node.path) },
           // 연결 없이 임시 사본을 열기만 (ticket unopenable-actions-buttons — 하위 메뉴로 묶지 않아 연동 열기는 그대로 한 번에)
-          { label: 'Open Externally (Read-Only)', enabled: !multi, run: () => void openExternally(node.path, true) },
+          { label: 'Open Externally (Read-Only)', icon: 'lock', enabled: !multi, run: () => void openExternally(node.path, true) },
           { separator: true },
         ]
       : []),
@@ -202,30 +202,30 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
     // 텍스트인지는 열 때 가린다 (사용자 결정 2026-10-17)
     ...(node.kind === 'file' && !multi
       ? [
-          { label: 'Select for Compare', run: () => { editors.compareBase = node.path; } },
+          { label: 'Select for Compare', icon: 'diff', run: () => { editors.compareBase = node.path; } },
           ...(compareBase !== null && compareBase !== node.path
-            ? [{ label: 'Compare with Selected', run: () => void openCompare(compareBase, node.path) }]
+            ? [{ label: 'Compare with Selected', icon: 'diff', run: () => void openCompare(compareBase, node.path) }]
             : []),
           { separator: true },
         ]
       : []),
     ...(sel.length === 2 && sel.every((n) => n.kind === 'file')
-      ? [{ label: 'Compare Selected', run: () => void compareSelected(sel) }, { separator: true }]
+      ? [{ label: 'Compare Selected', icon: 'diff', run: () => void compareSelected(sel) }, { separator: true }]
       : []),
-    { label: 'New File...', run: () => void startCreate('createFile', node) },
-    { label: 'New Folder...', run: () => void startCreate('createDir', node) },
+    { label: 'New File...', icon: 'file', run: () => void startCreate('createFile', node) },
+    { label: 'New Folder...', icon: 'folder', run: () => void startCreate('createDir', node) },
     { separator: true },
-    { label: 'Cut', keybinding: 'Ctrl+X', run: () => putOnClipboard(sel, 'cut') },
-    { label: 'Copy', keybinding: 'Ctrl+C', run: () => putOnClipboard(sel, 'copy') },
+    { label: 'Cut', icon: 'scissors', keybinding: 'Ctrl+X', run: () => putOnClipboard(sel, 'cut') },
+    { label: 'Copy', icon: 'copy', keybinding: 'Ctrl+C', run: () => putOnClipboard(sel, 'copy') },
     // 붙여넣을 곳은 새 파일과 같은 규칙 — 폴더 행은 그 안, 파일 행은 그 부모
-    { label: 'Paste', keybinding: 'Ctrl+V', enabled: canPaste(dirOf(node)), run: () => void pasteInto(dirOf(node)) },
-    { label: 'Copy Path', run: () => void navigator.clipboard.writeText(sel.map((n) => n.path).join('\n')) },
+    { label: 'Paste', icon: 'clipboard', keybinding: 'Ctrl+V', enabled: canPaste(dirOf(node)), run: () => void pasteInto(dirOf(node)) },
+    { label: 'Copy Path', icon: 'link', run: () => void navigator.clipboard.writeText(sel.map((n) => n.path).join('\n')) },
     ...(isRemote.value
-      ? [{ separator: true }, { label: 'Download... (D)', key: 'd', run: () => void downloadAll(sel) }]
+      ? [{ separator: true }, { label: 'Download... (D)', icon: 'download', key: 'd', run: () => void downloadAll(sel) }]
       : []),
     { separator: true },
-    { label: 'Rename...', keybinding: 'F2', enabled: !multi, run: () => startRename(node) },
-    { label: 'Delete', keybinding: 'Delete', run: () => void askDelete(sel) },
+    { label: 'Rename...', icon: 'edit', keybinding: 'F2', enabled: !multi, run: () => startRename(node) },
+    { label: 'Delete', icon: 'trash', keybinding: 'Delete', run: () => void askDelete(sel) },
   ];
 }
 
@@ -244,10 +244,10 @@ async function downloadAll(nodes: TreeNode[]): Promise<void> {
 /** 행 밖(빈 영역) 메뉴 — 대상은 트리 루트 */
 function backgroundMenu(): ContextMenuItem[] {
   return [
-    { label: 'New File...', run: () => void startCreate('createFile', null) },
-    { label: 'New Folder...', run: () => void startCreate('createDir', null) },
+    { label: 'New File...', icon: 'file', run: () => void startCreate('createFile', null) },
+    { label: 'New Folder...', icon: 'folder', run: () => void startCreate('createDir', null) },
     { separator: true },
-    { label: 'Paste', keybinding: 'Ctrl+V', enabled: canPaste(base.value), run: () => void pasteInto(base.value) },
+    { label: 'Paste', icon: 'clipboard', keybinding: 'Ctrl+V', enabled: canPaste(base.value), run: () => void pasteInto(base.value) },
   ];
 }
 

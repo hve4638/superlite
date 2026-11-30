@@ -1,0 +1,23 @@
+role: card 그룹 경로와 묶음 (ticket card-group-anonymous-nested, 사용자 결정 2026-11-30, 와이어 v62) — import 없는 순수 모듈 (Node 테스트 test/cardGroup.test.ts 가 바로 읽는다). 그룹은 card 의 속성인 경로다: 이름 단계를 `/` 로 이은 문자열(BACKEND/REVIEW), 저장값은 늘 덱 맨 위에서부터. 그룹을 적는 자리(sl group·sl card new --group·views.open group)는 요청한 card 기준의 상대 표기(. .. ./X ../X)도 받는다. 묶음은 그룹이 아니다 — 보관소 card 의 owner(주인 card)로 정해지는 위아래 관계라 만들거나 해제하는 객체가 없고, 아래 card 가 있는 card 가 자기를 맨 위로 한 묶음으로 그려질 뿐이다. 아래 card 는 늘 주인과 같은 그룹이다 (보관소가 지킨다)
+
+export fn groupSegs(group) -> segs {
+  role: 그룹 경로의 단계들 — 그룹 없음(null)은 빈 배열
+}
+export fn parentGroup(group) -> Text? {
+  role: 한 단계 위 그룹 — 맨 위 단계의 위는 그룹 없음. sl ungroup·그룹 헤더의 Ungroup All 이 이 단계만 푼다
+}
+export fn inGroup(group, path) -> Bool {
+  role: group 이 path 그룹이거나 그 안쪽 그룹인가 (이름이 앞부분만 같은 그룹은 아니다)
+}
+export fn groupNameError(name) -> Text? {
+  role: 그룹 이름 한 단계의 규칙 — 빈 값·앞뒤 공백·`/`·`.`·`..` 은 사유를 돌려준다 (card 목록의 그룹 이름 입력과 resolveGroup 이 같이 쓴다)
+}
+export fn resolveGroup(spec, base) -> Text? {
+  role: 적힌 그룹 표기를 저장할 경로로 — `.`·`..` 로 시작하면 base(요청한 card 의 그룹) 기준, 아니면 덱 맨 위 기준. 맨 위를 넘는 `..` 과 남는 단계가 없는 결과는 그룹 없음. 이름 규칙을 어긴 단계는 throw
+}
+export type Bundle
+export type GroupNode
+export type CardTree
+export fn cardTree(cards, groupOf, ownerOf, pinned) -> CardTree {
+  role: 덱의 card 들(덱 순서)을 그릴 나무로 — 구역(그룹 하나·그룹 밖)마다 바로 든 card 가 앞(고정된 것 먼저), 그 뒤 안쪽 그룹들(첫 구성원이 나온 순서). 주인이 있는 card 는 덱 순서와 무관하게 주인의 묶음 안에 서고 그룹도 주인을 따른다. 목록에 없는 주인·순환은 주인 없는 것으로. card 목록(CardList)과 Sessions 뷰 호버 목록이 같이 쓴다 (종전 decks.pinnedFirst 를 대신한다)
+}

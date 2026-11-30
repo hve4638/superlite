@@ -152,11 +152,17 @@ export function installKeybindings(target: Window): void {
 //      시작하고 부팅 때 조회로 맞춘다 — 환경 변수로 꺼 시작했을 수 있다)
 let nativeMoveFocus = true;
 
+/** 내부 URL 탭으로 열기 — View: Open URL... 과 Ctrl+P 의 주소 입력(ticket quickopen-url)이 같은 길로 연다.
+ *  사용자 링크 규칙(urlTargetOf)은 거치지 않는다. 원격 세션의 앱은 데몬 위치 접속 토글을 켠 탭 */
+export function openUrlTab(url: string): void {
+  openUrl(url, { proxy: forwardSupported(ctx().root, ctx().watch.connection.mode) });
+}
+
 export function setupCommands(): void {
   void setImeRefocus(null).then((on) => (nativeMoveFocus = on === true));
   // URL 탭 (ticket browser-tab-iframe) — 빈 탭을 열고 주소칸에 포커스. 입력 대화상자 대신 탭 자체의 주소칸이 입력처
   // 원격 세션의 앱은 데몬 위치 접속 토글을 켠 빈 탭 (ticket remote-port-forward — 기본 켬)
-  register({ id: 'view.openUrl', title: 'View: Open URL...', run: () => openUrl('', { proxy: forwardSupported(ctx().root, ctx().watch.connection.mode) }) });
+  register({ id: 'view.openUrl', title: 'View: Open URL...', run: () => openUrlTab('') });
   // Codex 내장 브라우저의 Ctrl+Shift+B (ticket browser-tab-full) — 그룹의 URL 탭으로 가거나 빈 URL 탭. 실험 설정과 무관하게 URL 탭을 연다
   register(
     { id: 'view.openBrowser', title: 'View: Open Browser', keybinding: 'Ctrl+Shift+B', run: () => openBrowser(forwardSupported(ctx().root, ctx().watch.connection.mode)) },
