@@ -87,6 +87,10 @@ const compareActive = computed(() => {
 const strip = ref<InstanceType<typeof StripScroll> | null>(null);
 watch(() => props.group.activeTabId, () => void nextTick(() => strip.value?.reveal('.tab.active')), { immediate: true });
 
+/** URL 탭 툴팁 — 라벨 아래 전체 주소. 라벨은 쿼리·해시가 없고 탭 폭 상한에서 잘린다 (ticket editor-tab-max-width) */
+function urlTooltip(tab: Extract<Tab, { kind: 'url' }>): string {
+  return tab.url === '' ? tabTitle(tab) : `${tabTitle(tab)}\n${tab.url}`;
+}
 function iconName(tab: Tab): string {
   // diff 탭 이름은 "x (Working Tree)" 라서 아이콘은 실제 파일명으로 찾는다
   return tab.path.slice(tab.path.lastIndexOf('/') + 1);
@@ -381,7 +385,7 @@ function onForeignDrop(e: DragEvent) {
           'drop-before': tabDragging && dropIndex === i,
           'drop-after': tabDragging && dropIndex === i + 1 && i === group.tabs.length - 1,
         }"
-        :title="tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'url' || tab.kind === 'settings' || tab.kind === 'downloads' || tab.kind === 'plugin' ? tabTitle(tab) : isConfigPath(tab.path) ? configTooltip(tab.path) : tab.path"
+        :title="tab.kind === 'url' ? urlTooltip(tab) : tab.kind === 'terminal' || tab.kind === 'deck' || tab.kind === 'settings' || tab.kind === 'downloads' || tab.kind === 'plugin' ? tabTitle(tab) : isConfigPath(tab.path) ? configTooltip(tab.path) : tab.path"
         :draggable="renaming !== tab.id"
         @dragstart="onDragStart($event, tab)"
         @dragend="onDragEnd($event)"
@@ -512,6 +516,8 @@ function onForeignDrop(e: DragEvent) {
   display: flex;
   align-items: center;
   height: 35px;
+  /* 이름이 긴 탭(쿼리가 긴 URL 등)이 탭 줄을 차지하지 않게 — 넘치는 이름은 라벨에서 말줄임 (ticket editor-tab-max-width) */
+  max-width: 200px;
   padding-left: 10px;
   flex-shrink: 0;
   border-right: 1px solid var(--vscode-tab-border);
@@ -573,6 +579,10 @@ function onForeignDrop(e: DragEvent) {
   /* WHY: VS Code monaco-icon-label 은 아이콘 16px + padding-right 6px */
   margin-left: 6px;
   white-space: nowrap;
+  /* 탭 상한에 닿으면 라벨만 줄어든다 — 아이콘·배지·상태 점·닫기는 flex-shrink 0 */
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tab.preview .tab-label {
   font-style: italic;
@@ -588,6 +598,9 @@ function onForeignDrop(e: DragEvent) {
   font-size: 11px;
   line-height: 35px;
   white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   opacity: 0.7;
 }
 /* 외부 삭제된 파일 — 라벨 취소선 (VS Code monaco-icon-label.strikethrough 동일) */
@@ -638,6 +651,7 @@ function onForeignDrop(e: DragEvent) {
   display: none;
 }
 .tab-badge {
+  flex-shrink: 0;
   margin-left: 4px;
   padding: 0 5px;
   border-radius: 8px;

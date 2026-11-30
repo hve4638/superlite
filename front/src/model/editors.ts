@@ -202,7 +202,7 @@ export interface UrlTab extends TabMeta {
   /** 'url:'+난수 */
   id: string;
   path: '';
-  /** 주소칸 값에서 스킴을 뗀 것, 빈 탭은 'New Tab' */
+  /** 주소칸 값에서 스킴·쿼리·해시를 뗀 것, 빈 탭은 'New Tab' */
   name: string;
   dirty: boolean;
   preview: boolean;
@@ -286,9 +286,9 @@ export interface HexDoc {
   chunks: Map<number, Uint8Array>;
 }
 
-/** URL 탭 이름 — 스킴을 뗀 주소, 빈 주소는 'New Tab' */
+/** URL 탭 이름 — 스킴·쿼리·해시를 뗀 주소, 빈 주소는 'New Tab'. 쿼리는 토큰처럼 길고 보이면 안 되는 값이 많다 (ticket editor-tab-max-width) */
 export function urlTabName(url: string): string {
-  return url === '' ? 'New Tab' : url.replace(/^https?:\/\//, '');
+  return url === '' ? 'New Tab' : url.replace(/^https?:\/\//, '').replace(/[?#].*$/, '');
 }
 
 /** 탭 id 규칙 — kind 별 접두 (file 은 path 그대로) */

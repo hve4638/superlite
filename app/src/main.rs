@@ -691,6 +691,11 @@ fn build_window(
         //      회귀가 있다 (ticket editor-cursor-vanish, WebView2Feedback #5687). 기능을 끈다 —
         //      앞의 셋은 wry 기본값이라 이 호출로 덮이므로 그대로 옮긴다. 다른 OS 는 무시
         .additional_browser_args(&browser_args())
+        // WHY: 다른 출처 iframe(URL 탭·서비스 웹)이 스크롤바를 꾸미지 않으면 Chrome 기본(흰 트랙·화살표)이 어두운 화면에
+        //      뜬다. 앱 CSS 는 그 안에 닿지 않아 WebView2 환경 옵션으로 얇은 오버레이 스크롤바를 건다 (ticket
+        //      iframe-default-scrollbar-style). 브라우저 인자처럼 같은 데이터 폴더의 모든 웹뷰가 같은 값이어야 해서
+        //      알림 창·미리보기 웹뷰에도 똑같이 건다. 앱 자기 화면은 base.css 의 ::-webkit-scrollbar 가 덮는다
+        .scroll_bar_style(tauri::webview::ScrollBarStyle::FluentOverlay)
         // 첫 페인트 전 흰 플래시 방지 — 테마 배경(--vscode-editor-background)과 일치
         .background_color(tauri::window::Color(0x1f, 0x1f, 0x1f, 0xff));
     if let Some((x, y)) = pos {
