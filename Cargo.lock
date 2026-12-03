@@ -4526,7 +4526,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "superlite"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.3.4",
@@ -4549,7 +4549,7 @@ dependencies = [
 
 [[package]]
 name = "superlite-backend"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "aes-gcm",
  "axum",
@@ -4573,7 +4573,7 @@ dependencies = [
 
 [[package]]
 name = "superlite-cli"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -4581,14 +4581,14 @@ dependencies = [
 
 [[package]]
 name = "superlite-common"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "superlite-daemon"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "base64 0.22.1",
  "flate2",
@@ -4605,7 +4605,7 @@ dependencies = [
 
 [[package]]
 name = "superlite-tunnel"
-version = "0.28.0"
+version = "0.28.1"
 dependencies = [
  "futures-util",
  "serde_json",
