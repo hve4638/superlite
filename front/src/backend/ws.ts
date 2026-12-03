@@ -14,6 +14,7 @@
  * 끊기는 순간 진행 중이던 요청만 실패한다 (실행 여부 불명 — 네트워크 실패의 본질).
  */
 import type {
+  BackendErrorCode,
   AgentInfo, AgentStatus, IfaceDecl, MainHostState, MainWindowInfo,
   ConnectStage, SshAsk, DirEntry, FileContent, FileSearchResult, FileStat, FsChange, GitAuthMode, GitCommitFile, GitLogItem, GitStatus, MemoCheck, MemoFile, MemoScope, MemoStamp, ProcResult, QuickOpenResult, RemoteMode, ReplaceResult, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, StoreCard, StoreEvent, StoreRemoveReason, StoreSnapshot, TerminalInfo, TerminalSelf, TermCwd, TerminalMode, TerminalSession, ThinBackend, WorkspaceInfo, WriteResult,
   SystemStats, TrafficSecond, TrafficStats,
@@ -44,6 +45,10 @@ function bytesToBase64(bytes: Uint8Array): string {
 /** 재연결 대기 — 기본값과 상한. 원격 접속 실패(4502)마다 2배로 늘고 attach 성공이 기본값으로 되돌린다 */
 const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 15_000;
+/** 백엔드 연결이 끊겨 실패한 호출과 닫힌 서비스 연결에 다는 식별자 (plugin-api ErrorCode) — 받는 쪽(플러그인)이 기동 실패 같은 다른 실패와
+ *  가른다. 문구는 사람이 읽을 것이라 바뀔 수 있다. 다시 붙으면 다시 하면 되는 실패에만 단다 — 일반 끊김과 4502 */
+const BACKEND_DISCONNECTED: BackendErrorCode = 'BACKEND_DISCONNECTED';
+const disconnected = (message: string): Error => Object.assign(new Error(message), { code: BACKEND_DISCONNECTED });
 
 /** base64 → bytes — 서비스 소켓 연결의 serviceData (와이어 v33) */
 function base64ToBytes(b64: string): Uint8Array {
@@ -468,7 +473,7 @@ export class WsBackend implements ThinBackend {
       if (ev.code === 4502) {
         this.opened = false;
         const reason = ev.reason || '접속 실패';
-        for (const p of this.pending.values()) p.reject(new Error(reason));
+        for (const p of this.pending.values()) p.reject(disconnected(reason));
         this.pending.clear();
         this.connHandler?.(false, reason);
         if (this.askCancelled) {
@@ -487,7 +492,7 @@ export class WsBackend implements ThinBackend {
       this.opened = false;
       if (wasOpen) {
         // 전송돼 진행 중이던 요청만 실패 처리 — 큐는 남아 재연결 후 나간다
-        for (const p of this.pending.values()) p.reject(new Error('백엔드 연결이 끊겼다'));
+        for (const p of this.pending.values()) p.reject(disconnected('백엔드 연결이 끊겼다'));
         this.pending.clear();
       }
       this.closeServiceConns('백엔드 연결이 끊겼다');
@@ -996,7 +1001,7 @@ export class WsBackend implements ThinBackend {
    *  serviceDisconnect 를 큐에 넣는다 (이미 없는 conn 이면 데몬이 무시한다) */
   private closeServiceConns(error: string): void {
     for (const conn of this.serviceConns) {
-      this.serviceEventHandler?.({ kind: 'closed', conn, error });
+      this.serviceEventHandler?.({ kind: 'closed', conn, error, code: BACKEND_DISCONNECTED });
       this.call('serviceDisconnect', { conn }).catch(() => {});
     }
     this.serviceConns.clear();

@@ -1,4 +1,4 @@
-import { ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, TerminalInfo, ThinBackend } from '../backend/types'
+import { BackendErrorCode, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, TerminalInfo, ThinBackend } from '../backend/types'
 import { activeCtx, ctx } from './ctx'
 import { SessionCtx } from './session'
 import { attachTerminal } from './terminal'
@@ -46,7 +46,7 @@ export fn serviceTmuxOf(backend, owner) -> tmux? {
   role: 그 카드(owner — ctx.card 와 같은 id)가 이 페이지에서 연 서비스 연결의 tmux 세션 id (와이어 v48 serviceConnect 응답의 tmux) — model/mainWindow 가 서비스 카드의 단위로 쓴다. reactive (연결이 생기거나 끝나면 바뀐다). 없으면 null
 }
 export fn connectService(ref, timeoutMs?, s?) -> ServiceConnection {
-  role: s(기본 활성 세션) 백엔드에서 serviceConnect (준비 대기) 뒤 연결 한 벌 — write(bytes·문자열, 소켓 통로)·send(message, stdio 통로)·onData·onMessage(그 좌표·같은 백엔드 것만)·onClose(서비스 종료·소켓 닫힘·백엔드 연결 끊김 때 한 번)·close(detach — 서비스는 산다)·webUrl(웹 서비스의 iframe 주소 — relay POST /svc/open 으로 이 세션·좌표의 토큰을 받는다, 연결당 하나. close() 면 /svc/close, 그 밖의 끝(백엔드 연결 끊김·서비스 쪽 닫힘)은 좌표별로 LINGER_MS(30초) 남겼다가 같은 좌표의 다음 연결의 webUrl 이 /svc/open 의 reuse 로 넘긴다 — relay 가 살아 있는 같은 토큰을 돌려주면 주소가 같아 카드가 iframe 을 다시 만들지 않는다, 아무도 가져가지 않으면 그때 /svc/close (ticket app-ws-reconnect-blip, 사용자 결정 2026-10-18 — 서비스 웹 카드 전부). 앱은 relay 오리진을 붙이고 ?tkn= 은 뗀다 — ticket plugin-service-web. keys 에 우선 키 {chords: commands.priorityChords(), codeKeys: CODE_KEYS} 를 실어 relay 가 그 문서에 키 전달 스크립트를 넣게 한다 — ticket plugin-focus-shortcuts-lost)
+  role: s(기본 활성 세션) 백엔드에서 serviceConnect (준비 대기) 뒤 연결 한 벌 — write(bytes·문자열, 소켓 통로)·send(message, stdio 통로)·onData·onMessage(그 좌표·같은 백엔드 것만)·onClose(서비스 종료·소켓 닫힘·백엔드 연결 끊김 때 한 번 — 둘째 인자 code 는 백엔드 연결 끊김이면 BACKEND_DISCONNECTED. 이미 닫힌 연결에 걸면 곧바로(microtask) 한 번 부른다 — iframe 뷰는 open 의 결과를 받은 뒤에야 걸어 그 사이의 닫힘을 놓쳤다, ticket plugin-backend-disconnected-code)·close(detach — 서비스는 산다)·webUrl(웹 서비스의 iframe 주소 — relay POST /svc/open 으로 이 세션·좌표의 토큰을 받는다, 연결당 하나. close() 면 /svc/close, 그 밖의 끝(백엔드 연결 끊김·서비스 쪽 닫힘)은 좌표별로 LINGER_MS(30초) 남겼다가 같은 좌표의 다음 연결의 webUrl 이 /svc/open 의 reuse 로 넘긴다 — relay 가 살아 있는 같은 토큰을 돌려주면 주소가 같아 카드가 iframe 을 다시 만들지 않는다, 아무도 가져가지 않으면 그때 /svc/close (ticket app-ws-reconnect-blip, 사용자 결정 2026-10-18 — 서비스 웹 카드 전부). 앱은 relay 오리진을 붙이고 ?tkn= 은 뗀다 — ticket plugin-service-web. keys 에 우선 키 {chords: commands.priorityChords(), codeKeys: CODE_KEYS} 를 실어 relay 가 그 문서에 키 전달 스크립트를 넣게 한다 — ticket plugin-focus-shortcuts-lost)
 }
 export fn openService(spec, timeoutMs?, s?) -> ServiceConnection {
   role: 카드 하나의 입구 — startService(attach-or-start) 뒤 connectService. 세션은 부른 때 한 번 정해 둘 다 같은 데몬으로. 기존 것에 붙으려던 사이 그것이 끝났으면(종료 직후의 틈) 한 번 더 start·connect

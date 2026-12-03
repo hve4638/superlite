@@ -300,10 +300,13 @@ export interface ProcResult {
   truncated: boolean;
 }
 
+/** 백엔드 연결이 끊겨 실패한 호출의 Error.code·닫힌 서비스 연결의 code (plugin-api 의 ErrorCode) */
+export type BackendErrorCode = 'BACKEND_DISCONNECTED';
+
 /** 서비스 이벤트 (와이어 v33) — state·message 는 unit 의 청중(machine 은 모든 세션, 그 밖은 같은 root 의 세션)에 방송된다.
  *  state: started·connected(헬퍼 링크 — stdio 통로가 이때부터 닿는다)·disconnected(링크만 끊김, 서비스는 살 수 있다)·stopped(code 는
  *  스스로 끝났을 때의 종료 코드). message 는 stdio 서비스 stdout 의 JSON 한 줄. data·closed 는 이 세션이 연 소켓 연결(conn)의 것 —
- *  closed 는 서비스가 끝났거나 소켓이 닫혔거나 이 백엔드의 연결이 끊긴 때 (error 는 사유) */
+ *  closed 는 서비스가 끝났거나 소켓이 닫혔거나 이 백엔드의 연결이 끊긴 때 (error 는 사유, code 는 백엔드 연결이 끊긴 때만) */
 export type ServiceEvent =
   | {
       kind: 'state';
@@ -318,7 +321,7 @@ export type ServiceEvent =
     }
   | { kind: 'message'; plugin: string; service: string; unit: ServiceUnit; owner: string | null; root: string; message: unknown }
   | { kind: 'data'; conn: number; data: Uint8Array }
-  | { kind: 'closed'; conn: number; error: string | null };
+  | { kind: 'closed'; conn: number; error: string | null; code?: BackendErrorCode };
 
 /** 상태 보관소의 deck (와이어 v34, ticket card-ledger-daemon) — 보존 card 가 하나 이상일 때만 있다. key 는 보관소가 발급한
  *  열쇠(불투명한 문자열 — 지금은 `d<16진>`, 옛 터미널 deck 은 그 deck id 그대로), cards 는 보존 card id 의 순서 */

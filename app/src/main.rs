@@ -696,7 +696,7 @@ fn build_window(
         //      뜬다. 앱 CSS 는 그 안에 닿지 않아 WebView2 환경 옵션으로 얇은 오버레이 스크롤바를 건다 (ticket
         //      iframe-default-scrollbar-style). 브라우저 인자처럼 같은 데이터 폴더의 모든 웹뷰가 같은 값이어야 해서
         //      알림 창·미리보기 웹뷰에도 똑같이 건다. 앱 자기 화면은 base.css 의 ::-webkit-scrollbar 가 덮는다
-        .scroll_bar_style(tauri::webview::ScrollBarStyle::FluentOverlay)
+        .scroll_bar_style(SCROLL_BAR_STYLE)
         // 첫 페인트 전 흰 플래시 방지 — 테마 배경(--vscode-editor-background)과 일치
         .background_color(tauri::window::Color(0x1f, 0x1f, 0x1f, 0xff));
     if let Some((x, y)) = pos {
@@ -722,6 +722,13 @@ fn build_window(
     win_ime::detach_host_windows(&window);
     Ok(window)
 }
+
+/// 모든 웹뷰의 스크롤바 모양 — browser_args() 처럼 웹뷰를 만드는 곳마다 준다 (build_window 참고).
+/// FluentOverlay 변형은 tauri-runtime 이 Windows 에만 둔다. 다른 OS 에서 scroll_bar_style 은 무동작이다
+#[cfg(windows)]
+const SCROLL_BAR_STYLE: tauri::webview::ScrollBarStyle = tauri::webview::ScrollBarStyle::FluentOverlay;
+#[cfg(not(windows))]
+const SCROLL_BAR_STYLE: tauri::webview::ScrollBarStyle = tauri::webview::ScrollBarStyle::Default;
 
 /// WebView2 브라우저 인자. 임시 실험 (ticket term-ime-window-topright): 환경 변수 SUPERLITE_IMM32=1 이면 Chromium 의 TSF
 /// IME 경로를 끄고(TSFImeSupport) IMM32 로 되돌린다 — 창 간 포커스 이동 때 TSF 브리지(스레드 단위 싱글턴) 의 포커스

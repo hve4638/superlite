@@ -191,14 +191,15 @@ export interface ServiceInfo {
 }
 
 /** 서비스 연결 — 소켓 통로면 write·onData, stdio 통로면 send·onMessage. close 는 detach (서비스는 산다). onClose 는 서비스 종료·
- *  소켓 닫힘·백엔드 연결 끊김 때 한 번 (error 는 사유, detach 면 null) */
+ *  소켓 닫힘·백엔드 연결 끊김 때 한 번 (error 는 사유, detach 면 null. code 는 백엔드 연결 끊김이면 BACKEND_DISCONNECTED, 그 밖에는 없다).
+ *  이미 닫힌 연결에 걸면 곧바로 한 번 불린다 */
 export interface ServiceConnection {
   readonly channel: ServiceChannel;
   write(data: Uint8Array | string): Promise<void>;
   send(message: unknown): Promise<void>;
   onData(cb: (data: Uint8Array) => void): () => void;
   onMessage(cb: (message: unknown) => void): () => void;
-  onClose(cb: (error: string | null) => void): () => void;
+  onClose(cb: (error: string | null, code?: ErrorCode) => void): () => void;
   close(): Promise<void>;
   /** 웹 서비스(PluginServiceDef.web)의 화면 주소 — iframe src 로 쓴다. superlite 의 /svc 입구가 이 연결의 세션을 타고 서비스 웹
    *  소켓에 잇는다 (웹 모드·원격 모두 superlite 연결 하나). 주소에 든 토큰은 이 연결이 닫히거나(close·card 제거) 서비스가 멈추거나
@@ -236,6 +237,11 @@ export interface PluginServices {
    *  연결 객체의 onMessage 는 open 이 끝난 뒤에야 걸 수 있어 그 사이의 메시지를 받지 못한다. 반환은 해제 함수 */
   onMessage(id: string, cb: (message: unknown) => void, opts?: ServiceOptions): () => void;
 }
+
+/** 오류 식별자 — api 호출이 거부(reject)한 Error 의 code 와 ServiceConnection.onClose 의 둘째 인자. 문구(message·error)는 사람이 읽을
+ *  것이라 바뀔 수 있으니 이것으로 가른다. BACKEND_DISCONNECTED: 이 창과 백엔드의 연결이 끊겨, 이미 나간 호출이 실패했거나 서비스 연결이
+ *  닫혔다 (서비스는 살아 있다). 기동 실패가 아니므로 다시 부르면 된다 — 끊긴 동안 부른 호출은 실패하지 않고 기다렸다가 다시 붙으면 나간다 */
+export type ErrorCode = 'BACKEND_DISCONNECTED';
 
 export type Severity = 'info' | 'warning' | 'error';
 

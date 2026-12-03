@@ -289,7 +289,7 @@ async function collectDir(backend: ThinBackend, dir: string, rel: string, sink: 
  * explorer-download-in-sidebar). 저장 대화상자 취소면 null, 실패(다른 전송 중 포함)는 throw.
  * backend 기본은 활성 세션 — 셸 심 요청은 요청한 세션의 것을 넘긴다 (확인 시점에 다른 탭이 활성일 수 있다).
  * resume 은 앱의 이어받기 상태 — 실패 뒤 같은 객체로 다시 부르면 고른 위치·남은 .part·다 받은 파일을 이어 쓴다 (웹은 무시).
- * onValidate 는 앱의 해시 대조 시작·끝 (상태바는 transfer.active.validating 으로 따로 본다)
+ * onValidate 는 앱의 해시 대조 시작·끝 (상태바는 transfer.active.validating 으로 따로 본다) — 파일 다운로드만. 폴더는 퍼센트만 보인다
  */
 export async function downloadEntry(
   path: string,
@@ -324,7 +324,8 @@ export async function downloadEntry(
       for (let i = 0; i < list.length; i++) {
         progress(i, list.length);
         if (resume.done.has(list[i].rel)) continue; // 이어받기 — 이미 받아 옮긴 파일
-        await copyFile(backend, list[i].path, list[i].rel, sink, undefined, validating);
+        // 파일별 대조는 하되 validating 은 알리지 않는다 — 작은 파일이 많으면 퍼센트와 번갈아 깜빡였다 (ticket folder-download-validating-flicker)
+        await copyFile(backend, list[i].path, list[i].rel, sink);
       }
     }
     done = await sink.finish();

@@ -317,7 +317,7 @@ pub async fn notify_window_open(app: tauri::AppHandle, reveal: Option<bool>) -> 
         //      (2026-11-18 실기: 위치·크기가 전부 null, 다시 만들기는 "label already exists")
         .additional_browser_args(&crate::browser_args())
         // 환경 옵션이라 본 창과 같아야 한다 (main.rs build_window 참고)
-        .scroll_bar_style(tauri::webview::ScrollBarStyle::FluentOverlay)
+        .scroll_bar_style(crate::SCROLL_BAR_STYLE)
         .build()
         .map_err(|e| {
             eprintln!("superlite: notify window build failed: {e}");

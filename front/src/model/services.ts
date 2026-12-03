@@ -6,7 +6,7 @@
 // onServiceState 구독자에게, stdio 메시지는 `<plugin>/<service>` 키 구독자에게, 소켓 data·closed 는 그 연결(connectService)에게.
 // 이 모듈은 최상위 부작용이 없다 — host.ts 가 부팅 끝에 initServices 를 부른다 (pluginApps 와 같은 순환 TDZ 규칙)
 import { reactive, shallowReactive, watch } from '@vue/reactivity';
-import type { ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, TerminalInfo, ThinBackend } from '../backend/types';
+import type { BackendErrorCode, ServiceChannel, ServiceEvent, ServiceInfo, ServiceRef, ServiceSpec, TerminalInfo, ThinBackend } from '../backend/types';
 import { activeCtx, ctx } from './ctx';
 import type { SessionCtx } from './session';
 import { attachTerminal } from './terminal';
@@ -98,7 +98,7 @@ export function serviceTmuxOf(backend: ThinBackend, owner: string): string | nul
   return null;
 }
 
-const connHandlers = new WeakMap<ThinBackend, Map<number, { data(d: Uint8Array): void; closed(error: string | null): void }>>();
+const connHandlers = new WeakMap<ThinBackend, Map<number, { data(d: Uint8Array): void; closed(error: string | null, code?: BackendErrorCode): void }>>();
 
 /** 서비스 상태 변화 구독 (started·connected·disconnected·stopped) — 해제 함수 반환 */
 export function onServiceState(cb: (ev: StateEvent, backend: ThinBackend) => void): () => void {
@@ -124,7 +124,7 @@ export function watchServiceEvents(backend: ThinBackend): void {
       if (ev.kind === 'data') h?.data(ev.data);
       else {
         connHandlers.get(backend)?.delete(ev.conn);
-        h?.closed(ev.error);
+        h?.closed(ev.error, ev.code);
       }
       return;
     }
@@ -141,14 +141,15 @@ export function watchServiceEvents(backend: ThinBackend): void {
 }
 
 /** 서비스 연결 한 벌 — 소켓 통로면 write·onData, stdio 통로면 send·onMessage. close 는 detach (서비스는 산다).
- *  onClose 는 서비스 종료·소켓 닫힘·백엔드 연결 끊김 때 한 번 */
+ *  onClose 는 서비스 종료·소켓 닫힘·백엔드 연결 끊김 때 한 번 (code 는 백엔드 연결 끊김이면 BACKEND_DISCONNECTED). 이미 닫힌 연결에 걸면
+ *  곧바로 한 번 불린다 */
 export interface ServiceConnection {
   readonly channel: ServiceChannel;
   write(data: Uint8Array | string): Promise<void>;
   send(message: unknown): Promise<void>;
   onData(cb: (data: Uint8Array) => void): () => void;
   onMessage(cb: (message: unknown) => void): () => void;
-  onClose(cb: (error: string | null) => void): () => void;
+  onClose(cb: (error: string | null, code?: BackendErrorCode) => void): () => void;
   close(): Promise<void>;
   webUrl(): Promise<string>;
 }
@@ -218,22 +219,23 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number, s: Ses
   const card = tmux && ref.owner ? { backend, owner: ref.owner, tmux } : null;
   if (card) cardConns.add(card);
   const data = new Set<(d: Uint8Array) => void>();
-  const closers = new Set<(e: string | null) => void>();
-  let closed = false;
+  const closers = new Set<(e: string | null, code?: BackendErrorCode) => void>();
+  // 닫혔으면 그 사유 — 닫힌 뒤에 건 onClose 에 넘긴다
+  let end: { error: string | null; code?: BackendErrorCode } | null = null;
   let map = connHandlers.get(backend);
   if (!map) connHandlers.set(backend, (map = new Map()));
   // 웹 입구 토큰 — 이 연결 하나에 하나. close() 면 바로 폐기, 그 밖의 끝은 다음 연결에 넘기려고 남긴다 (linger — relay 도 서비스
   // stopped·세션 /ws 종료 뒤 유예에 거둔다)
   let web: Promise<{ url: string; token: string }> | null = null;
   const lk = lingerKey(session, ref);
-  const finish = (error: string | null, own: boolean) => {
-    if (closed) return;
-    closed = true;
+  const finish = (error: string | null, own: boolean, code?: BackendErrorCode) => {
+    if (end) return;
+    end = { error, code };
     if (card) cardConns.delete(card);
     if (web) void web.then((w) => (own ? closeWeb(w.token) : linger(lk, w.token)), () => {});
-    for (const cb of closers) cb(error);
+    for (const cb of closers) cb(error, code);
   };
-  map.set(conn, { data: (d) => data.forEach((cb) => cb(d)), closed: (e) => finish(e, false) });
+  map.set(conn, { data: (d) => data.forEach((cb) => cb(d)), closed: (e, code) => finish(e, false, code) });
   const key = keyOf(ref.plugin, ref.service);
   return {
     channel,
@@ -250,16 +252,20 @@ export async function connectService(ref: ServiceRef, timeoutMs?: number, s: Ses
     },
     onClose(cb) {
       closers.add(cb);
+      // 이미 닫혔으면 바로 알린다 — iframe 뷰는 open 의 결과를 받은 뒤에야 onClose 를 걸어, 그 사이 백엔드가 끊기면 닫힘을 영영 몰랐다
+      // (ticket plugin-backend-disconnected-code: slcode card 가 "연결 끊김" 에서 멈췄다)
+      const at = end;
+      if (at) queueMicrotask(() => closers.has(cb) && cb(at.error, at.code));
       return () => closers.delete(cb);
     },
     async close() {
-      if (closed) return;
+      if (end) return;
       connHandlers.get(backend)?.delete(conn);
       finish(null, true);
       await be.serviceDisconnect(conn);
     },
     async webUrl() {
-      if (closed) throw new Error('service connection is closed');
+      if (end) throw new Error('service connection is closed');
       web ??= openWeb(session, ref, takeLingering(lk));
       try {
         return (await web).url;

@@ -59,14 +59,14 @@ function parseFrames(buf) {
   return { frames: out, rest: buf.subarray(i) };
 }
 
-/** 접속마다 policy(n) 이 정한 대로: {close:{code,reason}} 이면 열자마자 닫고, 아니면 attach 응답 후 요청을 에코 */
+/** 접속마다 policy(n, url) 이 정한 대로: {close:{code,reason}} 이면 열자마자 닫고, 아니면 attach 응답 후 요청을 에코 */
 const state = { conns: 0, received: [] };
 let policy = () => null;
 const sockets = new Set();
 const server = createServer();
 server.on('upgrade', (req, sock) => {
   const n = ++state.conns;
-  const p = policy(n);
+  const p = policy(n, req.url);
   // reject: 101 전에 끊는다 — 브라우저 기준 onopen 없이 onerror + close 1006
   if (p?.reject) {
     sock.destroy();
@@ -95,7 +95,9 @@ server.on('upgrade', (req, sock) => {
       if (f.opcode !== 1) continue;
       const m = JSON.parse(f.payload.toString());
       state.received.push({ conn: n, ...m });
-      if (typeof m.id === 'number') sendJson({ id: m.id, result: { echo: m.method } });
+      // /hold 는 답하지 않는다 — 진행 중인 채 끊기는 요청을 만든다
+      if (typeof m.id !== 'number' || m.params?.path === '/hold') continue;
+      sendJson({ id: m.id, result: m.method === 'serviceConnect' ? { conn: 7, channel: 'stdio' } : { echo: m.method } });
     }
   });
 });
@@ -252,6 +254,42 @@ try {
   assert.strictEqual(await settled(req5), 'pending', '끊김 중 요청은 큐에');
   const res5 = await Promise.race([req5, sleep(2500).then(() => 'timeout')]);
   assert.deepStrictEqual(res5, { echo: 'readDir' }, `재연결 뒤 큐 전송: ${JSON.stringify(res5)}`);
+
+  // ---- 5) 끊겨서 실패한 요청과 닫힌 서비스 연결에는 code BACKEND_DISCONNECTED 가 붙는다 — 플러그인이 기동 실패와 가르는 식별자
+  //         (ticket plugin-backend-disconnected-code). 다시 붙다 4502 로 실패해도 같다
+  // 소켓을 끊으면 앞 절의 백엔드들도 다시 붙는다 — 접속 순번 대신 이 세션의 접속만 센다
+  let conns5 = 0;
+  policy = (_n, u) => (u.includes('=s5') && ++conns5 === 2 ? { close: { code: 4502, reason: '통로가 끊겼다' } } : null);
+  const b5 = new WsBackend(url, 's5');
+  backends.push(b5);
+  const svc5 = [];
+  b5.onServiceEvent((ev) => svc5.push(ev));
+  await b5.serviceConnect({ plugin: 'p', service: 's' });
+  const held5 = b5.stat('/hold').catch((e) => e);
+  await sleep(100);
+  for (const s of sockets) s.destroy();
+  const err5 = await held5;
+  assert.deepStrictEqual([err5.message, err5.code], ['백엔드 연결이 끊겼다', 'BACKEND_DISCONNECTED'], '끊김으로 실패한 요청의 code');
+  assert.deepStrictEqual(svc5, [{ kind: 'closed', conn: 7, error: '백엔드 연결이 끊겼다', code: 'BACKEND_DISCONNECTED' }], `끊김으로 닫힌 서비스 연결의 code: ${JSON.stringify(svc5)}`);
+  // 끊긴 동안 부른 요청은 큐에 있다가 다시 열리면 나간다 — 그 연결이 4502 로 닫히면 실패한다
+  const again5 = await b5.stat('/hold').catch((e) => e);
+  assert.deepStrictEqual([again5.message, again5.code], ['통로가 끊겼다', 'BACKEND_DISCONNECTED'], '4502 로 실패한 요청의 code');
+
+  // ---- 5a) 자동 재시도를 멈추는 close(4503 등)와 데몬이 알린 닫힘에는 code 가 없다
+  policy = (_n, u) => (u.includes('=s5a') ? { close: { code: 4503, reason: 'Permission denied' } } : null);
+  const b5a = new WsBackend(url, 's5a');
+  backends.push(b5a);
+  const err5a = await b5a.stat('/hold').catch((e) => e);
+  assert.deepStrictEqual([err5a.message, err5a.code], ['Permission denied', undefined], '4503 으로 실패한 요청에는 code 가 없다');
+  policy = () => null;
+  const b5b = new WsBackend(url, 's5b');
+  backends.push(b5b);
+  const svc5b = [];
+  b5b.onServiceEvent((ev) => svc5b.push(ev));
+  await b5b.serviceConnect({ plugin: 'p', service: 's' });
+  for (const s of sockets) s.write(frame(1, Buffer.from(JSON.stringify({ event: 'serviceClosed', conn: 7, error: 'exited' }))));
+  await sleep(200);
+  assert.deepStrictEqual(svc5b, [{ kind: 'closed', conn: 7, error: 'exited' }], `데몬이 알린 닫힘: ${JSON.stringify(svc5b)}`);
 
   console.log('ws check: OK');
 } finally {

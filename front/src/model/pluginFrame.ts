@@ -206,7 +206,7 @@ ${FRAME_KEYS_BOOT}
       const w = waits.get(m.id);
       if (!w) return;
       waits.delete(m.id);
-      if (m.e !== undefined) w.no(new Error(m.e)); else w.ok(m.v);
+      if (m.e !== undefined) w.no(Object.assign(new Error(m.e), m.c === undefined ? {} : { code: m.c })); else w.ok(m.v);
     } else if (m.t === 'fn') {
       try {
         const f = fns.get(m.f);
@@ -283,6 +283,11 @@ function themeCss(): string {
 }
 
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+/** 오류의 code (BACKEND_DISCONNECTED) — 문구와 함께 iframe 으로 넘겨 부트가 Error.code 로 다시 붙인다 */
+const errCode = (e: unknown): string | undefined => {
+  const c = (e as { code?: unknown } | null)?.code;
+  return typeof c === 'string' ? c : undefined;
+};
 
 /** 함수 값을 가진 이름 (프로토타입 포함, constructor 제외) */
 function methodNames(o: object): string[] {
@@ -492,7 +497,7 @@ export class PluginFrame {
           }
           this.post({ t: 'ret', id, v: this.encode(v, name) }, port);
         } catch (e) {
-          this.post({ t: 'ret', id, e: errText(e) }, port);
+          this.post({ t: 'ret', id, e: errText(e), c: errCode(e) }, port);
         }
         return;
       }

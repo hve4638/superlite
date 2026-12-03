@@ -218,7 +218,7 @@ port ThinBackend {
     role: 한 번 실행하고 끝나는 셸 명령 (와이어 v31, 옵셔널 — WsBackend 만, ticket orchestration-plugin) — 데몬 머신(원격이면 원격)의 로그인 셸(`$SHELL -lc`, Windows `cmd /C`)로 cwd(절대 또는 root 상대, 없으면 root)에서 실행해 {code, stdout, stderr, truncated} 를 통째로 돌려준다. TMUX 는 빼고 넘긴다. 서비스(serviceStart)와 달리 상주하지 않는다. 종료 코드가 0 이 아니어도 거부가 아니다 — code 를 본다. 타임아웃 없음. 호출자는 model/plugin 의 api.proc
   }
   fn onServiceEvent(cb) {
-    role: 서비스 이벤트 구독 (와이어 v33 serviceState·serviceMessage·serviceData·serviceClosed, 옵셔널 — WsBackend 만) — 이 세션에 보이는 서비스의 상태(started·connected·disconnected·stopped{code})·stdio 메시지(stdout JSON 한 줄)와 이 세션이 연 연결의 data·closed. 구독자는 model/services.watchServiceEvents
+    role: 서비스 이벤트 구독 (와이어 v33 serviceState·serviceMessage·serviceData·serviceClosed, 옵셔널 — WsBackend 만) — 이 세션에 보이는 서비스의 상태(started·connected·disconnected·stopped{code})·stdio 메시지(stdout JSON 한 줄)와 이 세션이 연 연결의 data·closed(백엔드 연결이 끊겨 닫힌 것이면 code BACKEND_DISCONNECTED). 구독자는 model/services.watchServiceEvents
   }
   fn storeSnapshot() -> StoreSnapshot {
     role: 상태 보관소 전체 (와이어 v34, 옵셔널 — WsBackend 만, ticket card-ledger-daemon) — 보존 card·deck 의 원본, 단위는 이 세션의 root. 데몬이 먼저 tmux 와 맞춘다 (사라진 세션의 card 제거, 모르는 세션 등록). 데몬이 5초 동안 보관소에 닿지 못하면 store* 는 에러
@@ -404,7 +404,9 @@ export type ServiceSpec
 export type ServiceInfo
 // procRun 결과 (와이어 v31) — code(시그널 종료면 null)·stdout·stderr(각 1MiB 에서 잘림)·truncated
 export type ProcResult
-// 서비스 이벤트 — state·message(unit 의 청중에 방송)·data·closed(이 세션의 연결)
+// 백엔드 연결이 끊겨 실패한 호출의 Error.code·닫힌 서비스 연결의 code — 'BACKEND_DISCONNECTED' 하나 (plugin-api 의 ErrorCode, ticket plugin-backend-disconnected-code). 받는 쪽(플러그인)이 문구 대신 이것으로 끊김을 기동 실패와 가른다
+export type BackendErrorCode
+// 서비스 이벤트 — state·message(unit 의 청중에 방송)·data·closed(이 세션의 연결 — 백엔드 연결이 끊겨 닫힌 것이면 code 가 BACKEND_DISCONNECTED)
 export type ServiceEvent
 // 상태 보관소의 deck (와이어 v34) {key, name, cards(보존 card id 순서), multi?, unlinked?(와이어 v36 — single/multi 상태와 이름 연동, 켜기만)}
 export type StoreDeck

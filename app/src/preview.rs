@@ -147,7 +147,7 @@ pub async fn preview_open(
         .disable_drag_drop_handler()
         .additional_browser_args(&crate::browser_args())
         // 바깥 페이지의 기본 스크롤바를 본 창 URL 탭과 같게 (main.rs build_window 참고)
-        .scroll_bar_style(tauri::webview::ScrollBarStyle::FluentOverlay)
+        .scroll_bar_style(crate::SCROLL_BAR_STYLE)
         .initialization_script(init_script(&priority, &chords, &code_keys))
         .on_navigation(move |u| {
             let ok = allowed(u);
