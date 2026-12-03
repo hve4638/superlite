@@ -5,6 +5,7 @@
 //! 자리·크기·형태·글자 크기는 모니터마다 한 벌을 state.json 의 notifyWindow 에 남긴다 (ticket notify-box-per-monitor-layouts, 사용자 결정
 //! 2026-11-30) — 상자는 하나이고, 놓인 모니터에 따라 그 모니터에서 쓰던 모양으로 바뀐다. 창 크기가 곧 상자 크기다: 가장자리를 끌어 바꾸고
 //! (notify_window_resize_*), 내용에 맞춤(fit)이면 높이만 페이지가 잰 값을 따른다(notify_window_fit).
+//! 같은 것을 설정 탭 Notifications 에서도 고친다(notify_window_set, 사용자 지시 2026-12-03) — 지금 상자는 LAYOUT_EVENT 로 모든 창에 알린다.
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
@@ -16,7 +17,7 @@ pub const LABEL: &str = "notify";
 const CLEAR_EVENT: &str = "notify-window-clear";
 /// 우클릭 "숨기기" 를 본 창들에 — front/src/notify/shared.ts HIDDEN_EVENT 와 같은 이름
 const HIDDEN_EVENT: &str = "notify-window-hidden";
-/// 형태·글자 크기·fit 을 알림 창 페이지에 — front/src/notify/shared.ts LAYOUT_EVENT 와 같은 이름
+/// 지금 상자(LayoutMsg)를 모든 창에 — front/src/notify/shared.ts LAYOUT_EVENT 와 같은 이름
 const LAYOUT_EVENT: &str = "notify-window-layout";
 /// 처음 가는 모니터에서의 논리 크기 — 페이지의 A2 상자 폭과 빈 상태(W1) 높이. 높이는 페이지가 그린 뒤 notify_window_fit 이 맞춘다
 const WIDTH: u32 = 280;
@@ -26,7 +27,6 @@ const MARGIN: f64 = 12.0;
 const MIN_WIDTH: f64 = 200.0;
 const MIN_HEIGHT: f64 = 32.0;
 /// 직접 고르는 글자 크기(px) — front/src/notify/shared.ts NOTIFY_FONTS 와 같다
-#[cfg_attr(not(windows), allow(dead_code))]
 const FONTS: [u32; 10] = [12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
 
 /// 상자 형태 — 한 줄(메시지 · 카드 이름)·두 줄(메시지 / 카드 이름 · 지난 시간). front/src/notify/shared.ts NotifyForm
@@ -84,18 +84,29 @@ impl NotifyState {
     }
 }
 
-/// LAYOUT_EVENT·notify_window_layout 의 내용 — front/src/notify/shared.ts NotifyWindowLayout. 크기는 창 크기가 곧 상자 크기라 보내지 않는다
+/// LAYOUT_EVENT·notify_window_layout 의 내용 — front/src/notify/shared.ts NotifyWindowLayout. 알림 창 페이지는 fit·form·font 를 따르고
+/// (크기는 창 크기가 곧 상자 크기다), 본 창의 설정 탭은 전부를 보여 준다. width·height 는 논리 px, monitor 는 상자가 놓인 모니터의 키,
+/// separate 는 지금 모니터 조합을 따로 기억하는지
 #[derive(Clone, serde::Serialize)]
 pub struct LayoutMsg {
     fit: bool,
     form: NotifyForm,
     font: u32,
+    width: u32,
+    height: u32,
+    monitor: String,
+    separate: bool,
 }
 
-impl From<&NotifyLayout> for LayoutMsg {
-    fn from(l: &NotifyLayout) -> Self {
-        LayoutMsg { fit: l.fit, form: l.form, font: l.font }
-    }
+/// notify_window_set 이 받는 것 — 있는 항목만 고친다. front/src/notify/shared.ts NotifyLayoutPatch
+#[derive(serde::Deserialize)]
+pub struct LayoutPatch {
+    form: Option<NotifyForm>,
+    font: Option<u32>,
+    fit: Option<bool>,
+    width: Option<u32>,
+    height: Option<u32>,
+    separate: Option<bool>,
 }
 
 /// 연결된 모니터 하나와 그 키
@@ -142,8 +153,23 @@ struct Active {
     layout: NotifyLayout,
 }
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
-/// 창 사각형을 읽고 고쳐 쓰는 동안 — 크기 바꾸기(resize_move)와 높이 맞춤(fit)이 서로의 값을 덮지 않게 한다
+/// 창 사각형을 읽고 고쳐 쓰는 동안 — 크기 바꾸기(resize_move·resize_to)와 높이 맞춤(fit)이 서로의 값을 덮지 않게 한다
 static GEOM: Mutex<()> = Mutex::new(());
+
+/// 지금 상자 — 창이 아직 없으면 None
+fn current(app: &tauri::AppHandle) -> Option<LayoutMsg> {
+    let (setup, monitor, l) = ACTIVE.lock().unwrap().as_ref().map(|a| (a.setup.clone(), a.monitor.clone(), a.layout))?;
+    let separate = app.state::<crate::AppState>().persisted.lock().unwrap().notify_window.setups.contains_key(&setup);
+    Some(LayoutMsg { fit: l.fit, form: l.form, font: l.font, width: l.width, height: l.height, monitor, separate })
+}
+
+/// 지금 상자를 모든 창에 알린다 — 알림 창 페이지는 형태를 따르고 본 창의 설정 탭은 값을 보여 준다. ACTIVE·persisted 를 쥔 채 부르지 않는다
+fn announce(app: &tauri::AppHandle) {
+    let Some(msg) = current(app) else { return };
+    for label in app.windows().into_keys() {
+        let _ = app.emit_to(label.as_str(), LAYOUT_EVENT, msg.clone());
+    }
+}
 
 /// 창 왼쪽 위(물리 px)를 그 모니터의 작업 영역 안으로 옮긴 자리. 작업 표시줄도 항상 위 창이라 겹친 부분은 작업 표시줄이 앞으로 올 때
 /// 가려진다 — 겹치지 않게 둔다 (ticket notify-box-taskbar-hide-sync). 작업 영역보다 크면 왼쪽 위 끝을 맞춘다
@@ -196,14 +222,14 @@ fn target(app: &tauri::AppHandle, ms: &[Mon], at: Option<(f64, f64)>) -> Option<
     Some((i, st.get(&setup, &ms[i].key).unwrap_or_else(|| default_layout(&ms[i].m))))
 }
 
-/// 창을 그 모니터의 상자대로 놓고 페이지에 형태를 알린다
+/// 창을 그 모니터의 상자대로 놓고 알린다
 fn apply(w: &tauri::WebviewWindow, setup: String, mon: &Mon, layout: NotifyLayout) {
     let (x, y, width, height) = rect(&mon.m, &layout);
     // 자리 먼저 — 배율이 다른 모니터로 넘어가면 Windows 가 창 크기를 바꾸므로 크기는 옮긴 뒤에 준다
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     let _ = w.set_size(tauri::PhysicalSize::new(width, height));
     *ACTIVE.lock().unwrap() = Some(Active { setup, monitor: mon.key.clone(), layout });
-    let _ = w.emit_to(LABEL, LAYOUT_EVENT, LayoutMsg::from(&layout));
+    announce(w.app_handle());
 }
 
 fn center(w: &tauri::WebviewWindow) -> Option<(f64, f64)> {
@@ -219,9 +245,9 @@ fn place(w: &tauri::WebviewWindow) {
     }
 }
 
-/// 지금 창 사각형을 상자가 놓인 모니터의 기록으로 state.json 에 — 끌기·크기 바꾸기를 마쳤을 때, 높이 맞춤으로 자리가 바뀌었을 때,
-/// 메뉴로 형태를 바꿨을 때 부른다(끄는 동안은 쓰지 않는다). 모니터 조합이 그사이 바뀌었으면 Windows 가 옮겨 놓은 자리를 남기지 않고
-/// 그 조합의 자리로 간다 — 다른 조합의 기록이 흐트러지지 않게
+/// 지금 창 사각형을 상자가 놓인 모니터의 기록으로 state.json 에 남기고 알린다 — 끌기·크기 바꾸기를 마쳤을 때, 높이 맞춤으로 자리가
+/// 바뀌었을 때, 메뉴·설정 탭으로 형태를 바꿨을 때 부른다(끄는 동안은 쓰지 않는다). 모니터 조합이 그사이 바뀌었으면 Windows 가 옮겨 놓은
+/// 자리를 남기지 않고 그 조합의 자리로 간다 — 다른 조합의 기록이 흐트러지지 않게
 fn remember(w: &tauri::WebviewWindow) {
     let app = w.app_handle();
     let ms = monitors(app);
@@ -242,11 +268,14 @@ fn remember(w: &tauri::WebviewWindow) {
     a.layout.height = (size.height as f64 / s).round() as u32;
     let layout = a.layout;
     drop(guard);
-    let state = app.state::<crate::AppState>();
-    let mut ps = state.persisted.lock().unwrap();
-    if ps.notify_window.put(&setup, &mon.key, layout) {
-        crate::save_state(state.state_file.as_deref(), &ps);
+    {
+        let state = app.state::<crate::AppState>();
+        let mut ps = state.persisted.lock().unwrap();
+        if ps.notify_window.put(&setup, &mon.key, layout) {
+            crate::save_state(state.state_file.as_deref(), &ps);
+        }
     }
+    announce(app);
 }
 
 /// 모니터 조합 감시 — 2초마다 연결된 모니터를 보고, 조합이 바뀌었으면(도킹·분리) 상자를 그 조합의 자리로 옮긴다
@@ -327,14 +356,54 @@ pub async fn notify_window_open(app: tauri::AppHandle, reveal: Option<bool>) -> 
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
     let _ = w.set_size(tauri::PhysicalSize::new(width, height));
     win::watch_foreground(&w);
+    // 본 창의 설정 탭에 — 창이 생기기 전에는 보여 줄 상자가 없었다
+    announce(&app);
     watch_setup(app);
     Ok(())
 }
 
-/// 상자가 놓인 모니터의 형태·글자 크기·fit — 알림 창 페이지가 뜰 때 묻는다. 그 뒤의 변화는 LAYOUT_EVENT 로 간다
+/// 지금 상자(LayoutMsg) — 알림 창 페이지와 본 창이 뜰 때 묻는다. 그 뒤의 변화는 LAYOUT_EVENT 로 간다
 #[tauri::command]
-pub async fn notify_window_layout() -> Option<LayoutMsg> {
-    ACTIVE.lock().unwrap().as_ref().map(|a| LayoutMsg::from(&a.layout))
+pub async fn notify_window_layout(app: tauri::AppHandle) -> Option<LayoutMsg> {
+    current(&app)
+}
+
+/// 설정 탭 Notifications 에서 고치기 — 우클릭 메뉴·가장자리 끌기와 같은 것을 상자가 놓인 모니터에 한다. 높이를 주면 그 크기로 정해지고
+/// (fit 을 끈다), fit 을 켜면 높이는 페이지가 내용을 재서 notify_window_fit 으로 맞춘다. 창이 없으면 아무 일도 없다
+#[tauri::command]
+pub async fn notify_window_set(app: tauri::AppHandle, patch: LayoutPatch) {
+    let Some(w) = app.get_webview_window(LABEL) else { return };
+    if patch.separate.is_some_and(|on| current(&app).is_some_and(|c| c.separate != on)) {
+        toggle_separate(&w);
+    }
+    // fit 을 먼저 고친다 — 높이를 정하는 사이에 페이지의 높이 맞춤이 되돌리지 않게
+    if let Some(a) = ACTIVE.lock().unwrap().as_mut() {
+        let l = &mut a.layout;
+        l.form = patch.form.unwrap_or(l.form);
+        l.font = patch.font.filter(|f| *f == 0 || FONTS.contains(f)).unwrap_or(l.font);
+        l.fit = if patch.height.is_some() { false } else { patch.fit.unwrap_or(l.fit) };
+    }
+    if patch.width.is_some() || patch.height.is_some() {
+        resize_to(&w, patch.width, patch.height);
+    }
+    remember(&w);
+}
+
+/// 창을 그 크기(논리 px)로 — 가장 작은 크기와 작업 영역 사이로 맞춘다. 상자가 작업 영역의 오른쪽·아래쪽 절반에 있으면 그쪽 끝이
+/// 제자리에 남는다(높이 맞춤과 같다)
+fn resize_to(w: &tauri::WebviewWindow, width: Option<u32>, height: Option<u32>) {
+    let _geom = GEOM.lock().unwrap();
+    let (Ok(s), Ok(pos), Ok(size), Ok(Some(m))) = (w.scale_factor(), w.outer_position(), w.inner_size(), w.current_monitor()) else { return };
+    let a = m.work_area();
+    let nw = width.map_or(size.width, |v| ((v as f64).max(MIN_WIDTH) * s).round() as u32).min(a.size.width);
+    let nh = height.map_or(size.height, |v| ((v as f64).max(MIN_HEIGHT) * s).round() as u32).min(a.size.height);
+    let right = pos.x + size.width as i32 / 2 > a.position.x + a.size.width as i32 / 2;
+    let bottom = pos.y + size.height as i32 / 2 > a.position.y + a.size.height as i32 / 2;
+    let x = if right { pos.x + size.width as i32 - nw as i32 } else { pos.x };
+    let y = if bottom { pos.y + size.height as i32 - nh as i32 } else { pos.y };
+    let (x, y) = clamp_into(x, y, nw, nh, &m);
+    let _ = w.set_size(tauri::PhysicalSize::new(nw, nh));
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
 /// 끌기 시작 때 커서가 창 안 어디를 잡았는지(창 크기에 대한 비율). 배율이 다른 모니터로 넘어가면 창 크기가 바뀌므로
@@ -418,9 +487,9 @@ pub async fn notify_window_resize_start(window: tauri::WebviewWindow, edge: Stri
     let h = if edge.contains('w') { -1 } else if edge.contains('e') { 1 } else { 0 };
     let v = if edge.contains('n') { -1 } else if edge.contains('s') { 1 } else { 0 };
     if v != 0 {
-        if let Some(a) = ACTIVE.lock().unwrap().as_mut().filter(|a| a.layout.fit) {
-            a.layout.fit = false;
-            let _ = window.emit_to(LABEL, LAYOUT_EVENT, LayoutMsg::from(&a.layout));
+        let fixed = ACTIVE.lock().unwrap().as_mut().filter(|a| a.layout.fit).map(|a| a.layout.fit = false).is_some();
+        if fixed {
+            announce(window.app_handle());
         }
     }
     *RESIZE.lock().unwrap() = Some(Resize { h, v, x: p.x, y: p.y, width: s.width as i32, height: s.height as i32, cx: c.x, cy: c.y });
@@ -518,11 +587,10 @@ fn menu_command(w: &tauri::WebviewWindow, cmd: u32) {
     }
 }
 
-/// 상자가 놓인 모니터의 형태·글자 크기·fit 을 고치고 페이지에 알린 뒤 남긴다
+/// 상자가 놓인 모니터의 형태·글자 크기·fit 을 고치고 남긴다(remember 가 알린다)
 fn set_layout(w: &tauri::WebviewWindow, f: impl FnOnce(&mut NotifyLayout)) {
     if let Some(a) = ACTIVE.lock().unwrap().as_mut() {
         f(&mut a.layout);
-        let _ = w.emit_to(LABEL, LAYOUT_EVENT, LayoutMsg::from(&a.layout));
     }
     remember(w);
 }

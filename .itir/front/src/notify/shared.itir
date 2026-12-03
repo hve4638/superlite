@@ -46,6 +46,7 @@ export val READY_EVENT
 export val CLEAR_EVENT
 export val LAYOUT_EVENT
 export type NotifyWindowLayout
+export type NotifyLayoutPatch
 export val HIDDEN_EVENT
 export val NOTIFY_PRIORITIES
 export type NotifyPriority

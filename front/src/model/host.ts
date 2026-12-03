@@ -43,7 +43,7 @@ import {
 import { dispatch, registerVerb, type VerbCtx } from './verbs';
 import { openLinkedFrom, parseRefs, REFS_KEY, trackRequest, withRefs, type CardRef } from './cardDrawer';
 import type { Card } from './editors';
-import { requestPluginCardClose } from './pluginViews';
+import { requestPluginCardClose, storedPluginCard } from './pluginViews';
 import { initPluginApps } from './pluginApps';
 import { handleMainRequest, initPluginMain } from './pluginMain';
 import { initPluginRenderer } from './pluginRenderer';
@@ -447,6 +447,7 @@ function cardBackend(v: VerbCtx): CardBackend {
 
 const NO_TMUX_CARD = 'tmux 세션 밖 — 카드 단위가 tmux 세션이라 plain·Windows 터미널에서는 쓸 수 없다';
 const TARGET_HELP = '@N (card id), @this, @parent, or a name (registered agent, else tmux session name)';
+const TARGET_OR_PLUGIN_HELP = `${TARGET_HELP}, or a plugin card's tab id (plugin:…)`;
 
 // llm [--system <글>] [--messages] [prompt…] (와이어 v55, ticket superlite-only-viewer, 사용자 결정 2026-11-16) — 설정의 AI Model 에 묻고 답의 글을
 // stdout 으로. 질문은 인자와 표준 입력을 이어 붙인 것 (`sl llm --system "번역해" < a.md`, `cat a.md | sl llm "요약해"`). 표준 입력은
@@ -635,7 +636,7 @@ registerVerb({
   name: 'card.close',
   help: 'Ask cards to close (marks the card name; the user confirms when visiting the card)',
   args: [
-    { name: 'target', kind: 'positional', variadic: true, help: `${TARGET_HELP}, or a plugin card's tab id (plugin:…)` },
+    { name: 'target', kind: 'positional', variadic: true, help: TARGET_OR_PLUGIN_HELP },
     { name: 'cwd', kind: 'option', value: 'dir', help: 'instead of targets: every card of this workspace sitting in that (deleted) folder' },
   ],
   async run(a, v) {
@@ -709,26 +710,28 @@ registerVerb({
  * 다른 그룹이면 이동), `superlite ungroup <대상…>` 은 그룹에서 뺀다. 그룹은 별도 객체가 아니라 카드의 tmux 세션 환경변수에
  * 남는 이름 — 마지막 카드가 빠지면 그룹도 사라진다. 카드 목록·사이드바가 같은 이름끼리 헤더 아래 모아 보인다. 부모·자식
  * 관계는 없다 (사용자 결정 2026-09-15). 최상위 동사인 이유: 그룹은 카드 하나의 속성이 아니라 여러 카드를 아우르는 단위이고
- * 이후 동사(orchestrate 등)도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 resolveCard
+ * 이후 동사(orchestrate 등)도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 seatCard (플러그인 card 포함)
  */
 async function groupCards(v: VerbCtx, spec: string | null, targets: string[]): Promise<string> {
   const be = v.ctx.backend;
   if (!be.listTerminals || !be.listAgents || !be.groupTerminal) throw new Error('이 세션의 백엔드는 카드 그룹을 지원하지 않는다');
-  const ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
+  const cards = await Promise.all(targets.map((t) => seatCard(v, t)));
   // 그룹은 경로다 (와이어 v62) — `.`·`..` 로 시작하면 요청한 card 의 그룹 기준. ungroup(spec null)은 대상마다 한 단계 위 그룹으로
   const relative = spec !== null && /^\.\.?(\/|$)/.test(spec);
   if (relative && v.tmux === null) throw new Error(`"${spec}": 상대 그룹은 card 안에서만 쓸 수 있다`);
-  const fixed = spec === null ? null : resolveGroup(spec, relative ? await groupOfCard(v, v.tmux!) : null);
+  const fixed = spec === null ? null : resolveGroup(spec, relative ? await groupOfCard(v, (await serviceCard(v, v.tmux!)) ?? v.tmux!) : null);
   const out: string[] = [];
-  for (const id of ids) {
+  for (const { id, as } of cards) {
     const group = spec === null ? parentGroup(await groupOfCard(v, id)) : fixed;
     await v.ctx.terminals.groupListed(id, group);
-    out.push(group === null ? `ungrouped ${pubId(id)}` : `grouped ${pubId(id)} → ${group}`);
+    out.push(group === null ? `ungrouped ${as}` : `grouped ${as} → ${group}`);
   }
   return out.join('\n');
 }
-/** card 의 지금 그룹 — 그 세션 한 장만 읽는다 (보관소가 tmux 세션 환경에 거울로 적는다) */
+/** card 의 지금 그룹 — 터미널은 그 세션 한 장만 읽는다 (보관소가 tmux 세션 환경에 거울로 적는다). 플러그인 card 는 tmux 세션이 없어 보관소 거울의 값 */
 async function groupOfCard(v: VerbCtx, id: string): Promise<string | null> {
+  const stored = v.ctx.decks.store.cards.get(id);
+  if (stored?.kind === 'plugin') return stored.group;
   const be = v.ctx.backend;
   return be.terminalInfo ? (await be.terminalInfo(id)).group : null;
 }
@@ -738,7 +741,7 @@ registerVerb({
   help: 'Put cards into a group of this deck (created if missing; a/b nests b in a; . and .. are relative to this card\'s group)',
   args: [
     { name: 'group', kind: 'positional', required: true },
-    { name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP },
+    { name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_OR_PLUGIN_HELP },
   ],
   run: (a, v) => groupCards(v, a.group as string, a.target as string[]),
 });
@@ -746,7 +749,7 @@ registerVerb({
 registerVerb({
   name: 'ungroup',
   help: 'Take cards out of their group (one level up)',
-  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
+  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_OR_PLUGIN_HELP }],
   run: (a, v) => groupCards(v, null, a.target as string[]),
 });
 
@@ -755,27 +758,27 @@ registerVerb({
  * 묶음은 만들거나 해제하는 객체가 아니다: 아래 card 가 있는 card 가 card 목록에서 자기를 맨 위로 한 묶음으로 그려질 뿐이고, 아래 card 가
  * 다 빠지면 보이지 않는다. 값은 보관소 card 의 owner. 아래 card 는 주인과 같은 그룹이 되고(주인의 그룹을 바꾸면 따라간다), 주인이 닫히면
  * 한 단계 위로 풀린다. unnest 는 한 단계 위(주인의 주인, 없으면 묶음 밖)로. 새 card 를 처음부터 아래에 만드는 것은 card new --child.
- * 그룹·고정과 같은 이유로 최상위 동사다. 대상 해석은 resolveCard (터미널 카드)
+ * 그룹·고정과 같은 이유로 최상위 동사다. 대상 해석은 seatCard (플러그인 card 포함)
  */
 async function nestCards(v: VerbCtx, owner: string | null, targets: string[]): Promise<string> {
   const be = v.ctx.backend;
   const { decks } = v.ctx;
   if (!be.listTerminals || !be.listAgents || !v.ctx.terminals.storeOn()) throw new Error('이 세션의 백엔드는 카드 묶음을 지원하지 않는다');
-  const top = owner === null ? null : await resolveCard(v, owner);
-  const ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
+  const top = owner === null ? null : await seatCard(v, owner);
+  const cards = await Promise.all(targets.map((t) => seatCard(v, t)));
   const out: string[] = [];
-  for (const id of ids) {
+  for (const { id, as } of cards) {
     const card = decks.store.cards.get(id);
-    if (!card) throw new Error(`보관소에 없는 card: ${pubId(id)}`);
+    if (!card) throw new Error(`보관소에 없는 card: ${as}`);
     if (top !== null) {
-      if (decks.store.cards.get(top)?.deck !== card.deck) throw new Error(`${pubId(id)} 와 ${pubId(top)} 는 같은 덱에 있어야 한다`);
-      await decks.setOwner(id, top);
-      out.push(`nested ${pubId(id)} under ${pubId(top)}`);
+      if (decks.store.cards.get(top.id)?.deck !== card.deck) throw new Error(`${as} 와 ${top.as} 는 같은 덱에 있어야 한다`);
+      await decks.setOwner(id, top.id);
+      out.push(`nested ${as} under ${top.as}`);
     } else if (!card.owner) {
-      out.push(`not nested ${pubId(id)}`);
+      out.push(`not nested ${as}`);
     } else {
       await decks.setOwner(id, decks.store.cards.get(card.owner)?.owner ?? null);
-      out.push(`unnested ${pubId(id)}`);
+      out.push(`unnested ${as}`);
     }
   }
   return out.join('\n');
@@ -785,8 +788,8 @@ registerVerb({
   name: 'nest',
   help: 'Nest cards under an owner card (shown as one bundle with the owner on top)',
   args: [
-    { name: 'owner', kind: 'positional', required: true, help: TARGET_HELP },
-    { name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP },
+    { name: 'owner', kind: 'positional', required: true, help: TARGET_OR_PLUGIN_HELP },
+    { name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_OR_PLUGIN_HELP },
   ],
   run: (a, v) => nestCards(v, a.owner as string, a.target as string[]),
 });
@@ -794,34 +797,34 @@ registerVerb({
 registerVerb({
   name: 'unnest',
   help: 'Take cards out from under their owner card (one level up)',
-  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
+  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_OR_PLUGIN_HELP }],
   run: (a, v) => nestCards(v, null, a.target as string[]),
 });
 
 /**
  * 카드 고정 동사 pin·unpin (ticket card-group-demo-review, 사용자 결정 2026-11-23, 와이어 v59) — 고정된 카드는 자기 그룹(그룹이 없으면 그룹 밖
  * 구역)의 맨 위에 모이고 카드 목록에서 끌어 그 구역을 벗어나지 못한다. 값은 보관소 card 의 pinned 라 재접속·다른 창에서도 같다.
- * 그룹과 같은 이유로 최상위 동사다. 대상 해석은 resolveCard (터미널 카드)
+ * 그룹과 같은 이유로 최상위 동사다. 대상 해석은 seatCard (플러그인 card 포함)
  */
 async function pinCards(v: VerbCtx, on: boolean, targets: string[]): Promise<string> {
   const be = v.ctx.backend;
   if (!be.listTerminals || !be.listAgents) throw new Error('이 세션의 백엔드는 카드 고정을 지원하지 않는다');
-  const ids = await Promise.all(targets.map((t) => resolveCard(v, t)));
-  for (const id of ids) await v.ctx.decks.setPinned(id, on);
-  return ids.map((id) => `${on ? 'pinned' : 'unpinned'} ${pubId(id)}`).join('\n');
+  const cards = await Promise.all(targets.map((t) => seatCard(v, t)));
+  for (const { id } of cards) await v.ctx.decks.setPinned(id, on);
+  return cards.map(({ as }) => `${on ? 'pinned' : 'unpinned'} ${as}`).join('\n');
 }
 
 registerVerb({
   name: 'pin',
   help: 'Pin cards to the top of their group',
-  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
+  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_OR_PLUGIN_HELP }],
   run: (a, v) => pinCards(v, true, a.target as string[]),
 });
 
 registerVerb({
   name: 'unpin',
   help: 'Unpin cards',
-  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_HELP }],
+  args: [{ name: 'target', kind: 'positional', variadic: true, required: true, help: TARGET_OR_PLUGIN_HELP }],
   run: (a, v) => pinCards(v, false, a.target as string[]),
 });
 
@@ -883,6 +886,27 @@ async function resolveCard(v: VerbCtx, ref: string): Promise<string> {
   if (byName.length === 1) return byName[0].id;
   if (byName.length === 0) throw new Error(`없는 카드: ${ref}`);
   throw new Error(`모호한 이름 ${ref}: ${byName.map((t) => pubId(t.id)).join(', ')} — @id 로 지목한다`);
+}
+
+/** 자리 동사(group·nest·pin)의 대상 — 보관소 card 의 id 와 출력에 적을 지칭 (ticket sl-card-verbs-plugin-card). 터미널 card 는 resolveCard
+ *  그대로. 플러그인 card 는 `plugin:…` 탭 id(card close 와 같은 지목), 또는 그 card 가 연 서비스의 tmux 세션 `@N`·`@this` — card 안의
+ *  셸이 ping·whoami 로 받는 id 인데, 서비스 세션은 터미널 목록에 없어 resolveCard 가 찾지 못한다 */
+async function seatCard(v: VerbCtx, ref: string): Promise<{ id: string; as: string }> {
+  if (ref.startsWith('plugin:')) {
+    const hit = storedPluginCard(v.ctx, ref);
+    if (!hit) throw new Error(`없는 카드: ${ref}`);
+    return { id: hit.id, as: ref };
+  }
+  const tmux = await refId(v, ref);
+  const card = tmux === null ? null : await serviceCard(v, tmux);
+  if (card !== null) return { id: card, as: pubId(tmux!) };
+  const id = await resolveCard(v, tmux === null ? ref : pubId(tmux));
+  return { id, as: pubId(id) };
+}
+/** 그 tmux 세션이 플러그인 card 가 연 서비스의 것이면 그 card 의 보관소 id — 아니면 null */
+async function serviceCard(v: VerbCtx, tmux: string): Promise<string | null> {
+  const svc = (await v.ctx.backend.serviceList?.())?.find((s) => s.id === tmux);
+  return svc?.owner != null && v.ctx.decks.store.cards.has(svc.owner) ? svc.owner : null;
 }
 
 /** wtree post-destroy 훅의 on_dead_path 와 같은 규칙 — 그 경로 자체·하위, 삭제된 cwd 의 ' (deleted)' 접미 */

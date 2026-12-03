@@ -4,15 +4,16 @@
  * 본 창 안에 겹쳐 그린다. 끌어서 옮기고, 우클릭 메뉴의 "숨기기" 로 감추고, 'View: Show Notification Window' 로 다시 띄운다.
  * 자리는 앱의 알림 창처럼 가까운 모서리를 고정한다 — 화면 오른쪽 절반이면 오른쪽 끝, 아래쪽 절반이면 아래 끝이 그대로이고 상자가 반대쪽으로 자란다.
  * 가장자리를 끌어 크기를 바꾸고 우클릭 메뉴로 형태(한 줄·두 줄)·글자 크기를 고른다 (ticket notify-box-per-monitor-layouts).
+ * 같은 것을 설정 탭 Notifications 에서도 고친다 — 지금 상자를 model 의 notifyBox 에 적고, 거기서 고친 것을 patch 로 받는다.
  * 자리와 크기·형태는 기억하지 않는다(새로고침하면 오른쪽 아래의 처음 모양). 앱에서는 그리지 않는다
  */
 import { onBeforeUnmount, onMounted, reactive, ref } from 'vue';
 import { tauri } from '../model/tauri';
-import { attachNotifyOverlay, notifyOverlay, runNotifyGo } from '../model/notifyWindow';
+import { attachNotifyOverlay, notifyBox, notifyOverlay, runNotifyGo } from '../model/notifyWindow';
 import { setNotifySetting } from '../model/notifyFeed';
 import { openContextMenu } from '../model/workbench';
 import { mountNotifyBox, type NotifyBox, type NotifyEdge } from '../notify/box';
-import { DEFAULT_LAYOUT, NOTIFY_FONTS, NOTIFY_MIN_HEIGHT, NOTIFY_MIN_WIDTH, type NotifyLayout } from '../notify/shared';
+import { DEFAULT_LAYOUT, NOTIFY_FONTS, NOTIFY_MIN_HEIGHT, NOTIFY_MIN_WIDTH, type NotifyLayout, type NotifyLayoutPatch } from '../notify/shared';
 
 const enabled = !tauri;
 const el = ref<HTMLElement | null>(null);
@@ -25,9 +26,26 @@ let box: NotifyBox | null = null;
 function setLayout(patch: Partial<NotifyLayout>): void {
   layout = { ...layout, ...patch };
   box?.layout(layout);
+  publish();
+}
+/** 지금 상자를 설정 탭에 — 내용에 맞춘 높이는 잰 값이다(숨긴 동안은 잴 수 없어 마지막 값을 둔다) */
+function publish(): void {
+  const h = layout.height ?? (Math.round(el.value?.getBoundingClientRect().height ?? 0) || notifyBox.layout?.height || NOTIFY_MIN_HEIGHT);
+  notifyBox.layout = { fit: layout.height === null, form: layout.form, font: layout.font, width: layout.width, height: h, monitor: '', separate: false };
+}
+/** 설정 탭에서 고친 것 — 창 안으로 맞춘다. 고정 모서리가 제자리에 남는다 */
+function patchLayout(p: NotifyLayoutPatch): void {
+  const next: Partial<NotifyLayout> = {};
+  if (p.form) next.form = p.form;
+  if (p.font !== undefined) next.font = p.font;
+  if (p.width !== undefined) next.width = clamp(p.width, NOTIFY_MIN_WIDTH, innerWidth);
+  if (p.height !== undefined) next.height = clamp(p.height, NOTIFY_MIN_HEIGHT, innerHeight);
+  else if (p.fit !== undefined) next.height = p.fit ? null : notifyBox.layout?.height ?? NOTIFY_MIN_HEIGHT;
+  setLayout(next);
 }
 /** 크기를 바꾸는 중 — 잡은 가장자리, 누른 자리, 그때의 상자 사각형 */
 let rs: { edge: NotifyEdge; x: number; y: number; r: DOMRect } | null = null;
+let sizeWatch: ResizeObserver | null = null;
 
 function placeX(left: number): void {
   at.h = 'left';
@@ -117,9 +135,16 @@ onMounted(() => {
       },
     },
   });
-  attachNotifyOverlay(box);
+  attachNotifyOverlay(box, patchLayout);
+  // 내용에 맞춘 높이는 알림이 오고 갈 때 바뀐다
+  sizeWatch = new ResizeObserver(publish);
+  sizeWatch.observe(el.value);
+  publish();
 });
-onBeforeUnmount(() => attachNotifyOverlay(null));
+onBeforeUnmount(() => {
+  sizeWatch?.disconnect();
+  attachNotifyOverlay(null);
+});
 </script>
 
 <template>

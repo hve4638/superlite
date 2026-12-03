@@ -139,14 +139,22 @@ export const DROP_EVENT = 'notify-window-drop';
 export const LOOK_EVENT = 'notify-window-look';
 export const READY_EVENT = 'notify-window-ready';
 export const CLEAR_EVENT = 'notify-window-clear';
-/** 앱(Rust)이 알림 창 페이지에 — 상자가 놓인 모니터의 형태·글자 크기·내용에 맞춤 여부(NotifyWindowLayout). 크기는 창 크기가 곧 상자 크기다 */
+/** 앱(Rust)이 모든 창에 — 지금 상자(NotifyWindowLayout). 알림 창 페이지는 형태를 따르고, 본 창은 설정 탭 Notifications 에 보여 준다 */
 export const LAYOUT_EVENT = 'notify-window-layout';
-/** LAYOUT_EVENT·notify_window_layout 의 내용 — fit 이면 높이를 내용에 맞춘다 */
+/** LAYOUT_EVENT·notify_window_layout 의 내용 — 앱에서는 상자가 놓인 모니터의 것이다. fit 이면 높이를 내용에 맞춘다. 알림 창 페이지는
+ *  fit·form·font 만 쓴다(크기는 창 크기가 곧 상자 크기다). width·height 는 지금 크기(CSS px), monitor 는 그 모니터의 키(웹은 빈 문자열),
+ *  separate 는 지금 모니터 조합을 따로 기억하는지 */
 export interface NotifyWindowLayout {
   fit: boolean;
   form: NotifyForm;
   font: number;
+  width: number;
+  height: number;
+  monitor: string;
+  separate: boolean;
 }
+/** 설정 탭에서 고치는 것 — 있는 항목만 바꾼다. 높이를 주면 그 크기로 정해진다(fit 이 꺼진다). app notify_win 의 LayoutPatch */
+export type NotifyLayoutPatch = Partial<Pick<NotifyWindowLayout, 'fit' | 'form' | 'font' | 'width' | 'height' | 'separate'>>;
 /** 앱 알림 창의 우클릭 "숨기기" — 앱(Rust)이 본 창마다 보내고, 본 창은 "Show the notification box" 설정을 끈다 (ticket notify-box-taskbar-hide-sync) */
 export const HIDDEN_EVENT = 'notify-window-hidden';
 

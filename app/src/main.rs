@@ -3055,6 +3055,7 @@ fn main() {
             notify_win::notify_window_drag_end,
             notify_win::notify_window_fit,
             notify_win::notify_window_layout,
+            notify_win::notify_window_set,
             notify_win::notify_window_resize_start,
             notify_win::notify_window_resize_move,
             notify_win::notify_window_resize_end,

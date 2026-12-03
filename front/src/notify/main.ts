@@ -44,7 +44,7 @@ const box = mountNotifyBox(root, {
 });
 
 // 상자 크기 = 창 크기. 창 크기가 바뀌면(가장자리 끌기·다른 모니터) 다시 맞춘다
-let win: NotifyWindowLayout = { fit: true, form: 'line', font: 0 };
+let win: Pick<NotifyWindowLayout, 'fit' | 'form' | 'font'> = { fit: true, form: 'line', font: 0 };
 function applyLayout(): void {
   // 아직 그려지기 전의 0 크기 창에 맞추지 않는다
   if (innerWidth < 16) return;

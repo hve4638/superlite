@@ -1,31 +1,35 @@
-// Seti 아이콘 최소 매핑 — vs-seti-icon-theme.json 에서 발췌한, 탐색기·퀵인풋이 실제로 쓰는 유일한 표 (확장자 7개).
-// 문자 코드는 seti.woff 의 PUA 코드포인트다.
+// Seti 파일 아이콘 — VS Code 와 같은 순서로 찾는다. 표는 fileicons.seti.ts (생성물).
+// 테마가 직접 정한 이름 → 겹친 확장자를 긴 것부터 (a.test.ts 면 test.ts, ts) → 언어 감지(이름 → 패턴 → 확장자).
+import { DEFS, DEFAULT, NAMES, EXTS, LANG_NAMES, LANG_PATTERNS, LANG_EXTS } from './fileicons.seti.ts';
 
 interface IconDef {
   char: string;
   color: string;
 }
 
-const DEFAULT_ICON: IconDef = { char: '', color: '#d4d7d6' };
+// WHY: 표가 일반 객체라 constructor 같은 파일 이름이 Object.prototype 에 걸리지 않게 자기 키만 본다.
+function at(table: Record<string, number>, key: string): number | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
 
-const BY_NAME: Record<string, IconDef> = {
-  'readme.md': { char: '', color: '#519aba' },
-  '.gitignore': { char: '', color: '#41535b' },
-};
-
-const BY_EXT: Record<string, IconDef> = {
-  ts: { char: '', color: '#519aba' },
-  js: { char: '', color: '#cbcb41' },
-  json: { char: '', color: '#cbcb41' },
-  md: { char: '', color: '#519aba' },
-  sh: { char: '', color: '#8dc149' },
-  html: { char: '', color: '#519aba' },
-  css: { char: '', color: '#519aba' },
-};
+function byExt(table: Record<string, number>, lower: string): number | undefined {
+  for (let dot = lower.indexOf('.'); dot >= 0; dot = lower.indexOf('.', dot + 1)) {
+    const hit = at(table, lower.slice(dot + 1));
+    if (hit !== undefined) return hit;
+  }
+  return undefined;
+}
 
 export function fileIcon(name: string): IconDef {
   const lower = name.toLowerCase();
-  if (BY_NAME[lower]) return BY_NAME[lower];
-  const ext = lower.slice(lower.lastIndexOf('.') + 1);
-  return BY_EXT[ext] ?? DEFAULT_ICON;
+  const [char, color] =
+    DEFS[
+      at(NAMES, lower) ??
+        byExt(EXTS, lower) ??
+        at(LANG_NAMES, lower) ??
+        LANG_PATTERNS.find(([re]) => re.test(lower))?.[1] ??
+        byExt(LANG_EXTS, lower) ??
+        DEFAULT
+    ];
+  return { char, color };
 }

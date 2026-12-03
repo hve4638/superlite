@@ -77,8 +77,9 @@
 @keyframes nw-ripple { from { box-shadow: 0 0 0 0 color-mix(in srgb, var(--k) 80%, transparent); } to { box-shadow: 0 0 0 calc(var(--fx-size, 7) * 1px) transparent; } }
 
 /* 알림이 없을 때 W1 — 폭 그대로, 높이 한 줄(32px), 가운데에 회색조·밝기 60%·진하기 30% 로고. 배경 무늬라 마우스에 반응하지 않는다.
-   높이가 정해진 상자는 그 크기 그대로이고 로고를 한가운데에 크게 둔다 */
+   높이가 정해진 상자는 그 크기 그대로이고 로고를 한가운데에 크게 둔다. 로고 크기는 글자 크기만 따른다(사용자 지시 2026-12-03) — 상자 높이를
+   따르면 글자 크기를 바꿔도 로고가 그대로다. 상자가 그보다 낮으면 상자 안으로 줄인다 */
 .nw.empty { display: flex; justify-content: center; padding: .417em; }
 .nw.empty svg { display: block; width: 1.667em; height: 1.667em; filter: grayscale(1) brightness(.6); opacity: .3; pointer-events: none; }
 .nw.fixed.empty { align-items: center; }
-.nw.fixed.empty svg { width: auto; height: min(38%, 9em); min-height: 1.667em; }
+.nw.fixed.empty svg { width: auto; height: 4em; max-height: 100%; }

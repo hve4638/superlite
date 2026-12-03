@@ -1,13 +1,16 @@
 <script setup lang="ts">
 // 설정 탭의 Notifications 분류 (ticket notify-box-options-design, 사용자 결정 2026-11-22·23) — 알림 상자·소리·작업 표시줄 깜빡임과
 // 거르기(Silent·Hide), 상자 관리, 모양. 디자인 원본은 ws docs/design/notify-settings-page.html(후보 A)·notify-box-colors.html.
-// 값은 바꾸는 즉시 settings.json 에 남는다 (setNotifySetting)
+// 값은 바꾸는 즉시 settings.json 에 남는다 (setNotifySetting). Size and layout 만은 설정이 아니라 지금 상자의 것이다 — 우클릭 메뉴·가장자리
+// 끌기와 같은 것을 여기서도 고친다(setNotifyLayout, 사용자 지시 2026-12-03). 앱은 상자가 놓인 모니터의 기록이 바뀐다
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { notifyLook, setNotifySetting } from '../../model/notifyFeed';
+import { notifyBox, setNotifyLayout } from '../../model/notifyWindow';
 import { DEFAULTS, settings, type NotifyColorMode, type NotifyThreshold, type Settings } from '../../model/settings';
 import { inApp } from '../../model/window';
 import {
-  BOX_EFFECTS, dotHex, EFFECT_PARAMS, NOTIFY_COLORS, ROW_EFFECTS, type BoxEffect, type DotColor, type EffectId, type EffectParam, type RowEffect,
+  BOX_EFFECTS, dotHex, EFFECT_PARAMS, NOTIFY_COLORS, NOTIFY_FONTS, NOTIFY_MIN_HEIGHT, NOTIFY_MIN_WIDTH, ROW_EFFECTS,
+  type BoxEffect, type DotColor, type EffectId, type EffectParam, type NotifyForm, type RowEffect,
 } from '../../notify/shared';
 import { mountNotifyBox, type NotifyBox } from '../../notify/box';
 import { NOTIFY_SOUND_LABEL, NOTIFY_SOUNDS, playNotifySound, type NotifySound } from '../../notify/sound';
@@ -17,6 +20,7 @@ type Section = 'silent' | 'hide';
 const DISMISS: [number, string][] = [[0, 'When the card is viewed'], [30, 'After 30 s'], [60, 'After 1 min'], [300, 'After 5 min'], [900, 'After 15 min']];
 const KEEP = [50, 200, 1000];
 const DENSITY: [NW['density'], string][] = [['compact', 'Compact'], ['normal', 'Normal'], ['roomy', 'Roomy']];
+const FORMS: [NotifyForm, string][] = [['line', 'One line'], ['twoLine', 'Two lines']];
 const COLORS: DotColor[] = [...NOTIFY_COLORS, 'none'];
 /** 슬라이더 칸 — 왼쪽 끝이 off, 칸을 오를수록 더 높은 우선순위까지 걸린다 */
 const STOPS: NotifyThreshold[] = ['off', 'idle', 'low', 'default', 'high'];
@@ -135,6 +139,16 @@ onMounted(() => {
   playArrival();
 });
 watch(notifyLook, (l) => preview?.look(l), { deep: true });
+
+// ---- 크기·형태·글자 크기 — 지금 상자의 것(상자가 아직 없으면 null 이라 고칠 수 없다)
+
+const box = computed(() => notifyBox.layout);
+/** 폭·높이 — 입력을 마치면(Enter·포커스 이동) 보낸다. 범위 밖의 값은 상자 쪽이 맞추고 맞춘 값이 돌아온다 */
+function setSize(key: 'width' | 'height', e: Event): void {
+  const v = Math.round(Number(val(e)));
+  if (v > 0) setNotifyLayout({ [key]: v });
+  else (e.target as HTMLInputElement).value = String(box.value?.[key] ?? '');
+}
 
 // ---- 소리 — 고르면, 음량은 놓으면 한 번 들려준다
 
@@ -333,16 +347,60 @@ function setVolume(e: Event, save: boolean): void {
         <span class="reset small" :class="{ hidden: nw.opacity === DEFAULTS.notifyWindow.opacity }" title="Reset to default" @click.prevent="setNotifySetting('opacity', DEFAULTS.notifyWindow.opacity)"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"><path d="M3.2 6.2A5 5 0 1 1 3.4 10.4" /><path d="M2.6 3.2v3.2h3.2" /></svg></span>
         <span class="hint">Background only; text stays solid</span>
       </label>
-      <div class="opt">
-        <span class="lab">Size</span>
-        <span class="hint">Drag the edges of the box to resize it. Right-click the box for one or two lines and text size.{{ inApp ? ' Remembered per monitor.' : '' }}</span>
-      </div>
       <label class="opt">
         <span class="lab">Density</span>
         <select class="select" :value="nw.density" @change="setNotifySetting('density', val($event) as NW['density'])">
           <option v-for="[v, l] in DENSITY" :key="v" :value="v">{{ l }}</option>
         </select>
       </label>
+    </section>
+
+    <section>
+      <h2>Size and layout</h2>
+      <p class="desc">
+        <template v-if="inApp">Remembered per monitor. These are for the monitor the box is on now<template v-if="box?.monitor"> ({{ box.monitor }})</template>; move the box to another monitor to set that one.</template>
+        <template v-else>Not remembered in the browser: these reset when the page reloads.</template>
+        You can also drag the edges of the box, or right-click it.
+      </p>
+      <p v-if="!box" class="desc">Show the notification box to change these.</p>
+      <div :class="{ dim: !box }">
+        <label class="opt">
+          <span class="lab">Layout</span>
+          <select class="select" :disabled="!box" :value="box?.form" @change="setNotifyLayout({ form: val($event) as NotifyForm })">
+            <option v-for="[v, l] in FORMS" :key="v" :value="v">{{ l }}</option>
+          </select>
+          <span class="hint">Two lines puts the card name and elapsed time under the message</span>
+        </label>
+        <label class="opt">
+          <span class="lab">Text size</span>
+          <select class="select" :disabled="!box" :value="box?.font" @change="setNotifyLayout({ font: Number(val($event)) })">
+            <option :value="0">Follow the width</option>
+            <option v-for="f in NOTIFY_FONTS" :key="f" :value="f">{{ f }} px</option>
+          </select>
+          <span class="hint">Rows, dots and spacing scale with the text</span>
+        </label>
+        <label class="opt">
+          <span class="lab">Width</span>
+          <input class="numin" type="number" :min="NOTIFY_MIN_WIDTH" step="10" :disabled="!box" :value="box?.width" @change="setSize('width', $event)">
+          <span class="hint">px</span>
+        </label>
+        <div class="opt">
+          <span class="lab">Height</span>
+          <select class="select short" :disabled="!box" :value="box?.fit ? 'fit' : 'fixed'" @change="setNotifyLayout({ fit: val($event) === 'fit' })">
+            <option value="fit">Fit content</option>
+            <option value="fixed">Fixed</option>
+          </select>
+          <template v-if="box && !box.fit">
+            <input class="numin" type="number" :min="NOTIFY_MIN_HEIGHT" step="10" :value="box.height" @change="setSize('height', $event)">
+            <span class="hint">px. The box keeps this size even when empty</span>
+          </template>
+          <span v-else class="hint">Grows and shrinks with the notifications</span>
+        </div>
+        <label v-if="inApp" class="chk" title="For a monitor that plays a different role in another combination of monitors, such as a side display at work that is the main display elsewhere">
+          <input type="checkbox" :disabled="!box" :checked="box?.separate ?? false" @change="setNotifyLayout({ separate: checked($event) })">
+          Remember separately for this combination of monitors
+        </label>
+      </div>
     </section>
   </div>
 </template>
@@ -408,6 +466,21 @@ h2 {
 }
 .select.short {
   width: 120px;
+}
+.numin {
+  font: inherit;
+  width: 80px;
+  height: 26px;
+  box-sizing: border-box;
+  padding: 0 6px;
+  border: 1px solid var(--vscode-input-border);
+  border-radius: 2px;
+  background: var(--vscode-input-background);
+  color: var(--vscode-input-foreground);
+  outline: none;
+}
+.numin:focus {
+  border-color: var(--vscode-focusBorder);
 }
 /* 빛 효과 — 왼쪽 설정, 오른쪽 미리보기 (배치 A, 사용자 결정 2026-11-23) */
 .fx-wrap {

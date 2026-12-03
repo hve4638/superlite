@@ -17,7 +17,7 @@ import { requestDownload } from './downloads'
 import { ensureWebAuth } from './auth'
 import { SessionCtx } from './session'
 import { dispatch, registerVerb, VerbCtx } from './verbs'
-import { requestPluginCardClose } from './pluginViews'
+import { requestPluginCardClose, storedPluginCard } from './pluginViews'
 
 import { boot } from './boot'
 import { tauri } from './tauri'
@@ -46,16 +46,16 @@ fn cardBackend(v) -> backend {
   role: 카드 제어 동사 card.new|read|send|close 의 백엔드 확인 (ticket superlite-card-control, 와이어 v25). 카드 식별자는 tmux 세션 id `$N`(등록부와 같은 단위 — 바깥 표기는 `@N`, pubId·refId), 대상은 늘 명시 — "활성 터미널" 암묵 대상 없음 (사용자 결정 2026-09-13). new [--cwd] [--name] [--role] [--lane] [--group] [-- <command...>]: 요청자 터미널(tmux)이 앉은 탭(terminals.hostTabFor)의 카드로 createTerminal({host}, {cwd — 없으면 요청자 셸 cwd}), 보던 카드를 되돌려 뒤에서 만들고(옛 훅의 -d), ready 로 세션 id 를 받아 --name 이면 (checkName 뒤) renameListed, registerAgent(parent=요청자, lane 은 요청자 등록 상속, role 기본 worker), `--` 뒤 인자를 shellQuote 로 인용해 sendTerminal 한 줄 + Enter (옛 post-create 훅의 send-keys 와 같다). 출력 `@N`. read <target> [--lines N]: captureTerminal. send <target> [--no-enter] [-- <text...>]: 글자 그대로 + Enter. close <target...> | close --cwd <dir>: 즉시 종료가 아니라 terminals.requestClose(이름 꾸밈 + 방문 시 닫기/유지 확인). plugin: 로 시작하는 대상은 플러그인 탭·카드 id(그 뷰의 ctx.tabId — 플러그인이 api.verbs.run('card.close', [ctx.tabId]) 로 자기 카드에 건다)라 pluginViews.requestPluginCardClose 로 — 터미널 백엔드가 없어도 된다 (ticket plugin-card-open-after-close) — --cwd 는 이 워크스페이스 listTerminals 의 cwd 가 그 폴더(사라진 워크트리, ' (deleted)' 접미 포함)에 앉은 카드 전부 (post-destroy 훅용, 옛 훅의 on_dead_path 규칙). new 의 그룹은 --group <이름>, 없으면 요청자의 그룹(terminalInfo 로 그 자리에서 읽어 — 직전 `superlite group` 반영)을 물려받아 (요청자가 탭에 앉지 못해 카드가 아니면 덱이 없어 그룹도 없다 — --group 을 줬으면 에러) terminals.groupListed (lane 상속과 같은 감각 — 오케스트레이터가 그룹 안에서 워커를 만들면 그 워커도 같은 그룹, 사용자 결정 2026-09-18, ticket card-hierarchy). 대상 해석은 resolveCard (`@N`·`@this`·`@parent` 또는 이름 — 옛 `$id`·맨 숫자·`name:` 은 2026-09-24 폐기). ping(최상위, 사용자 결정 2026-09-24): 연결 확인 동사 — 프론트까지 닿으면 자기 카드의 `@id 이름` 한 줄(terminalInfo, tmux 없으면 'connected' 문구)로 0, 못 닿으면 심이 exit 3. 훅·스크립트의 "superlite 안인가" 판정용 (`superlite ping >/dev/null 2>&1`). whoami(최상위, ticket card-hierarchy, 사용자 결정 2026-09-19): 요청자의 tmux 세션을 terminalInfo 로 그 한 장만 읽어(와이어 v28 — 목록 전체를 훑던 종전 방식은 세션 수만큼 프로세스를 띄워 1초대가 걸렸다, 2026-09-21) 카드 사실과 등록 정보를 JSON 한 줄로 {id(@N), name, group?, deck(덱 id @N, 늘 있다 — 와이어 v29), deckName?, cwd, root, agent?, role?, lane?, parent?(@N)} — 없는 값은 키를 내지 않는다, jq 등으로 파이프를 잇기 위함. `agent whoami`(등록부 한 줄)와 별개 — 그룹은 등록부가 아니라 세션 환경에 산다. 미등록 카드도 답을 받는다
 }
 fn groupCards(v, group?, targets) -> lines {
-  role: 카드 그룹 동사 group·ungroup 의 본체 (ticket card-hierarchy, 와이어 v28) — 그룹은 한 덱(탭 하나에 붙은 카드 묶음) 안에서만 뜻이 있고 전역이 아니다 (사용자 결정 2026-09-22): 같은 이름을 다른 덱에서 써도 다른 그룹이다. 덱의 어느 카드든 들어간다 — 탭 자리를 맡은 카드도 예외가 아니다 (덱은 일급 객체, 와이어 v29). `superlite group <group> <target...>` 은 대상 카드들을 그 그룹에(없으면 생성, 다른 그룹이면 이동), `superlite ungroup <target...>` 은 뺀다(group null). terminals.groupListed — 그룹은 별도 객체가 아니라 카드의 tmux 세션 환경변수에 남는 이름이라 마지막 카드가 빠지면 사라진다. 카드 목록(CardList)·사이드바(TerminalsView)가 같은 이름끼리 헤더 아래 모아 보인다. 부모·자식 관계는 없다 (사용자 결정 2026-09-15 — 등록부 parent 는 그대로, 표시에 쓰지 않는다). 최상위 동사인 이유: 그룹은 여러 카드를 아우르는 단위이고 이후 동사도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 resolveCard 그룹은 경로다 (와이어 v62, ticket card-group-anonymous-nested) — `a/b` 는 a 안의 b, `.`·`..` 로 시작하면 요청한 card 의 그룹 기준(card 밖에서는 거절). ungroup(spec 없음)은 대상마다 한 단계 위 그룹으로. card.new 의 --group 도 같은 표기이고, --child 는 새 card 를 요청한 card 의 아래에 묶는다 — 자리는 보관소 등록 요청에 함께 실려 등록 뒤의 그룹 지정이 등록을 앞질러 "없는 card" 로 실패하던 것이 없다. whoami 는 주인이 있으면 owner 를 낸다
+  role: 카드 그룹 동사 group·ungroup 의 본체 (ticket card-hierarchy, 와이어 v28) — 그룹은 한 덱(탭 하나에 붙은 카드 묶음) 안에서만 뜻이 있고 전역이 아니다 (사용자 결정 2026-09-22): 같은 이름을 다른 덱에서 써도 다른 그룹이다. 덱의 어느 카드든 들어간다 — 탭 자리를 맡은 카드도 예외가 아니다 (덱은 일급 객체, 와이어 v29). `superlite group <group> <target...>` 은 대상 카드들을 그 그룹에(없으면 생성, 다른 그룹이면 이동), `superlite ungroup <target...>` 은 뺀다(group null). terminals.groupListed — 그룹은 별도 객체가 아니라 카드의 tmux 세션 환경변수에 남는 이름이라 마지막 카드가 빠지면 사라진다. 카드 목록(CardList)·사이드바(TerminalsView)가 같은 이름끼리 헤더 아래 모아 보인다. 부모·자식 관계는 없다 (사용자 결정 2026-09-15 — 등록부 parent 는 그대로, 표시에 쓰지 않는다). 최상위 동사인 이유: 그룹은 여러 카드를 아우르는 단위이고 이후 동사도 터미널 중심이라 card 접두사가 필요 없다 (사용자 결정 2026-09-18). 대상 해석은 seatCard (플러그인 card 포함) 그룹은 경로다 (와이어 v62, ticket card-group-anonymous-nested) — `a/b` 는 a 안의 b, `.`·`..` 로 시작하면 요청한 card 의 그룹 기준(card 밖에서는 거절). ungroup(spec 없음)은 대상마다 한 단계 위 그룹으로. card.new 의 --group 도 같은 표기이고, --child 는 새 card 를 요청한 card 의 아래에 묶는다 — 자리는 보관소 등록 요청에 함께 실려 등록 뒤의 그룹 지정이 등록을 앞질러 "없는 card" 로 실패하던 것이 없다. whoami 는 주인이 있으면 owner 를 낸다
 }
 fn groupOfCard(v, id) -> group? {
-  role: card 의 지금 그룹 — 그 세션 한 장만 읽는다 (보관소가 tmux 세션 환경에 거울로 적는다)
+  role: card 의 지금 그룹 — 터미널은 그 세션 한 장만 읽는다 (보관소가 tmux 세션 환경에 거울로 적는다). 플러그인 card 는 tmux 세션이 없어 보관소 거울의 값
 }
 fn nestCards(v, owner?, targets) -> lines {
-  role: 묶음 동사 nest·unnest 의 본체 (ticket card-group-anonymous-nested, 사용자 결정 2026-11-30, 와이어 v62) — card 를 다른 card(주인)의 아래에 넣고 뺀다. 묶음은 만들거나 해제하는 객체가 아니라 보관소 card 의 owner 다: 아래 card 가 있는 card 가 card 목록에서 자기를 맨 위로 한 묶음으로 그려지고, 아래 card 가 다 빠지면 보이지 않는다. 주인과 대상은 같은 덱이어야 한다. unnest 는 한 단계 위(주인의 주인, 없으면 묶음 밖). 그룹·고정과 같은 이유로 최상위 동사, 대상 해석은 resolveCard
+  role: 묶음 동사 nest·unnest 의 본체 (ticket card-group-anonymous-nested, 사용자 결정 2026-11-30, 와이어 v62) — card 를 다른 card(주인)의 아래에 넣고 뺀다. 묶음은 만들거나 해제하는 객체가 아니라 보관소 card 의 owner 다: 아래 card 가 있는 card 가 card 목록에서 자기를 맨 위로 한 묶음으로 그려지고, 아래 card 가 다 빠지면 보이지 않는다. 주인과 대상은 같은 덱이어야 한다. unnest 는 한 단계 위(주인의 주인, 없으면 묶음 밖). 그룹·고정과 같은 이유로 최상위 동사, 대상 해석은 seatCard (플러그인 card 포함)
 }
 fn pinCards(v, on, targets) -> lines {
-  role: 카드 고정 동사 pin·unpin 의 본체 (ticket card-group-demo-review, 사용자 결정 2026-11-23, 와이어 v59) — 고정된 카드는 자기 그룹(없으면 그룹 밖 구역)의 맨 위에 모이고 카드 목록에서 끌어 그 구역을 벗어나지 못한다. 값은 보관소 card 의 pinned (decks.setPinned). 대상 해석은 resolveCard
+  role: 카드 고정 동사 pin·unpin 의 본체 (ticket card-group-demo-review, 사용자 결정 2026-11-23, 와이어 v59) — 고정된 카드는 자기 그룹(없으면 그룹 밖 구역)의 맨 위에 모이고 카드 목록에서 끌어 그 구역을 벗어나지 못한다. 값은 보관소 card 의 pinned (decks.setPinned). 대상 해석은 seatCard (플러그인 card 포함)
 }
 fn pubId(id) -> ref {
   role: 바깥 식별자 (사용자 결정 2026-09-24) — 내부 tmux 세션 id `$N` 을 셸 밖 표기 `@N` 으로. `$N` 은 셸이 `$154` 를 `$1`+`54` 로 펼쳐 따옴표가 필요했다. 내부 id·와이어·등록부는 `$N` 그대로이고 동사 경계에서만 바꾼다 — 모든 동사 출력(card new 의 id, agent list·whoami 의 `이름 (@id)`, whoami JSON 의 id·parent, group·close 의 결과 줄, 오류 문구)이 이 표기
@@ -68,6 +68,12 @@ fn refId(v, ref) -> tmux_id? {
 }
 fn resolveCard(v, ref) -> tmux_id {
   role: 카드 대상 — refId 가 id 를 주면 listTerminals 로 존재 확인, 아니면 등록 이름(resolveAgent — 모호하면 에러), 그것도 없으면 tmux 세션 이름(서버 전체, 유일할 때만)
+}
+fn seatCard(v, ref) -> seat {
+  role: 자리 동사(group·ungroup·nest·unnest·pin·unpin)의 대상 (ticket sl-card-verbs-plugin-card) — 보관소 card 의 id 와 출력에 적을 지칭. 터미널 card 는 resolveCard 그대로(as 는 `@N`). 플러그인 card 는 새 지목 형식 없이 이미 있는 두 가지로 받는다: `plugin:…` 탭 id(card close 와 같은 지목 — pluginViews.storedPluginCard 로 요청자 세션의 보관소에서 찾아 열린 자리가 없어도 된다, as 는 받은 그대로), 그리고 그 card 가 연 서비스의 tmux 세션 `@N`·`@this`(card 안의 셸이 ping·whoami 로 받는 id — 서비스 세션은 터미널 목록에 없어 resolveCard 는 "없는 카드" 로 거절한다. serviceCard 가 그 card 를 주면 그것, as 는 `@N`. 메인 창 단위·떠 있는 창의 대응과 같다). 보관소 id(`c…`)를 직접 받지는 않는다
+}
+fn serviceCard(v, tmux) -> card_id? {
+  role: 그 tmux 세션이 플러그인 card 가 연 서비스의 것이면 그 card 의 보관소 id — backend.serviceList 에서 그 세션의 owner 가 요청자 세션의 보관소 card 일 때. 아니면 null. groupCards 는 상대 그룹의 기준(요청한 card)도 이것으로 찾는다 — 플러그인 card 안의 셸이 친 `.`·`..` 가 그 card 의 그룹 기준이 되게
 }
 fn onDeadPath(cwd, dead) -> Bool
 fn shellQuote(a) -> quoted {

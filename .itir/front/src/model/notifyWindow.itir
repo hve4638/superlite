@@ -1,13 +1,18 @@
 import { reactive } from '@vue/reactivity'
 import { tauri } from './tauri'
 import { NotifyBox } from '../notify/box'
-import { DEFAULT_LOOK, DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT, NotifyDrop, NotifyItem, NotifyLook } from '../notify/shared'
+import { DEFAULT_LOOK, DROP_EVENT, GO_EVENT, ITEM_EVENT, LAYOUT_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT, NotifyDrop, NotifyItem, NotifyLayoutPatch, NotifyLook, NotifyWindowLayout } from '../notify/shared'
 
 role: 알림 상자의 본 창 쪽 (ticket topmost-notify-window) — 다른 모듈이 항목을 보내는 함수 하나(forwardToNotifyWindow), 상자 띄우기(팔레트 'View: Show Notification Window'), "가기" 를 받아 보낼 때 맡긴 동작을 이 창에서 돌린다. 앱은 항상 위 알림 창(label notify)에 Tauri 이벤트로 보내고, 웹은 따로 창을 띄울 수 없어 같은 상자를 본 창 안 겹침 층(ui/NotifyOverlay)에 그린다. 무엇을 보낼지는 model/notifyFeed 가 정한다 (ticket topmost-notify-window-usage).
 
 export val notifyOverlay
-export fn attachNotifyOverlay(box) {
-  role: 웹 겹침 층이 상자를 그린 뒤 그 상자를 건다 (그 전의 항목은 버린다), 지금 모양을 바로 준다
+// 지금 상자의 크기·형태·글자 크기(NotifyWindowLayout, 상자가 아직 없으면 null) — 설정 탭 Notifications 가 보여 준다 (ticket notify-box-per-monitor-layouts, 사용자 지시 2026-12-03). 앱은 상자가 놓인 모니터의 것을 Rust 가 LAYOUT_EVENT 로 알려 오고, 웹은 겹침 층이 적는다
+export val notifyBox
+export fn attachNotifyOverlay(box, patch) {
+  role: 웹 겹침 층이 상자를 그린 뒤 그 상자를 건다 (그 전의 항목은 버린다), 지금 모양을 바로 준다. patch 는 설정 탭에서 고친 것(setNotifyLayout)을 층이 받는 함수
+}
+export fn setNotifyLayout(p) {
+  role: 상자의 크기·형태·글자 크기를 고친다(있는 항목만) — 우클릭 메뉴·가장자리 끌기와 같은 것. 앱은 notify_window_set(상자가 놓인 모니터의 기록이 바뀐다), 웹은 겹침 층
 }
 export type NotifySend
 export fn forwardToNotifyWindow(send) {
@@ -32,5 +37,5 @@ export fn runNotifyGo(id) {
   role: 가기 — 보낼 때 맡긴 동작을 돌린다 (앱은 GO_EVENT, 웹은 겹침 층이 부른다)
 }
 export fn setupNotifyWindow() {
-  role: 앱에서 이 창 label 로 GO_EVENT 리스너, READY_EVENT 에 지금 모양을 알림 창에 보내는 리스너 등록 — main.ts 부팅 때 한 번
+  role: 앱에서 이 창 label 로 GO_EVENT 리스너, READY_EVENT 에 지금 모양을 알림 창에 보내는 리스너, LAYOUT_EVENT 를 notifyBox 에 적는 리스너 등록(이미 떠 있는 알림 창의 것은 notify_window_layout 으로 묻는다) — main.ts 부팅 때 한 번
 }

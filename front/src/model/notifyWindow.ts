@@ -7,7 +7,8 @@ import { reactive } from '@vue/reactivity';
 import { tauri } from './tauri';
 import type { NotifyBox } from '../notify/box';
 import {
-  DEFAULT_LOOK, DROP_EVENT, GO_EVENT, ITEM_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT, type NotifyDrop, type NotifyItem, type NotifyLook,
+  DEFAULT_LOOK, DROP_EVENT, GO_EVENT, ITEM_EVENT, LAYOUT_EVENT, LOOK_EVENT, NOTIFY_LABEL, READY_EVENT,
+  type NotifyDrop, type NotifyItem, type NotifyLayoutPatch, type NotifyLook, type NotifyWindowLayout,
 } from '../notify/shared';
 
 const actions = new Map<string, () => void>();
@@ -17,11 +18,23 @@ let look: NotifyLook = DEFAULT_LOOK;
 /** 웹의 겹침 층 — shown 은 보이는지. 상자는 층이 그린 뒤 붙는다 (그 전의 항목은 버린다, 앱도 창이 없으면 버린다) */
 export const notifyOverlay = reactive({ shown: false });
 let overlay: NotifyBox | null = null;
+let overlayPatch: ((p: NotifyLayoutPatch) => void) | null = null;
 
-/** 겹침 층이 상자를 그린 뒤 부른다 — 이후 항목은 그 상자로 */
-export function attachNotifyOverlay(box: NotifyBox | null): void {
+/** 지금 상자의 크기·형태·글자 크기 (ticket notify-box-per-monitor-layouts) — 설정 탭 Notifications 가 보여 주고 setNotifyLayout 으로 고친다.
+ *  앱은 상자가 놓인 모니터의 것을 Rust 가 알려 오고(LAYOUT_EVENT), 웹은 겹침 층이 적는다. 상자가 아직 없으면 null */
+export const notifyBox = reactive<{ layout: NotifyWindowLayout | null }>({ layout: null });
+
+/** 겹침 층이 상자를 그린 뒤 부른다 — 이후 항목은 그 상자로. patch 는 설정 탭에서 고친 것을 층이 받는 길 */
+export function attachNotifyOverlay(box: NotifyBox | null, patch: ((p: NotifyLayoutPatch) => void) | null = null): void {
   overlay = box;
+  overlayPatch = patch;
   box?.look(look);
+}
+
+/** 상자의 크기·형태·글자 크기를 고친다 — 우클릭 메뉴·가장자리 끌기와 같은 것. 앱은 notify_window_set, 웹은 겹침 층 */
+export function setNotifyLayout(p: NotifyLayoutPatch): void {
+  if (tauri) void tauri.core.invoke('notify_window_set', { patch: p });
+  else overlayPatch?.(p);
 }
 
 export type NotifySend = Omit<NotifyItem, 'id' | 'src' | 'go'> & { go?: () => void };
@@ -84,9 +97,13 @@ export function runNotifyGo(id: string): void {
   run?.();
 }
 
-/** 앱에서 "가기" 받기와 알림 창이 뜰 때 모양 보내기 — 창마다 부팅 때 한 번 */
+/** 앱에서 "가기" 받기, 알림 창이 뜰 때 모양 보내기, 지금 상자(notifyBox) 따라가기 — 창마다 부팅 때 한 번 */
 export function setupNotifyWindow(): void {
   if (!tauri) return;
-  void tauri.event.listen(GO_EVENT, (e) => runNotifyGo(String(e.payload)), { target: tauri.window.getCurrentWindow().label });
+  const target = { target: tauri.window.getCurrentWindow().label };
+  void tauri.event.listen(GO_EVENT, (e) => runNotifyGo(String(e.payload)), target);
   void tauri.event.listen(READY_EVENT, () => void tauri?.event.emitTo(NOTIFY_LABEL, LOOK_EVENT, look));
+  void tauri.event.listen(LAYOUT_EVENT, (e) => { notifyBox.layout = e.payload as NotifyWindowLayout; }, target);
+  // 이 창이 나중에 떴으면 알림 창은 이미 있다
+  void tauri.core.invoke('notify_window_layout').then((l) => { notifyBox.layout = l as NotifyWindowLayout | null; });
 }

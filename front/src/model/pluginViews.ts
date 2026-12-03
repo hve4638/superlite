@@ -110,6 +110,12 @@ export function locateCard(ref: string): { at: SessionCtx; card: Card } | null {
   return null;
 }
 
+/** 그 세션 보관소의 플러그인 card 가운데 탭 id 가 id 인 것 — 열린 자리가 없어도(숨긴 deck) 찾는다. 사본 쌍은 보관소 순서로 먼저 것 */
+export function storedPluginCard(at: SessionCtx, id: string) {
+  return [...at.decks.store.cards.values()].find((x) => x.kind === 'plugin' && typeof x.desc.pluginId === 'string' && typeof x.desc.viewId === 'string'
+    && pluginTabId(x.desc.pluginId, x.desc.viewId, typeof x.desc.key === 'string' ? x.desc.key : undefined) === id);
+}
+
 /** 열린 같은 id 의 탭·카드 — sessions 순서로 각 세션의 그룹·카드 목록에서 찾는다 (openView 가 새로 열기 전에). 없으면 숨긴 deck 의
  *  보존 card — 이 창에 열린 자리가 없어 보관소에만 있다. 그 deck 을 다시 열고 그 자리를 준다 (ticket plugin-card-reopen-hidden-deck —
  *  새 deck 에 같은 key 의 사본을 만들지 않게). 이미 생긴 사본 쌍은 보관소 순서로 먼저 것 (자동 정리 안 함, 사용자 확정 2026-10-15) */
@@ -119,8 +125,7 @@ function findOpen(id: string, sessions: SessionCtx[]): { loc: TabLoc; at: Sessio
     if (loc !== null) return { loc, at: c };
   }
   for (const c of sessions) {
-    const sc = [...c.decks.store.cards.values()].find((x) => x.kind === 'plugin' && typeof x.desc.pluginId === 'string' && typeof x.desc.viewId === 'string'
-      && pluginTabId(x.desc.pluginId, x.desc.viewId, typeof x.desc.key === 'string' ? x.desc.key : undefined) === id);
+    const sc = storedPluginCard(c, id);
     if (sc === undefined) continue;
     c.decks.openDeck(sc.deck, { focus: sc.id });
     const loc = findTab(id, c.editors.editors.groups);

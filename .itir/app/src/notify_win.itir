@@ -5,6 +5,7 @@ export type NotifyForm
 export type NotifyLayout
 export type NotifyState
 export type LayoutMsg
+export type LayoutPatch
 export fn notify_window_open(reveal) {
   role: Tauri command — 알림 창 열기. 없으면 이 모니터 조합의 기록(또는 기본 자리)으로 만든다. 이미 있으면 reveal(기본 true)일 때 활성화 없이 다시 보인다 — 숨겨져 있었으면 먼저 페이지에 notify-window-clear 를 보내 상자를 비운다(다시 띄운 상자는 그 뒤의 알림만 담는다, ticket notify-options) — 본 창 부팅은 false 로 불러 숨긴 창을 그대로 둔다. 전체 화면이라 숨긴 동안은 다시 보이지 않는다. async — 창을 만드는 커맨드는 메인 스레드를 피한다
 }
@@ -24,7 +25,10 @@ export fn notify_window_drag_end() {
   role: Tauri command — 끌기 끝. 상자 가운데가 있는 모니터(가운데가 화면 밖이면 커서가 있는 모니터)의 작업 영역 안으로 옮기고 자리를 state.json 에. 다른 모니터에 놓았으면 크기·형태·글자 크기를 그 모니터에서 쓰던 것으로 바꾼다(자리는 놓은 곳 — 잡은 자리가 커서 아래에 남는다, 처음 온 모니터면 지금 모양 그대로)
 }
 export fn notify_window_layout() {
-  role: Tauri command — 상자가 놓인 모니터의 형태·글자 크기·fit(LayoutMsg). 알림 창 페이지가 뜰 때 묻고, 그 뒤의 변화는 notify-window-layout 이벤트로 간다
+  role: Tauri command — 지금 상자(LayoutMsg: 상자가 놓인 모니터의 형태·글자 크기·fit·크기(논리 px)·그 모니터 키·이 모니터 조합을 따로 기억하는지). 알림 창 페이지와 본 창이 뜰 때 묻고, 그 뒤의 변화는 notify-window-layout 이벤트로 모든 창에 간다(창이 생길 때, 자리·크기·형태를 남길 때마다) — 알림 창 페이지는 형태를 따르고 본 창은 설정 탭 Notifications 에 보여 준다. 창이 아직 없으면 null
+}
+export fn notify_window_set(patch) {
+  role: Tauri command — 설정 탭 Notifications 에서 고치기 (사용자 지시 2026-12-03). 우클릭 메뉴·가장자리 끌기와 같은 것을 상자가 놓인 모니터에 한다: patch(LayoutPatch)에 있는 항목만 — form·font(0 또는 FONTS 가운데 하나)·fit·width·height(논리 px, 가장 작은 크기와 작업 영역 사이로 맞춘다 — 상자가 작업 영역의 오른쪽·아래쪽 절반에 있으면 그쪽 끝이 제자리에 남는다)·separate(이 모니터 조합에서 따로 기억). 높이를 주면 그 크기로 정해진다(fit 을 끈다). 고친 뒤 state.json 에 남기고 알린다. 창이 없으면 아무 일도 없다
 }
 export fn notify_window_resize_start(edge) {
   role: Tauri command — 가장자리 끌어 크기 바꾸기 시작. edge 는 n·s·w·e(모서리는 둘을 붙인다). 위·아래를 잡으면 높이가 정해진다(fit 을 끈다 — 비어도 그 크기), 왼쪽·오른쪽만 잡으면 폭만 바뀌고 높이는 내용을 따른다
