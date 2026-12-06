@@ -62,7 +62,7 @@ export interface PluginManifest {
 }
 
 /** 매니페스트의 뷰 선언 (apiVersion 2) — id 는 views.open·sidebar.register 의 뷰 id, entry 는 플러그인 폴더 기준 ESM 한 파일.
- *  title·icon·files 는 PluginViewDef 와 같다 */
+ *  title·icon·files 는 PluginViewDef 와 같다 (icon 은 codicon 이름 또는 플러그인 폴더의 .svg 경로 — PluginViewCtx.setIcon) */
 export interface ViewDecl {
   id: string;
   entry: string;
@@ -349,6 +349,27 @@ export interface PluginCommands {
   register(cmd: PluginCommand): void;
 }
 
+/** 탐색기 폴더 우클릭의 Open 하위 메뉴 항목 하나 (ticket explorer-open-submenu) */
+export interface FolderOpenItem {
+  /** 플러그인 안에서 유일한 id — 같은 id 로 다시 등록하면 교체 */
+  id: string;
+  /** 메뉴 줄 글 (예: "slcode") */
+  title: string;
+  /** codicon 이름 (예: "agent") */
+  icon?: string;
+  /** 누를 때 — path 는 그 폴더의 절대 경로(그 세션 머신의 경로, 원격 세션이면 원격 경로). 세션은 누른 순간의 활성 세션이다.
+   *  card 는 플러그인이 폴더를 state 에 담아 views.open 으로 연다 */
+  run(path: string): void | Promise<void>;
+}
+
+/** 탐색기 사이드바·폴더 탭에서 폴더를 우클릭하면 나오는 Open 하위 메뉴에 항목을 더한다 (ticket explorer-open-submenu, 사용자 결정
+ *  2026-12-06). 항목은 superlite 의 Terminal·Explorer 아래에 등록 순으로 붙는다. 팔레트 명령과 같이 활성 세션 머신에서 켜지는 인스턴스의
+ *  항목만 보인다 — 그 원격에 설치되지 않은 workspace 플러그인의 항목은 그 원격 세션에서 숨는다. 등록은 플러그인이 deactivate 될 때 함께
+ *  사라진다 */
+export interface PluginFolderOpen {
+  register(item: FolderOpenItem): void;
+}
+
 // ---- 화면 (ticket plugin-views, 결정 C). 탭 kind 는 `plugin` 하나 — 탭·카드는 {pluginId, viewId, state} 를 기억하고, 그리는 것은
 //      플러그인이다. 코어가 준 el 은 Shadow DOM 안의 요소라 플러그인 CSS 가 앱 스타일과 갈린다 (CSS 변수 --vscode-* 는 상속된다).
 //      같은 뷰가 탭·카드·사이드바 뷰릿과 카드에 붙는 떠 있는 창(floats) 네 자리에 다 들어간다
@@ -383,8 +404,10 @@ export interface PluginViewCtx {
   setState(state: unknown): void;
   /** 탭·카드 제목 — 보존 card 는 보관소에도 (다시 열 때의 제목) */
   setTitle(title: string): void;
-  /** 탭·카드 아이콘 — codicon 이름 (`table` → codicon-table). 기본 extensions */
-  setIcon(codicon: string): void;
+  /** 탭·카드 아이콘 — codicon 이름(`table` → codicon-table) 또는 `.svg` 로 끝나는 플러그인 폴더 기준 경로(`icons/mark.svg`, ticket
+   *  plugin-svg-icon). SVG 는 이미지로 그려 안의 스크립트·외부 참조는 돌지 않는다. SVG 에 currentColor 가 있으면 글자색(테마·활성 탭)
+   *  한 색으로, 없으면 SVG 자체 색으로 그린다. 파일을 읽지 못하면 package. 보존 card 는 보관소에도 (새로고침·다른 창에서도 이 아이콘) */
+  setIcon(icon: string): void;
   /** 탭·카드 라벨 옆 상태 배지 (짧은 글자·숫자). null 이면 없앤다 */
   setBadge(badge: string | number | null): void;
   /** 탭·카드 — 이 화면이 위쪽에서 비울 높이 (px, 화면이 그리는 머리줄 등). superlite 가 이 자리의 카드 알림과 떠 있는 창(floats)을 이
@@ -457,7 +480,7 @@ export interface SharedState {
 export interface PluginViewDef {
   /** 기본 탭 제목 — 없으면 뷰 id */
   title?: string;
-  /** 기본 아이콘 (codicon 이름) */
+  /** 기본 아이콘 — codicon 이름 또는 플러그인 폴더의 .svg 경로 (PluginViewCtx.setIcon) */
   icon?: string;
   /** 이 뷰가 맡는 파일 glob (`**\/*.csv`, 워크스페이스 상대 경로에 대응) — 탐색기·퀵오픈으로 그 파일을 열면 편집기 대신 이 뷰가
    *  탭으로 열린다 (HTML 프리뷰와 같은 감각, state 는 {path}). 사용자 확정 2026-09-24: register 옵션이 대응 규칙이다 */
@@ -596,7 +619,9 @@ export interface VerbArg {
 export type VerbArgs = Record<string, string | string[] | boolean | undefined>;
 
 /** 요청자 정보 — cwd 는 셸의 작업 폴더(상대 경로 기준), tmux 는 요청자의 tmux 세션 id (`$N`, plain·Windows 는 null).
- *  api.verbs.run 으로 부르면 cwd 는 활성 워크스페이스 루트, tmux 는 null */
+ *  api.verbs.run 으로 부르면 cwd 는 활성 워크스페이스 루트, tmux 는 null. card 화면의 ctx.verbs.run(ViewCtx)은 그 card 가 요청자다 —
+ *  `open` 한 파일·URL 은 그 card 의 연결 card 로 열리고 `ref` 는 그 card 의 서랍에 쌓인다. 열기 자리는 open 의 `--mode window|new|deck`
+ *  (링크를 누른 방식: 그냥 클릭 window, Ctrl+클릭 new, 휠 클릭 deck). as.tmux 를 주면 그 터미널이 요청자다 */
 export interface VerbContext {
   cwd: string;
   tmux: string | null;
@@ -797,6 +822,8 @@ export interface PluginApi {
   /** 한 번 실행하고 끝나는 셸 명령 (와이어 v31, ticket orchestration-plugin) */
   proc: PluginProc;
   commands: PluginCommands;
+  /** 탐색기 폴더 우클릭의 Open 하위 메뉴 항목 (ticket explorer-open-submenu) */
+  folderOpen: PluginFolderOpen;
   /** 플러그인 폴더 — 경로·읽기·URL 받기·데몬 머신으로 deploy (ticket plugin-fetch-deploy) */
   folder: PluginFolder;
   /** 세션의 데몬 머신(원격이면 원격) OS·아키텍처 (ticket plugin-fetch-deploy) */
@@ -940,13 +967,23 @@ export interface AsyncNotify {
   clear(id?: string): Promise<void>;
 }
 
+/** renderer 의 notify (ticket notify-background-session-cards) — card 가 없으면 카드가 아닌 이 플러그인의 알림(AsyncNotify 와 같다). card(보관소
+ *  card id — 화면의 ViewCtx.card, 서비스 owner 와 같은 값)를 주면 그 card 의 알림이다: 그 card 화면의 ctx.notify 와 같은 자리(줄 제목·가기·
+ *  동그라미·id)라 화면이 아직 없는 card(재시작 뒤 누르지 않은 배경 세션 탭)의 동그라미를 낼 수 있고, 화면이 뜨면 같은 id 로 덮어쓴다.
+ *  이 플러그인의 card 만 받는다. renderer 는 창마다 돌고 창마다 자기 세션 탭에서 그 card 를 찾는다 — 이 창에 없는 card 면(다른 창에 있거나
+ *  숨긴 deck) 아무것도 하지 않고 성공한다. 화면이 없으니 duration 이 있는 알림(idle·running preset)은 보낸 쪽이 다시 보내야 이어진다 */
+export interface RendererNotify {
+  (message: string, opts?: NotifyOptions & { card?: string }): Promise<void>;
+  clear(id?: string, opts?: { card?: string }): Promise<void>;
+}
+
 /** renderer 가 받는 api — ui 플러그인 api 와 같은 이름이되 모두 비동기. 없는 것: plugins.get(다른 플러그인 코드의 메모리 — 공개
  *  인터페이스로 주고받는다. 다른 플러그인에 내놓을 함수는 main 의 activate 반환값에 두고(같은 머신 main 의 plugins.get), 창에서 할 일은
  *  main 이 window.main()·all 로 이 renderer 의 expose 를 부른다 — ticket plugin-v2-slcode-api (f)), views.register(매니페스트 views), verbs.register(매니페스트 verbs — main 이 처리), settings.register(매니페스트
  *  settings). storage·settings 값은 세션 머신에 있다 (main 과 같은 값). folder 의 경로 인자는 플러그인 폴더 안만 */
 export interface RendererApi {
   storage: Async<PluginStorage>;
-  notify: AsyncNotify;
+  notify: RendererNotify;
   fs: Async<PluginFs>;
   editor: Async<PluginEditor>;
   events: PluginEvents;
@@ -969,6 +1006,8 @@ export interface RendererApi {
   services: Async<PluginServices>;
   proc: PluginProc;
   commands: Async<PluginCommands>;
+  /** PluginApi.folderOpen 과 같다 */
+  folderOpen: Async<PluginFolderOpen>;
   folder: Async<PluginFolder>;
   platform(): Promise<PluginPlatform>;
   /** main 이 window.main()·all(iface) 로 부를 함수 묶음 — PluginApi.expose 와 같다 (scope own 이면 짝 main 만) */
@@ -992,6 +1031,7 @@ export interface ViewCtx {
   storage: Async<PluginStorage>;
   settings: RendererApi['settings'];
   views: { open: RendererApi['views']['open'] };
+  /** RendererApi.verbs 와 같되 요청자가 이 card 다 (VerbContext) — `verbs.run('open', ['--mode', 'new', 경로])` 가 이 card 의 연결 card 로 연다 */
   verbs: RendererApi['verbs'];
   events: PluginEvents;
   fs: Async<PluginFs>;
@@ -1005,7 +1045,7 @@ export interface ViewCtx {
   state: unknown;
   setState(state: unknown): Promise<void>;
   setTitle(title: string): Promise<void>;
-  setIcon(codicon: string): Promise<void>;
+  setIcon(icon: string): Promise<void>;
   setBadge(badge: string | number | null): Promise<void>;
   shared: Async<SharedState> | null;
   staged: boolean;

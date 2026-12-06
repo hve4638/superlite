@@ -307,6 +307,34 @@ export function clearFromView(at: SessionCtx, tabId: string, id: string | undefi
   if (leaf) clearFrom(cardKey(at, leaf), id);
 }
 
+/** 이 창의 세션 탭들에서 그 플러그인의 그 카드(cardKey) — 배경 세션 포함, 숨긴 deck 은 보지 않는다 (동그라미도 세지 않는다) */
+function pluginCard(pluginId: string, card: string): { at: SessionCtx; tabId: string } | null {
+  for (const s of sessions.list) {
+    const at = sessionCtxOf(s.id);
+    if (!at) continue;
+    for (const g of at.editors.editors.groups) {
+      for (const t of g.tabs) {
+        for (const c of t.kind === 'deck' ? t.cards.tabs : [t]) {
+          if (c.kind === 'plugin' && c.pluginId === pluginId && cardKey(at, c) === card) return { at, tabId: c.id };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** renderer 의 api.notify({card}) (ticket notify-background-session-cards) — 화면이 아직 없는 카드(누르지 않은 배경 세션 탭)의 알림.
+ *  그 카드 화면의 ctx.notify 와 같은 자리라 화면이 뜨면 같은 id 로 덮어쓴다. 이 창에 그 카드가 없으면 무동작 (다른 창의 카드일 수 있다) */
+export function noticeFromCard(pluginId: string, card: string, opts: NotifyOpts, message: string): void {
+  const c = pluginCard(pluginId, card);
+  if (c) noticeFromView(c.at, c.tabId, opts, message);
+}
+
+/** renderer 의 api.notify.clear(id, {card}) */
+export function clearFromCard(pluginId: string, card: string, id: string | undefined): void {
+  if (pluginCard(pluginId, card)) clearFrom(card, id);
+}
+
 /** 그 플러그인 카드를 봤다 — 화면 안을 눌렀을 때 (PluginView) */
 export function viewSeen(at: SessionCtx, tabId: string): void {
   const leaf = at.editors.locate(tabId)?.tab;

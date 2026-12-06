@@ -1,4 +1,4 @@
-import { reactive, watch } from '@vue/reactivity';
+import { computed, reactive, watch } from '@vue/reactivity';
 import type { DirEntry, GitChangeKind, GitCommitFile, GitLogItem, ThinBackend } from '../backend/types';
 import { ctx, viewOf } from './ctx';
 import { confirm } from './dialog';
@@ -353,13 +353,30 @@ export function createScm(backend: ThinBackend, editorsM: ReturnType<typeof crea
     }
   }
 
+  // WHY: 탐색기는 보이는 행마다 데코레이션을 묻는다 — 행마다 changes 를 훑으면 변경이 수천 개인 세션에서 트리를 그릴 때마다
+  //      (고정 사이드바의 세션 전환 재마운트·스크롤) 100ms 넘게 멈췄다 (ticket session-switch-slow). changes 가 바뀔 때 한 번 색인한다.
+  //      경로마다 changes 순서상 첫 변경이 남는다 — 디렉토리는 첫 하위 변경, 파일은 같은 경로의 첫 변경 (종전 find 와 같은 결과)
+  const decoIndex = computed(() => {
+    const files = new Map<string, ScmChange>();
+    const dirs = new Map<string, ScmChange>();
+    for (const c of scm.changes) {
+      if (!files.has(c.path)) files.set(c.path, c);
+      for (let i = c.path.lastIndexOf('/'); i > 0; i = c.path.lastIndexOf('/', i - 1)) {
+        const dir = c.path.slice(0, i);
+        if (dirs.has(dir)) break; // 그 위 조상도 이미 앞선 변경이 차지했다
+        dirs.set(dir, c);
+      }
+    }
+    return { files, dirs };
+  });
+
   /** path 의 git 데코레이션 (explorer 용). 디렉토리는 하위 변경 여부만 본다. */
   function decorationFor(path: string, isDir: boolean): { letter: string; color: string } | null {
     if (isDir) {
-      const hit = scm.changes.find((c) => c.path.startsWith(`${path}/`));
+      const hit = decoIndex.value.dirs.get(path);
       return hit ? { letter: '', color: CHANGE_COLOR[hit.kind] } : null;
     }
-    const hit = scm.changes.find((c) => c.path === path);
+    const hit = decoIndex.value.files.get(path);
     return hit ? { letter: CHANGE_LETTER[hit.kind], color: CHANGE_COLOR[hit.kind] } : null;
   }
 

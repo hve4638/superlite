@@ -284,8 +284,8 @@ async fn path_came_back(host: &str, opts: &[String]) {
 /// 침묵 중 경로를 살펴, 경로는 닿는데 통로만 답이 없으면 통로를 버린다
 async fn abandon_when_path_back(host: String, opts: Vec<String>, client: superlite_tunnel::Client) {
     let mut unstable = client.unstable();
-    while unstable.wait_for(|v| *v).await.is_ok() {
-        // 판정으로 끝난 통로는 값이 true 인 채 멈춘다
+    // 판정으로 끝난 통로는 값이 true 인 채 멈추고 wait_for 는 그 값에 곧바로 Ok 다 — 끝난 통로에서 나가지 않으면 기다림 없이 돈다 (ticket app-cpu-busy-threads)
+    while unstable.wait_for(|v| *v).await.is_ok() && !client.is_closed() {
         while *unstable.borrow() && !client.is_closed() {
             if ssh::path_ok(&host, &opts).await {
                 tokio::time::sleep(PATH_BACK_GRACE).await;
@@ -491,5 +491,25 @@ impl Proc {
         );
         let status = self.wait().await?;
         Ok(Output { status, stdout, stderr })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 침묵 판정으로 끝난 통로는 unstable 이 true 로 멈춘다 — 감시 태스크가 그 값을 보고 다시 돌지 않고 끝나야 한다 (ticket app-cpu-busy-threads:
+    /// 끝난 통로마다 남은 감시 태스크가 코어 하나씩 채웠다)
+    #[tokio::test]
+    async fn path_watch_ends_with_tunnel() {
+        let (a, _far) = tokio::io::duplex(1 << 16);
+        let (r, w) = tokio::io::split(a);
+        // unstable = dead — 판정과 불안정 알림이 한 번에 와서 감시가 경로를 살피지(ssh 실행) 않는다
+        let t = Duration::from_millis(300);
+        let client = superlite_tunnel::Client::new(r, w, superlite_tunnel::Timing { ping: Duration::from_millis(50), unstable: t, dead: t });
+        let watch = tokio::spawn(abandon_when_path_back("invalid.invalid".into(), Vec::new(), client.clone()));
+        tokio::time::timeout(Duration::from_secs(3), client.closed()).await.expect("침묵 판정이 통로를 끝내지 않았다");
+        assert!(*client.unstable().borrow(), "판정으로 끝난 통로는 불안정 값이 true 로 남는다");
+        tokio::time::timeout(Duration::from_secs(3), watch).await.expect("통로가 끝났는데 감시 태스크가 돌고 있다").unwrap();
     }
 }

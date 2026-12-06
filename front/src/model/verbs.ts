@@ -21,6 +21,9 @@ export interface VerbCtx extends VerbContext {
   ctx: SessionCtx;
   /** 심 params 원본 — args 스키마 밖의 키(credential 의 action·protocol 등)를 쓰는 동사용 */
   raw: Record<string, unknown>;
+  /** 요청한 card 의 탭 id — 플러그인 card 화면의 ctx.verbs.run 이 자기 card 로 채운다 (ticket plugin-open-requester). 셸 요청은 null.
+   *  요청자 card 는 tmux 가 먼저다 (host.requesterCard) */
+  card: string | null;
 }
 
 /** 내장 동사 정의 — run 이 VerbCtx 를 받는다는 점과 hidden 만 VerbDef 와 다르다 */
@@ -102,15 +105,19 @@ export function createVerbsApi(rec: PluginRecord): PluginVerbs {
     register(def) {
       register({ ...def, run: (a, c) => def.run(a, c) }, owner);
     },
-    // as 가 있으면 그 요청자(자기 동사의 run 이 받은 VerbContext)로 — card.new 처럼 요청자 tmux 가 필요한 동사를 플러그인 동사가
-    // 이어 부를 수 있다 (ticket orchestration-plugin: orchestrate 가 요청자 옆에 카드를 만든다). 없으면 워크스페이스 루트·tmux null
-    run(name, argv = [], as) {
-      const ctx = activeSessionCtx();
-      const tab = sessions.list.find((t) => t.id === sessions.activeId);
-      if (ctx === null || tab === undefined) throw new Error('no active session');
-      return dispatch(tab, ctx, name, { args: argv, cwd: as?.cwd ?? ctx.workbench.workbench.rootPath, tmux: as?.tmux ?? undefined });
-    },
+    run: (name, argv, as) => runVerb(name, argv, as, null),
   };
+}
+
+/** 플러그인의 verbs.run — 활성 세션으로 dispatch. as 가 있으면 그 요청자(자기 동사의 run 이 받은 VerbContext)로 — card.new 처럼 요청자
+ *  tmux 가 필요한 동사를 플러그인 동사가 이어 부를 수 있다 (ticket orchestration-plugin: orchestrate 가 요청자 옆에 카드를 만든다). 없으면
+ *  워크스페이스 루트·tmux null. card 는 요청한 card 의 탭 id — card 화면의 ctx.verbs.run 이 자기 card 로 부른다 (pluginRenderer,
+ *  ticket plugin-open-requester: open·ref 가 그 card 의 연결 card·서랍으로) */
+export function runVerb(name: string, argv: string[] = [], as: VerbContext | undefined, card: string | null): Promise<unknown> {
+  const ctx = activeSessionCtx();
+  const tab = sessions.list.find((t) => t.id === sessions.activeId);
+  if (ctx === null || tab === undefined) throw new Error('no active session');
+  return dispatch(tab, ctx, name, { args: argv, cwd: as?.cwd ?? ctx.workbench.workbench.rootPath, tmux: as?.tmux ?? undefined }, card);
 }
 
 /**
@@ -118,7 +125,7 @@ export function createVerbsApi(rec: PluginRecord): PluginVerbs {
  * 서브동사(두 토큰 → 점 이름), 아니면 method 그대로. 없으면 `verb:` 필터의 대기 플러그인을 깨워 다시 찾고, 그래도 없으면
  * 그룹(`card.*` 가 있는 `card`)이면 그룹 사용법을, 아니면 미지 동사 에러. `--` 앞에 `--help` 가 있으면 사용법을 답한다
  */
-export async function dispatch(tab: SessionTab, ctx: SessionCtx, method: string, p: Record<string, unknown>): Promise<unknown> {
+export async function dispatch(tab: SessionTab, ctx: SessionCtx, method: string, p: Record<string, unknown>, card: string | null = null): Promise<unknown> {
   const argv = (Array.isArray(p.args) ? p.args : []).filter((a): a is string => typeof a === 'string');
   const machine = machineOf(ctx); // 요청한 터미널의 세션 — 그 머신에서 켜지는 인스턴스의 동사
   if (method === 'help') return helpAll(machine);
@@ -154,6 +161,7 @@ export async function dispatch(tab: SessionTab, ctx: SessionCtx, method: string,
     cwd: typeof p.cwd === 'string' ? p.cwd : '',
     tmux: typeof p.tmux === 'string' ? p.tmux : null,
     raw: p,
+    card,
   });
 }
 

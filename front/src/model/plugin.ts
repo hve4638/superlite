@@ -21,7 +21,7 @@ import { createAppsApi, createFolderApi, createServicesApi, platform, readNdjson
 import { checkSourceUpdates, installMarketDepends, loadMarket, marketList, updateMarketDepends, type SourceRecord } from './pluginSources';
 import { parseDep, satisfies } from './pluginVersion';
 import { bindLoader, createEvents, emitEvent } from './pluginBus';
-import { createCommandsApi, createSettingsApi, createSidebarApi, createViewsApi, pluginNotify } from './pluginViews';
+import { createCommandsApi, createFolderOpenApi, createSettingsApi, createSidebarApi, createViewsApi, pluginNotify } from './pluginViews';
 import { createFloatsApi } from './pluginFloats';
 import { createExpose, mainChanged, uninstallMain } from './pluginMain';
 import { activeCtx, ctx } from './ctx';
@@ -337,7 +337,8 @@ function orderByDepends(recs: PluginRecord[], given: PluginRecord[] = []): Plugi
   return out;
 }
 
-function fileUrl(rec: PluginRecord, rel: string): string {
+/** 플러그인 폴더 안 파일 하나의 주소 — 진입 파일 import, SVG 아이콘(model/pluginIcon) */
+export function fileUrl(rec: PluginRecord, rel: string): string {
   return backendApiUrl('/plugins/file', { dir: rec.dir, path: rel, v: String(rec.mtime), ...(rec.machine !== '' ? { host: rec.machine } : {}) }) ?? '';
 }
 
@@ -836,6 +837,7 @@ export function createApi(rec: PluginRecord): PluginApi {
     verbs: createVerbsApi(rec),
     apps: createAppsApi(rec),
     commands: createCommandsApi(rec),
+    folderOpen: createFolderOpenApi(rec),
     expose: createExpose(rec),
     llm: { experiment: { chat } },
   };

@@ -12,7 +12,7 @@
 // 사이드바 뷰릿 id 는 머신과 무관해서 세션을 바꾸면 같은 자리에 그 머신의 인스턴스가 그린다.
 import { reactive, toRaw, watch } from '@vue/reactivity';
 import type {
-  NotifyOptions, OpenViewOpts, PluginCommands, PluginNotify, PluginViewCtx, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, SettingItem, SettingsSection, SidebarItem,
+  FolderOpenItem, NotifyOptions, OpenViewOpts, PluginCommands, PluginFolderOpen, PluginNotify, PluginViewCtx, PluginSettings, PluginSidebar, PluginViewDef, PluginViews, SettingItem, SettingsSection, SidebarItem,
 } from '../../../plugin-api';
 import { activeMachine, createStorage, inScope, instanceKey, machineOf, minimalMachine, onPluginDeactivate, plugins, recordOf, scopeSessions, sessionFor, type PluginRecord } from './plugin';
 import { activeCtx, ctx } from './ctx';
@@ -558,6 +558,7 @@ function ensureHooked(): void {
         unregisterCommands((c) => c.id === id);
       }
     }
+    folderOpeners.delete(key);
   });
   watch(() => activeMachine(), leaveHiddenViewlet);
   // 대상 card 가 그 세션의 자리에서 사라지면(닫힘·deck 숨김) 숨긴 교체 card 도 끝난다
@@ -682,6 +683,25 @@ export function createCommandsApi(rec: PluginRecord): PluginCommands {
       registerCommand({ id, title: cmd.title, run: () => pick()?.(), when: () => pick() !== undefined });
     },
   };
+}
+
+/** 탐색기 Open 하위 메뉴 항목 (ticket explorer-open-submenu) — 인스턴스 키 → 항목 id → 항목. 메뉴를 열 때 읽으므로 반응형이 아니다 */
+const folderOpeners = new Map<string, Map<string, FolderOpenItem>>();
+
+export function createFolderOpenApi(rec: PluginRecord): PluginFolderOpen {
+  ensureHooked();
+  return {
+    register(item) {
+      const byId = folderOpeners.get(rec.key) ?? new Map<string, FolderOpenItem>();
+      byId.set(item.id, item);
+      folderOpeners.set(rec.key, byId);
+    },
+  };
+}
+
+/** 활성 세션에서 보이는 Open 항목 — 그 머신에서 켜지는 인스턴스의 것, 등록 순 (팔레트 명령과 같은 규칙) */
+export function visibleFolderOpeners(): FolderOpenItem[] {
+  return [...folderOpeners].filter(([k]) => inScope(k, activeCtx.value)).flatMap(([, byId]) => [...byId.values()]);
 }
 
 /** 이 PC 에만 설치되어 그 원격 머신의 세션에서 꺼진 workspace 플러그인 — 뷰 슬롯이 Install on <원격> 을 띄운다. 켜져 있는 것만

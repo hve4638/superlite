@@ -37,6 +37,12 @@ export fn noticeFromView(at, tabId, opts, message) {
 export fn clearFromView(at, tabId, id) {
   role: 카드 화면의 ctx.notify.clear
 }
+export fn noticeFromCard(pluginId, card, opts, message) {
+  role: renderer 의 api.notify({card}) (ticket notify-background-session-cards) — 화면이 아직 없는 카드(누르지 않은 배경 세션 탭)의 알림. 이 창의 세션 탭들에서 그 플러그인의 그 카드(cardKey, 숨긴 deck 제외)를 찾아 noticeFromView 와 같은 자리로 — 화면이 뜨면 같은 id 로 덮어쓴다. 이 창에 없으면 무동작
+}
+export fn clearFromCard(pluginId, card, id) {
+  role: renderer 의 api.notify.clear(id, {card}) — 이 창에 그 플러그인의 그 카드가 있으면 그 카드의 알림을 비활성으로
+}
 export fn viewSeen(at, tabId) {
   role: 그 플러그인 카드를 봤다 — PluginView 가 화면 안을 누를 때. keep 이 아닌 활성 알림을 비활성으로
 }

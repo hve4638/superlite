@@ -17,6 +17,7 @@ import { forwardMarked } from '../../model/forwardMark';
 import ProgressBar from '../widgets/ProgressBar.vue';
 import StripScroll from '../widgets/StripScroll.vue';
 import LinkMark from './LinkMark.vue';
+import PluginIcon from './PluginIcon.vue';
 import { backToParentItems } from '../../model/cardDrawer';
 
 const props = defineProps<{ group: EditorGroup }>();
@@ -406,7 +407,7 @@ function onForeignDrop(e: DragEvent) {
           <span v-else-if="iconTab(tab).kind === 'url'" class="codicon codicon-globe tab-icon" :class="{ 'fwd-external': forwardMarked(iconTab(tab).id) }" />
           <span v-else-if="iconTab(tab).kind === 'settings' || isConfigPath(iconTab(tab).path)" class="codicon codicon-settings-gear tab-icon" />
           <span v-else-if="iconTab(tab).kind === 'downloads'" class="codicon codicon-cloud-download tab-icon" />
-          <span v-else-if="iconTab(tab).kind === 'plugin'" class="codicon tab-icon" :class="`codicon-${(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).icon ?? 'package'}`" />
+          <PluginIcon v-else-if="iconTab(tab).kind === 'plugin'" class="tab-icon" :plugin-id="(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).pluginId" :icon="(iconTab(tab) as Extract<Tab, { kind: 'plugin' }>).icon" />
           <FileIcon v-else :name="iconName(iconTab(tab))" />
           <LinkMark :card="iconTab(tab)" />
         </span>

@@ -24,7 +24,7 @@ export fn folderParent(path, rootPath) -> path? {
   role: 폴더 탭의 상위 폴더 — 루트('')의 위는 rootPath 의 절대 부모(와이어 v16 readDir 절대 경로로 나열), 절대 경로는 한 단계 위, 파일시스템 꼭대기('/'·'D:')는 null. 절대 경로가 다시 워크스페이스 안을 가리키면 toWorkspacePath 로 루트 상대로 되돌린다. 순수 함수
 }
 export fn toAbsPath(path, rootPath) -> abs {
-  role: 루트 상대(또는 이미 절대) 경로를 절대 경로로 — 탐색기·폴더 탭의 'Open in New Session' 이 host.openFolder 에 넘길 root. 순수 함수
+  role: 루트 상대(또는 이미 절대) 경로를 절대 경로로 — host.folderOpenMenu 가 Terminal·플러그인 항목에 넘길 폴더. 순수 함수
 }
 export fn toWorkspacePath(abs, rootPath) -> path {
   role: 절대 경로를 워크스페이스 기준으로 — root 자신은 '', 그 아래면 루트 상대, 밖이면 그대로 (Windows rootPath 의 '\\' 는 '/' 로 정규화). 밖에서 안으로 들어올 때 탭이 파일 조작이 되는 루트 상대 꼴로 수렴하게. 순수 함수

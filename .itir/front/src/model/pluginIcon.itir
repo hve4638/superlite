@@ -1,0 +1,14 @@
+import { fileUrl, instanceKey, plugins } from './plugin'
+
+role: 플러그인 card·탭 아이콘 (ticket plugin-svg-icon, 사용자 확정 2026-12-05) — 값(ViewDecl.icon·PluginViewDef.icon·ctx.setIcon, 보관소 desc.icon 도 같은 문자열)이 `.svg` 로 끝나면 플러그인 폴더 기준 SVG 파일, 아니면 codicon 이름. SVG 는 문서에 넣지 않고 img·CSS mask 로만 그린다 — 이미지 SVG 의 스크립트·외부 참조는 브라우저가 돌리지 않아 정제하지 않는다. 색은 SVG 가 정한다: currentColor 가 있으면 글자색 한 색(mask), 없으면 자체 색(img). 판정은 파일을 한 번 읽어 주소(mtime 포함)별로 기억한다
+
+export type PluginIconLook
+export fn isSvgIcon(icon) -> bool {
+  role: `.svg` 로 끝나는가 (대소문자 무시)
+}
+export fn pluginIconLook(pluginId, machine, icon?) -> PluginIconLook? {
+  role: 그리는 방식 — 그 머신에서 켜지는 인스턴스(plugin.instanceKey)의 폴더에서 찾는다(plugins.list, 반응형). 판정 전이면 null(빈 칸), 아이콘이 없거나 플러그인이 없거나 파일을 못 읽으면 codicon package
+}
+fn probe(url, label) {
+  role: 파일을 읽어 currentColor 여부로 mask·img 를 정한다 — 실패는 bad. 로그에는 relay 토큰이 든 주소 대신 플러그인·경로만
+}

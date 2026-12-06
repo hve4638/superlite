@@ -14,7 +14,7 @@
  * 모듈 최상위 부작용 없음 — initPluginRenderer 는 host.ts 끝에서 부른다 (메모 plugin-module-cycle-tdz)
  */
 import { toRaw, watch } from '@vue/reactivity';
-import type { LlmChatOptions, PluginApi, PluginFolder, PluginViewCtx, PluginViewDef, SidebarItem } from '../../../plugin-api';
+import type { LlmChatOptions, NotifyOptions, PluginApi, PluginFolder, PluginViewCtx, PluginViewDef, SidebarItem, VerbContext } from '../../../plugin-api';
 import type { ThinBackend } from '../backend/types';
 import { PluginFrame } from './pluginFrame';
 import { createApi, dropRegistrations, fileText, instanceKey, plugins, recordOf, sessionFor, type PluginRecord } from './plugin';
@@ -22,8 +22,11 @@ import { mainStates, onMainSettingChange } from './pluginMain';
 import { viewRegistry } from './pluginViews';
 import { CODE_KEYS, keybindingChords, priorityChords, registerCommand, runKeybinding } from './commands';
 import { errText, notify } from './notifications';
+import { clearFromCard, noticeFromCard } from './notifyFeed';
+import { resolvePluginNotifyOpts } from './notifyOptions';
 import { tauri } from './tauri';
 import { chat } from './llm';
+import { runVerb } from './verbs';
 
 type Fn = (...args: unknown[]) => unknown;
 type Hear = (message: unknown, from?: unknown) => unknown;
@@ -76,6 +79,12 @@ function putFolder(m: Map<string, Fn>, folder: PluginFolder): void {
   m.set('folder.deploy', (sub) => folder.deploy(inside(sub)));
 }
 
+/** notify 의 card — 보관소 card id (화면의 ctx.card) */
+function cardId(card: unknown): string {
+  if (typeof card !== 'string' || card === '') throw new Error(`notify card must be a card id string: ${JSON.stringify(card)}`);
+  return card;
+}
+
 function backendOf(rec: PluginRecord): ThinBackend {
   return sessionFor(rec).backend;
 }
@@ -106,8 +115,17 @@ function rendererCalls(rec: PluginRecord, inst: Instance): Map<string, Fn> {
   const m = new Map<string, Fn>();
   const api = inst.api;
   sharedCalls(m, rec, api);
-  m.set('notify', loose(api.notify));
-  m.set('notify.clear', loose(api.notify.clear));
+  // card 를 주면 화면 없는 그 카드의 알림 (ticket notify-background-session-cards) — 없으면 카드가 아닌 이 플러그인의 알림
+  m.set('notify', (message, opts) => {
+    const { card, ...rest } = (opts ?? {}) as { card?: unknown };
+    if (card === undefined) return api.notify(String(message), opts as NotifyOptions | undefined);
+    noticeFromCard(rec.id, cardId(card), resolvePluginNotifyOpts(rest), String(message));
+  });
+  m.set('notify.clear', (id, opts) => {
+    const card = (opts as { card?: unknown } | undefined)?.card;
+    if (card === undefined) return api.notify.clear(id as string | undefined);
+    clearFromCard(rec.id, cardId(card), id as string | undefined);
+  });
   put(m, 'fs', api.fs, ['read', 'write', 'stat', 'readDir', 'search']);
   put(m, 'editor', api.editor, ['open', 'active', 'text']);
   put(m, 'views', api.views, ['openFor', 'active']);
@@ -130,6 +148,7 @@ function rendererCalls(rec: PluginRecord, inst: Instance): Map<string, Fn> {
   put(m, 'services', api.services, ['start', 'stop', 'list', 'send', 'connect', 'open', 'onMessage']);
   put(m, 'proc', api.proc, ['run']);
   put(m, 'commands', api.commands, ['register']);
+  put(m, 'folderOpen', api.folderOpen, ['register']);
   putFolder(m, api.folder);
   m.set('platform', loose(api.platform));
   m.set('expose', loose(api.expose));
@@ -272,6 +291,9 @@ export async function openFrameView(host: HTMLElement, def: PluginViewDef, plugi
   const slot: ViewSlot = { tabId: ctx.tabId, viewId, hears: new Set() };
   const m = new Map<string, Fn>();
   sharedCalls(m, rec, inst.api);
+  // 화면의 verbs.run 은 요청자가 이 card (ticket plugin-open-requester, 사용자 결정 2026-12-05) — open·ref 가 이 card 의 연결 card·서랍으로.
+  // 화면이 다른 card 를 요청자로 지목하는 길은 두지 않는다 (as.tmux 의 터미널이 있으면 그것이 먼저)
+  m.set('verbs.run', (name, argv, as) => runVerb(String(name), argv as string[] | undefined, as as VerbContext | undefined, ctx.tabId));
   put(m, 'fs', ctx.fs, ['read', 'write', 'stat', 'readDir', 'search']);
   put(m, 'proc', ctx.proc, ['run']);
   put(m, 'services', ctx.services, ['start', 'stop', 'list', 'send', 'connect', 'open', 'onMessage']);

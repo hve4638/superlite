@@ -360,7 +360,8 @@ export interface OtherCard {
   did: string;
   name: string;
   kind: Card['kind'];
-  /** 플러그인 card 의 아이콘 */
+  /** 플러그인 card 의 플러그인 id·아이콘 (아이콘이 SVG 경로면 그 플러그인 폴더에서 찾는다) */
+  pluginId?: string;
   icon?: string;
   /** 파일·프리뷰는 경로, URL 은 주소 */
   target?: string;
@@ -1457,7 +1458,7 @@ export function createEditors(backend: ThinBackend) {
           const target = c.kind === 'url' ? c.url : c.kind === 'file' || c.kind === 'preview' ? c.path : undefined;
           out.push({
             id: c.id, did: didOf(c), name: c.label ?? c.name, kind: c.kind, shown: t === top && c.id === shownId, seen,
-            ...(c.kind === 'plugin' && c.icon !== undefined ? { icon: c.icon } : {}),
+            ...(c.kind === 'plugin' ? { pluginId: c.pluginId, ...(c.icon !== undefined ? { icon: c.icon } : {}) } : {}),
             ...(target !== undefined ? { target } : {}),
             ...(c.linkedFrom !== undefined ? { linkedFrom: c.linkedFrom, linkedName: c.linkedName } : {}),
           });

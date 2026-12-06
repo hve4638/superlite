@@ -5,8 +5,8 @@ import {
   folderPrefs, toggleFolderPreviewPane,
   type FolderStyle, type FolderTab,
 } from '../../model/editors';
-import { folderParent, isAbsPath, toAbsPath, toWorkspacePath } from '../../model/files';
-import { openFolder } from '../../model/host';
+import { folderParent, isAbsPath, toWorkspacePath } from '../../model/files';
+import { folderOpenMenu } from '../../model/host';
 import { openContextMenu, type ContextMenuItem } from '../../model/workbench';
 import { useSessionScope } from './sessionScope';
 import FolderColumn, { type ColumnRow } from './FolderColumn.vue';
@@ -270,10 +270,10 @@ function menuFor(entry: DirEntry | null): ContextMenuItem[] {
     { label: 'New File...', icon: 'file', run: () => startCreate('createFile') },
     { label: 'New Folder...', icon: 'folder', run: () => startCreate('createDir') },
   ];
-  // 'Open in New Session' — 그 폴더(빈 영역은 현재 폴더)를 root 로 하는 새 세션 탭. 같은 root 세션이 있으면
-  // 포커스만. 워크스페이스 밖(절대 경로)에서도 그대로 — 밖을 탐색하다 세션으로 여는 경로
+  // Open › — 그 폴더(빈 영역은 현재 폴더)의 Terminal·Explorer(새 세션)·플러그인 항목 (ticket explorer-open-submenu).
+  // 워크스페이스 밖(절대 경로)에서도 그대로 — 밖을 탐색하다 세션으로 여는 경로
   const session = (dir: string): ContextMenuItem[] => [
-    { label: 'Open in New Session', icon: 'add', run: () => openFolder(toAbsPath(dir, workbench.rootPath)) },
+    folderOpenMenu(dir),
     { separator: true },
   ];
   if (!entry) return [...session(props.path), ...ops, ...(ops.length ? [{ separator: true }] : []), ...viewItems];

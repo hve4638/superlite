@@ -10,6 +10,7 @@ import { machineOf, viewSessionApi } from '../../model/plugin';
 import { hideFloatingSideBar } from '../../model/workbench';
 import { errText, notify } from '../../model/notifications';
 import { useSessionScope } from './sessionScope';
+import PluginIcon from './PluginIcon.vue';
 
 // 카드에 붙는 떠 있는 창 하나 (ticket plugin-card-hover-popup) — CardCorner 가 card 의 기록(entry)마다 그린다. 크기는 화면이 알리고(size)
 // CardCorner 가 card 안에 들어갈 상자(box)를 정해 준다. 새 방식 뷰는 sandbox iframe(부트가 누름의 포커스 옮김을 막는다), 옛 방식은
@@ -226,7 +227,7 @@ onBeforeUnmount(() => {
       @mousedown.prevent
       @pointerdown="pressDown($event, () => emit('min', false))"
     >
-      <i class="codicon" :class="`codicon-${def?.icon ?? 'extensions'}`" />
+      <PluginIcon class="float-icon" :plugin-id="entry.pluginId" :icon="def?.icon ?? 'extensions'" />
     </button>
     <button
       v-else
@@ -264,7 +265,7 @@ onBeforeUnmount(() => {
   box-shadow: 0 2px 8px var(--vscode-widget-shadow, rgba(0, 0, 0, 0.36));
   cursor: pointer;
 }
-.float-square .codicon {
+.float-icon {
   font-size: 14px;
 }
 /* 줄이기 단추 — 칸의 안쪽 위 모서리 (CardCorner 가 왼쪽 칸이면 반대쪽으로) */

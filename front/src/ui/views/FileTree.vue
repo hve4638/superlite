@@ -2,7 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { parentOf, type createFiles, type TreeNode } from '../../model/files';
 import { baseName, editors, openCompare, openFile } from '../../model/editors';
-import { openFolder } from '../../model/host';
+import { folderOpenMenu } from '../../model/host';
 import { clearExplorerClipboard, createDir, createFile, deleteEntry, explorerClipboard, pasteClipboard, renameEntry, saveClipboardImage, setExplorerClipboard, transferEntries, undoFileOp } from '../../model/fileops';
 import { decorationFor } from '../../model/scm';
 import { DND_FILE, multiWindow, remoteHost, sessionRoot, sessions, sessionsKind } from '../../model/sessions';
@@ -15,7 +15,6 @@ import { editorDrag, endEditorDrag, startFileDrag } from '../editor/tabDnd';
 import FileIcon from '../widgets/FileIcon.vue';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import { confirm, confirming } from '../../model/dialog';
-import { toAbsPath } from '../../model/files';
 
 /**
  * 탐색기 트리 하나 — 메인 워크스페이스 트리와 추가 탐색기 섹션(ticket explorer-extra-roots)이 함께 쓴다.
@@ -184,9 +183,9 @@ function menuFor(node: TreeNode, sel: TreeNode[]): ContextMenuItem[] {
   const multi = sel.length > 1;
   const compareBase = editors.compareBase;
   return [
-    // 폴더 행 — 그 폴더를 root 로 하는 새 세션 탭 (이미 열린 세션이면 포커스만, 원격이면 그 호스트의 경로)
+    // 폴더 행 — Open › Terminal·Explorer(새 세션)·플러그인 항목 (ticket explorer-open-submenu, 원격이면 그 호스트의 경로)
     ...(node.kind === 'directory' && !multi
-      ? [{ label: 'Open in New Session', icon: 'add', run: () => openFolder(toAbsPath(node.path, workbench.rootPath)) }, { separator: true }]
+      ? [folderOpenMenu(node.path), { separator: true }]
       : []),
     // 파일 행 — 이 PC 의 기본 앱으로 열고 저장을 원본에 올린다 (ticket external-shared-link, 앱 전용). 편집기 안내 화면과
     // 달리 확장자를 가리지 않는다 (txt 등, 사용자 요청 2026-10-07)

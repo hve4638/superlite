@@ -5,6 +5,7 @@ import { baseName } from '../../model/editors';
 import { cardName, drawerId, drawerUi, linkedElsewhere, linkedTo, linkModeOf, openLinkedFrom, parseRefs, REFS_KEY, requestsOf, showCard, type CardRef, type CardRequest, type DrawerPane } from '../../model/cardDrawer';
 import { forwardSupported } from '../../model/forward';
 import { useSessionScope } from './sessionScope';
+import PluginIcon from './PluginIcon.vue';
 
 // 카드 서랍 (ticket card-link-drawer) — 카드 모서리 칸(CardCorner) 맨 위. 모양은 사용자 선택(2026-11-26): 펼치면 후보 D 의 글자 칩 줄
 // ("요청 N · 참조 N · 연결 N" + 접기), 접으면 후보 C 처럼 버튼 하나(대기 요청·안 본 참조 수 배지, 아이콘은 서랍 상자 archive — 사용자 2026-11-28, docs/design/card-drawer-fab-icons.html B). 칩을 누르면 그 목록이 칩 줄의 안쪽
@@ -228,13 +229,15 @@ function reqSub(r: CardRequest): string {
       <template v-else-if="pane === 'link'">
         <div v-if="links.length + linksElsewhere.length === 0" class="empty">이 카드에서 연 카드가 없습니다</div>
         <div v-for="c in links" :key="c.id" class="item" :title="c.path || c.name" @click="goLink(c)">
-          <span class="codicon" :class="`codicon-${linkIcon(c)}`" />
+          <PluginIcon v-if="c.kind === 'plugin'" :plugin-id="c.pluginId" :icon="c.icon" />
+          <span v-else class="codicon" :class="`codicon-${linkIcon(c)}`" />
           <div class="text">
             <div class="name">{{ cardName(c) }}</div>
           </div>
         </div>
         <div v-for="o in linksElsewhere" :key="o.id" class="item" :title="`${o.target ?? o.name} — 다른 창`" @click="ctx.editors.showOther(o)">
-          <span class="codicon" :class="`codicon-${linkIcon(o)}`" />
+          <PluginIcon v-if="o.kind === 'plugin' && o.pluginId !== undefined" :plugin-id="o.pluginId" :icon="o.icon" />
+          <span v-else class="codicon" :class="`codicon-${linkIcon(o)}`" />
           <div class="text">
             <div class="name">{{ o.name }}</div>
           </div>

@@ -11,6 +11,7 @@ import FileIcon from '../widgets/FileIcon.vue';
 import InlineNameInput from '../widgets/InlineNameInput.vue';
 import TerminalBadge from './TerminalBadge.vue';
 import LinkMark from './LinkMark.vue';
+import PluginIcon from './PluginIcon.vue';
 import { backToParentItems } from '../../model/cardDrawer';
 import { cardDot } from '../../model/notifyFeed';
 import { cardTree, groupNameError, inGroup, parentGroup, type Bundle, type GroupNode } from '../../model/cardGroup';
@@ -735,7 +736,7 @@ function onClose(card: Tab) {
         <span class="icon-slot">
           <span v-if="row.item.kind === 'terminal'" class="codicon codicon-terminal card-icon" />
           <span v-else-if="row.item.kind === 'folder'" class="codicon codicon-folder card-icon" />
-          <span v-else-if="row.item.kind === 'plugin'" class="codicon card-icon" :class="`codicon-${row.item.icon ?? 'package'}`" />
+          <PluginIcon v-else-if="row.item.kind === 'plugin'" class="card-icon" :plugin-id="row.item.pluginId" :icon="row.item.icon" />
           <FileIcon v-else :name="iconName(row.item)" />
           <LinkMark :card="row.item" />
         </span>

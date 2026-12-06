@@ -42,8 +42,10 @@ import {
 } from './sessions';
 import { dispatch, registerVerb, type VerbCtx } from './verbs';
 import { openLinkedFrom, parseRefs, REFS_KEY, trackRequest, withRefs, type CardRef } from './cardDrawer';
-import type { Card } from './editors';
-import { requestPluginCardClose, storedPluginCard } from './pluginViews';
+import { openFolderTab, type Card } from './editors';
+import { toAbsPath } from './files';
+import { requestPluginCardClose, storedPluginCard, visibleFolderOpeners } from './pluginViews';
+import type { ContextMenuItem } from './workbench';
 import { initPluginApps } from './pluginApps';
 import { handleMainRequest, initPluginMain } from './pluginMain';
 import { initPluginRenderer } from './pluginRenderer';
@@ -200,20 +202,27 @@ registerVerb({
   },
 });
 
-// open <path|url>: 파일은 그 세션 편집기, 폴더는 폴더 열기, http(s) URL 은 URL 탭. 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로
-// 가져오는 것과 같은 의미 — OS 수준 창 포커스는 없음). 상대 경로는 cwd 기준 (에이전트는 `superlite open src/a.ts` 처럼 친다)
+// open [--mode window|new|deck] <path|url>: 파일은 그 세션 편집기, 폴더는 폴더 열기, http(s) URL 은 URL 탭. 요청이 온 세션 탭으로 전환한다 (VS Code 가 요청한 창을 앞으로
+// 가져오는 것과 같은 의미 — OS 수준 창 포커스는 없음). 상대 경로는 cwd 기준 (에이전트는 `superlite open src/a.ts` 처럼 친다).
+// --mode 는 연결 열기의 자리 (editors.LinkMode, ticket plugin-open-requester) — 요청한 card 가 있을 때만 쓰인다. 플러그인 card 화면은 링크를 누른
+// 방식을 cardDrawer.linkModeOf 규칙으로 넘긴다
 registerVerb({
   name: 'open',
   help: 'Open a file in this session\'s editor, a folder as a workspace, or an http(s) URL in a URL tab',
-  args: [{ name: 'path', kind: 'positional', required: true, help: 'file or folder path, or http(s) URL' }],
+  args: [
+    { name: 'mode', kind: 'option', value: 'window|new|deck', help: 'where a file or URL opened from a card goes: window (default), a new tab, or next to the card in its deck' },
+    { name: 'path', kind: 'positional', required: true, help: 'file or folder path, or http(s) URL' },
+  ],
   async run(a, v) {
     const { tab, ctx } = v;
-    // 요청한 터미널 card 가 이 창에 있으면 파일·URL 은 그 card 에 연결된 card 로 연다 (ticket card-link-drawer)
+    const mode = (a.mode as string | undefined) ?? 'window';
+    if (mode !== 'window' && mode !== 'new' && mode !== 'deck') throw new Error(`--mode must be window, new or deck: ${mode}`);
+    // 요청한 card 가 이 창에 있으면 파일·URL 은 그 card 에 연결된 card 로 연다 (ticket card-link-drawer·plugin-open-requester)
     const parent = requesterCard(v);
     // URL 이면 URL 탭 (ticket plugin-url-app) — proxy 는 원격 세션의 앱에서만 작동하고 그 밖은 무시된다 (model/forward)
     if (/^https?:\/\//i.test(a.path as string)) {
       activateSession(tab.id);
-      if (parent !== null) await openLinkedFrom(ctx, parent, { url: a.path as string, proxy: true });
+      if (parent !== null) await openLinkedFrom(ctx, parent, { url: a.path as string, proxy: true }, mode);
       else ctx.editors.openUrl(a.path as string, { proxy: true });
       return { kind: 'url' };
     }
@@ -228,7 +237,7 @@ registerVerb({
     }
     activateSession(tab.id);
     if (isFile) {
-      if (parent !== null) await openLinkedFrom(ctx, parent, { file: wire });
+      if (parent !== null) await openLinkedFrom(ctx, parent, { file: wire }, mode);
       else if (!(await ctx.editors.openFile(wire))) throw new Error(`열 수 없다: ${abs}`);
       return { kind: 'file' };
     }
@@ -249,7 +258,7 @@ registerVerb({
   async run(a, v) {
     const { ctx } = v;
     const card = requesterCard(v);
-    if (card === null) throw new Error('ref works only in a superlite terminal card');
+    if (card === null) throw new Error('ref works only in a superlite card');
     const note = (a.note as string | undefined)?.trim();
     const at = Date.now();
     const add: Omit<CardRef, 'id' | 'seen'>[] = [];
@@ -270,9 +279,14 @@ registerVerb({
   },
 });
 
-/** 요청한 셸의 터미널 card 중 이 창에 앉은 것 (같은 세션이 여러 자리에 있으면 첫 것) — 없으면 null */
+/** 요청한 card 중 이 창에 앉은 것 — 없으면 null. 셸이면 그 터미널 card (같은 세션이 여러 자리에 있으면 첫 것), tmux 가 없으면 v.card 의
+ *  탭 (플러그인 card 화면의 verbs.run, ticket plugin-open-requester) */
 function requesterCard(v: VerbCtx): Card | null {
-  if (v.tmux === null) return null;
+  if (v.tmux === null) {
+    const loc = v.card === null ? null : v.ctx.editors.locate(v.card);
+    const t = loc?.tab;
+    return t === undefined || t.kind === 'deck' || t.kind === 'settings' || t.kind === 'downloads' ? null : t;
+  }
   const inst = v.ctx.terminals.terminals.list.find((t) => t.tmux?.id === v.tmux);
   if (inst === undefined) return null;
   const loc = v.ctx.editors.locate(`terminal:${inst.id}`);
@@ -1039,6 +1053,26 @@ export function openFolder(root: string, opts: { mode?: OpenMode } = {}): void {
   }
   if (!webBackend) return;
   openWebFolder(root, opts.mode);
+}
+
+/** 탐색기 폴더 우클릭의 Open 하위 메뉴 (ticket explorer-open-submenu, 사용자 결정 2026-12-06) — path 는 탐색기 경로(워크스페이스 상대,
+ *  밖이면 절대). 모두 지금 세션에 연다: Terminal 은 그 폴더에서 시작하는 터미널 탭, Explorer 는 그 폴더의 폴더 탭(openFolderTab), 그
+ *  아래는 플러그인이 api.folderOpen 으로 더한 항목(활성 세션 머신에서 켜지는 인스턴스의 것 — run 은 그 세션 머신의 절대 경로를 받는다) */
+export function folderOpenMenu(path: string): ContextMenuItem {
+  const dir = toAbsPath(path, ctx().workbench.workbench.rootPath);
+  return {
+    label: 'Open',
+    icon: 'folder-opened',
+    submenu: [
+      { label: 'Terminal', icon: 'terminal', run: () => void ctx().terminals.createTerminal(undefined, { cwd: dir }) },
+      { label: 'Explorer', icon: 'files', run: () => openFolderTab(path) },
+      ...visibleFolderOpeners().map((it) => ({
+        label: it.title,
+        icon: it.icon,
+        run: () => void Promise.resolve().then(() => it.run(dir)).catch((e: unknown) => notify('error', `${it.title}: ${errText(e)}`)),
+      })),
+    ],
+  };
 }
 
 /** OS 폴더 다이얼로그 열기 (앱 전용) — 팔레트 커맨드·퀵인풋의 두 번째 Ctrl+O 가

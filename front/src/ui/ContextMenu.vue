@@ -31,8 +31,9 @@ function runItem(item: ContextMenuItem, i = -1, ev?: MouseEvent): void {
     if (ev) openSub(i, item, ev.currentTarget as HTMLElement);
     return;
   }
-  item.run?.();
+  // 닫기가 먼저다 — 메뉴는 세션마다 있어, run 이 활성 세션을 바꾸면(새 세션 열기 등) 뒤에 부른 닫기가 새 세션으로 가고 이 메뉴가 남는다
   closeContextMenu();
+  item.run?.();
 }
 
 /** 항목 오른쪽에 하위 메뉴를 붙인다 — 화면 밖으로 나가면 왼쪽·위로 반전 (본 메뉴와 같은 규칙) */
@@ -116,7 +117,7 @@ onBeforeUnmount(() => {
             :class="{ checked: s.checked }"
             :title="s.title"
             :style="{ background: s.color }"
-            @click="s.run(); closeContextMenu()"
+            @click="closeContextMenu(); s.run()"
           />
         </div>
         <div

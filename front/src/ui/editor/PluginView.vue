@@ -81,8 +81,10 @@ function ctxFor(): PluginViewCtx {
       const deck = scope?.ctx.editors.locate(tab.id)?.deck;
       if (deck) scope?.ctx.editors.refreshDeckTitle(deck);
     },
-    setIcon(codicon) {
-      if (tab) tab.icon = codicon;
+    setIcon(icon) {
+      if (!tab) return;
+      tab.icon = icon;
+      decks?.updatePluginDesc(tab, { icon });
     },
     setBadge(badge) {
       if (!tab) return;
